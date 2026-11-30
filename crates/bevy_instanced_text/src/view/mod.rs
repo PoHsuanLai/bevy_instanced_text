@@ -16,7 +16,8 @@ pub mod text_style;
 pub use bounds::{RowMetrics, RowMetricsParam, row_metrics, row_metrics_with_baseline};
 pub use cursor::{AnchorPoint, BufferAnchorParam};
 pub use font::{
-    FontSizePx, FontSynthesis, MonoCellWidth, MonoFontFaces, font_size_px, resolve_line_height,
+    FontSizePx, FontSynthesis, MonoCellWidth, MonoFontFaces, font_size_px, font_size_px_with,
+    resolve_line_height, resolve_line_height_with,
 };
 pub use pipeline::DisplayLayout;
 pub use text_access::{LayoutProduceSet, visible_buffer_range};

@@ -1,28 +1,15 @@
-#![allow(clippy::type_complexity)]
-
 //! Property inspector — instanced text inside a real Bevy UI layout.
 //!
-//! A three-panel UI: a sidebar listing scene objects, a main properties panel
-//! showing key/value rows for the selected object, and a log panel at the bottom.
-//! All text panels use `InstancedText<String>` inside standard Bevy UI `Node`
-//! containers — no editor plugin, no cursor, no input handling from bevscode.
+//! A three-panel UI: a click-only sidebar listing scene objects (non-selectable,
+//! so row clicks never steal `InputFocus`), a copy-selectable main properties
+//! panel showing key/value rows, and a copy-selectable log panel at the bottom.
 //!
 //! Run with:
 //!   cargo run --example ui_inspector
-//!
-//! ## What this exercises
-//!
-//! - Multiple `InstancedText<String>` views in a Bevy UI flex layout
-//! - `LineStyles` for per-row coloring (key column vs value column)
-//! - `TextOverlays` / `TextUnderlays` for hover highlight and selection band
-//! - Per-panel mouse-wheel scrolling via `InstancedTextInteractionPlugin`
-//!   (Bevy picking routes `PointerScroll` to the hovered entity)
-//! - Live updates: clicking an object in the sidebar rebuilds the properties panel
-//! - A log panel that appends a new line each second
 
 use bevy::prelude::*;
 use bevy_instanced_text::prelude::*;
-use bevy_instanced_text_interaction::InstancedTextInteractionPlugin;
+use bevy_instanced_text_interaction::{InstancedTextInteractionPlugin, SelectionHighlight};
 
 fn main() {
     App::new()
@@ -238,14 +225,16 @@ fn setup_ui(
                     BorderColor::all(Color::srgb(0.25, 0.25, 0.25)),
                 ));
 
-                // Properties text view
+                // Properties text view (opt-in drag selection + Cmd/Ctrl+C copy)
                 let props_text = build_props_text(&OBJECTS[0]);
                 let props_styles = build_props_styles(&OBJECTS[0]);
 
                 right.spawn((
                     InstancedText::<String>::new(props_text),
                     props_styles,
+                    SelectionHighlight,
                     TextFont::from_font_size(font_size).with_font(font.clone()),
+                    MonoCellWidth::from_font_size(font_size),
                     TextColor(Color::srgb(0.82, 0.82, 0.82)),
                     TextBackgroundColor(Color::srgb(0.11, 0.11, 0.11)),
                     Node {
@@ -271,13 +260,15 @@ fn setup_ui(
                     BorderColor::all(Color::srgb(0.25, 0.25, 0.25)),
                 ));
 
-                // Log text view
+                // Log text view (opt-in drag selection + Cmd/Ctrl+C copy)
                 right.spawn((
                     InstancedText::<String>::new(
                         "[00:00:00] Inspector started\n[00:00:00] Scene loaded: 5 objects",
                     ),
                     LineStyles::default(),
+                    SelectionHighlight,
                     TextFont::from_font_size(font_size).with_font(font.clone()),
+                    MonoCellWidth::from_font_size(font_size),
                     TextColor(Color::srgb(0.6, 0.7, 0.6)),
                     TextBackgroundColor(Color::srgb(0.09, 0.11, 0.09)),
                     Node {
@@ -425,6 +416,10 @@ fn on_sidebar_click(
 }
 
 /// When the selection changes, rewrite both the sidebar and properties panels.
+#[expect(
+    clippy::type_complexity,
+    reason = "Disjoint With/Without filters across two panels"
+)]
 fn rebuild_properties_on_selection(
     mut state: ResMut<InspectorState>,
     mut sidebar_q: Query<
@@ -490,19 +485,17 @@ fn tick_log_panel(
     let m = (secs % 3600) / 60;
     let s = secs % 60;
     let msg = format!(
-        "[{:02}:{:02}:{:02}] Frame {} — selected: {}",
-        h,
-        m,
-        s,
-        time.elapsed_secs() as u64,
-        OBJECTS[state.selected].name,
+        "[{:02}:{:02}:{:02}] Tick {} — selected: {}",
+        h, m, s, secs, OBJECTS[state.selected].name,
     );
     state.log_lines.push(msg);
 
     if let Ok((mut buf, mut scroll, layout, computed)) = log_q.single_mut() {
         buf.0 = state.log_lines.join("\n");
-        // Scroll to bottom — pin the last row to the viewport bottom.
-        let viewport_h = computed.size().y * computed.inverse_scale_factor();
-        scroll.y = layout.scroll_to_bottom_target(viewport_h);
+        let inv = computed.inverse_scale_factor();
+        let inset = computed.content_inset();
+        let content_h = (computed.size().y - inset.min_inset.y - inset.max_inset.y).max(0.0) * inv;
+        let total_content_h = state.log_lines.len() as f32 * layout.line_height;
+        scroll.y = (total_content_h - content_h).max(0.0);
     }
 }

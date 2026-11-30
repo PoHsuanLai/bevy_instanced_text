@@ -3,7 +3,7 @@
 [![crates.io](https://img.shields.io/crates/v/bevy_instanced_text.svg)](https://crates.io/crates/bevy_instanced_text)
 [![docs.rs](https://docs.rs/bevy_instanced_text/badge.svg)](https://docs.rs/bevy_instanced_text)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/PoHsuanLai/bevy_instanced_text)
-[![Bevy](https://img.shields.io/badge/Bevy-0.18-blue)](https://bevyengine.org)
+[![Bevy](https://img.shields.io/badge/Bevy-0.20-blue)](https://bevyengine.org)
 
 GPU-instanced text rendering for Bevy. Spawn an `InstancedText<T>` on a Bevy UI `Node` and the plugin renders it via one instanced draw call per view. No input model, no UI framework coupling.
 
@@ -53,7 +53,7 @@ Scroll state is `bevy::ui::ScrollPosition` — write to it to move the viewport;
 
 ## Layout production
 
-The engine's `produce_layouts` system walks every `InstancedText<T>` each frame, reads optional `HiddenLines` / `LineStyles` / `TextBounds`, shapes the visible window via cosmic-text, soft-wraps if needed, and writes `DisplayLayout`. Hosts producing styled content write `LineStyles` before `LayoutProduceSet`; the engine reads it within the set.
+The engine's `produce_layouts` system walks changed `InstancedText<T>` views each frame, reads optional `HiddenLines` / `LineStyles` / `TextBounds`, shapes the visible window via Bevy's shared text pipeline (`TextPipeline` + `FontAtlasSet`, backed by `parley`), soft-wraps if needed, and writes `DisplayLayout`. Hosts producing styled content write `LineStyles` before `LayoutProduceSet`; the engine reads it within the set.
 
 ## Hit-testing and overlay placement
 
@@ -67,6 +67,7 @@ Use `DisplayLayout::buffer_to_display`, `x_at_byte`, and `RowMetricsParam` / `Bu
 
 | `bevy_instanced_text` | Bevy |
 |---|---|
+| 0.2 | 0.20 |
 | 0.1 | 0.18 |
 
 ## License

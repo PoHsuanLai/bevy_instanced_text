@@ -1,12 +1,16 @@
-//! Font configuration components for `TextView` entities.
+//! Font configuration components for `InstancedText<T>` entities.
 //!
-//! Uses `bevy::text::TextFont` for font handle + size, `bevy::text::LineHeight`
-//! for row height (same as Bevy's text pipeline). One companion component carries
+//! Uses `bevy::text::TextFont` for font source + size, `bevy::text::LineHeight`
+//! for row height (same as Bevy's text pipeline). Companion components carry
 //! monospace-specific extensions:
 //! - [`MonoFontFaces`] — bold/italic face handles and synthesis settings.
 //! - [`MonoCellWidth`] — character advance width (no Bevy equivalent).
 
 use bevy::prelude::*;
+use bevy::text::{FontSize, RemSize};
+
+/// Default baseline-offset ratio (~32% of font size) matching typographic layout defaults.
+pub const DEFAULT_BASELINE_OFFSET_RATIO: f32 = 0.32;
 
 /// Faux bold/italic synthesis settings for when a dedicated font face isn't provided.
 ///
@@ -34,13 +38,6 @@ impl Default for FontSynthesis {
 
 /// Bold and italic face handles for a monospace font family, plus synthesis
 /// fallback settings.
-///
-/// Works the same way as Bevy's per-`TextSpan` font swapping: load each face
-/// as a separate asset and assign the handle here. The renderer picks the
-/// appropriate face per `TextFormat` based on `font_weight` / `italic` flags,
-/// falling back toward `TextFont::font` (the regular face) when a slot is
-/// empty. When a face is missing and the corresponding synthesis flag is set,
-/// the renderer approximates it (double-draw for bold, shear for italic).
 #[derive(Component, Clone, Debug, Default, Reflect)]
 #[reflect(Component, Default, Debug)]
 pub struct MonoFontFaces {
@@ -69,16 +66,8 @@ impl MonoFontFaces {
 
 /// Advance width of one monospace cell in logical pixels.
 ///
-/// Bevy's text pipeline measures per-glyph advance from font metrics at shape
-/// time and has no equivalent concept. For instanced monospace rendering we need
-/// this up-front for viewport culling, cursor placement, and wrap budgets.
-///
-/// Default approximates a 14 px font (`font_size * 0.6`). The editor's
-/// `update_font_metrics` system measures the actual advance of `'0'` from the
-/// atlas and writes it back here each frame.
-///
-/// Line height uses Bevy's standard `LineHeight` component (same semantics as
-/// Bevy's text pipeline — hosts set `LineHeight::Px` or `LineHeight::RelativeToFont`).
+/// Used up-front for viewport culling, cursor placement, and wrap budgets.
+/// Defaults to `14.0 * 0.6 = 8.4` logical px.
 #[derive(Component, Clone, Copy, Debug, Reflect)]
 #[reflect(Component, Default, Debug)]
 pub struct MonoCellWidth {
@@ -99,11 +88,8 @@ impl Default for MonoCellWidth {
     }
 }
 
-/// Convenience: resolve `LineHeight` to pixels given a `font_size`.
-/// Mirrors `bevy::text::LineHeight` semantics without touching the private `eval` method.
-///
-/// `font_size` accepts anything convertible into pixels via [`font_size_px`] —
-/// both a raw `f32` and Bevy 0.20's [`bevy::text::FontSize`] enum.
+/// Resolve `LineHeight` to pixels given a `font_size` (`f32` or [`FontSize`]
+/// evaluated with default fallback context).
 #[inline]
 pub fn resolve_line_height(
     line_height: bevy::text::LineHeight,
@@ -116,8 +102,21 @@ pub fn resolve_line_height(
     }
 }
 
+/// Resolve `LineHeight` using an explicit viewport size and `RemSize` for
+/// `Vw`/`Vh`/`Rem` font sizes.
+#[inline]
+pub fn resolve_line_height_with(
+    line_height: bevy::text::LineHeight,
+    font_size: FontSize,
+    viewport_size: Vec2,
+    rem_size: RemSize,
+) -> f32 {
+    let px = font_size_px_with(font_size, viewport_size, rem_size);
+    resolve_line_height(line_height, px)
+}
+
 /// Newtype wrapper enabling [`resolve_line_height`] to accept both a raw `f32`
-/// and Bevy 0.20's [`bevy::text::FontSize`] enum.
+/// and Bevy 0.20's [`FontSize`] enum.
 pub struct FontSizePx(pub f32);
 
 impl From<f32> for FontSizePx {
@@ -126,20 +125,45 @@ impl From<f32> for FontSizePx {
     }
 }
 
-impl From<bevy::text::FontSize> for FontSizePx {
-    fn from(v: bevy::text::FontSize) -> Self {
+impl From<FontSize> for FontSizePx {
+    fn from(v: FontSize) -> Self {
         FontSizePx(font_size_px(v))
     }
 }
 
-/// Resolve a Bevy 0.20 [`bevy::text::FontSize`] to logical pixels.
-///
-/// Viewport-relative and `Rem` units need a viewport/rem context that the
-/// instanced-text engine doesn't thread through its monospace layout math, so
-/// they're resolved against sensible fallbacks (a 1280×720 viewport, `RemSize::default()`).
-/// `FontSize::Px` — the common case for this engine — is exact.
+/// Resolve a Bevy 0.20 [`FontSize`] to logical pixels with a fallback
+/// 1280×720 viewport and `RemSize::default()`. Prefer [`font_size_px_with`]
+/// when the ECS `RemSize` and render-target size are available.
 #[inline]
-pub fn font_size_px(font_size: bevy::text::FontSize) -> f32 {
-    use bevy::math::Vec2;
-    font_size.eval(Vec2::new(1280.0, 720.0), bevy::text::RemSize::default())
+pub fn font_size_px(font_size: FontSize) -> f32 {
+    font_size_px_with(font_size, Vec2::new(1280.0, 720.0), RemSize::default())
+}
+
+/// Resolve a Bevy 0.20 [`FontSize`] using an explicit viewport size and [`RemSize`].
+#[inline]
+pub fn font_size_px_with(font_size: FontSize, viewport_size: Vec2, rem_size: RemSize) -> f32 {
+    font_size.eval(viewport_size, rem_size)
+}
+
+/// Canonical vertical text-band metrics within a display row.
+/// Shared by `RowMetrics::row_glyph_band_with_height` and `render.rs`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RowBandMetrics {
+    pub baseline_y_off: f32,
+    pub cap_to_descender: f32,
+    pub band_top_y_off: f32,
+}
+
+#[inline]
+pub(crate) fn row_band_metrics(line_height: f32, baseline_offset: f32) -> RowBandMetrics {
+    let baseline_y_off = line_height * 0.5 + baseline_offset;
+    let cap_to_descender = baseline_y_off + baseline_offset * 0.6;
+    let text_band_above_baseline = cap_to_descender * 0.25;
+    let center_y_off = baseline_y_off - text_band_above_baseline;
+    let band_top_y_off = center_y_off - cap_to_descender * 0.5;
+    RowBandMetrics {
+        baseline_y_off,
+        cap_to_descender,
+        band_top_y_off,
+    }
 }

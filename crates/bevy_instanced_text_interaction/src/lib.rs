@@ -1,34 +1,7 @@
 //! Shared UI primitives for [`bevy_instanced_text`] views.
 //!
-//! This crate provides the **content-agnostic** pieces every interactive
-//! text view needs: clipboard, multi-cursor selection model, blinking
-//! caret renderer, pointer + keyboard observers. It depends only on
-//! [`bevy_instanced_text`] and pulls in no rope library.
-//!
-//! Consumer matrix:
-//!
-//! - **DAW / HUD / labels** — depend on [`bevy_instanced_text`] alone.
-//! - **Terminal** (bevsterm) — depend on this crate; spawn
-//!   [`InstancedTextInteractionPlugin::<String>::default()`] to get
-//!   click-to-place selection, drag-select, scroll, Cmd+C copy.
-//! - **Editor** (bevscode, via `bevy_instanced_text_editor`) — gets this plus
-//!   rope-backed editing, undo, multi-cursor expansion.
-//!
-//! ## Key components
-//!
-//! - [`ClipboardResource`] — system clipboard (pluggable via [`ClipboardProvider`]).
-//! - [`SelectionState`] — multi-cursor / multi-selection state on an entity.
-//! - [`CursorState`] — primary cursor's `usize` char offset.
-//! - [`BlinkPhase`] / [`CursorSettings`] / [`TextCursorColor`] / [`TextSelectionColor`]
-//!   — caret rendering primitives.
-//! - [`ScrollConfig`] / [`InteractionSettings`] — per-view tuning.
-//! - [`TextViewDragState`] — drag tracking written by [`on_pointer_press`] / [`on_pointer_drag`].
-//!
-//! ## Observers
-//!
-//! [`on_pointer_press`], [`on_pointer_drag`], [`on_pointer_release`],
-//! [`on_pointer_scroll`], [`on_focused_keyboard`] are generic over the
-//! content type and registered by [`InstancedTextInteractionPlugin<T>`].
+//! Provides content-agnostic clipboard, multi-cursor selection model,
+//! blinking caret helpers, and pointer + keyboard observers.
 
 pub mod clipboard;
 pub mod color;
@@ -47,16 +20,14 @@ pub use clipboard::SystemClipboard;
 pub use clipboard::WasmClipboard;
 pub use clipboard::{ClipboardProvider, ClipboardResource, NullClipboard};
 pub use color::{TextCursorColor, TextSelectionColor};
-pub use cursor::{
-    BlinkPhase, CursorBlinkingMode, CursorSettings, CursorStyle, SmoothCaretAnimation,
-    SurroundingLinesStyle, caret_overlay, cursor_blink_visible,
-};
+pub use cursor::{BlinkPhase, CursorSettings, CursorStyle, caret_overlay, cursor_blink_visible};
 pub use focus::{
-    InteractionSettings, copy_selection, on_focused_keyboard, on_pointer_drag, on_pointer_press,
-    on_pointer_release, on_pointer_scroll, screen_to_char_pos, selection_text,
+    InteractionSettings, copy_selection, on_focused_keyboard, on_pointer_cancel, on_pointer_drag,
+    on_pointer_drag_end, on_pointer_press, on_pointer_release, on_pointer_scroll,
+    render_selection_underlays, screen_to_char_pos, selection_text,
 };
 pub use interaction_states::{
-    ScrollConfig, ScrollbarConfig, ScrollbarVisibility, TextViewDragState,
+    DisableScroll, SelectableText, SelectionHighlight, TextViewDragState,
 };
 pub use key_repeat::{KeyRepeatSettings, KeyRepeatState};
 pub use plugin::InstancedTextInteractionPlugin;
@@ -70,10 +41,11 @@ pub mod prelude {
     pub use crate::SystemClipboard;
     pub use crate::{
         Anchor, AnchorBias, AnchorSet, BlinkPhase, ClipboardProvider, ClipboardResource,
-        CursorSettings, CursorState, CursorStyle, DEFAULT_SEMANTIC_ESCAPE_CHARS,
+        CursorSettings, CursorState, CursorStyle, DEFAULT_SEMANTIC_ESCAPE_CHARS, DisableScroll,
         InstancedTextInteractionPlugin, InteractionSettings, KeyRepeatSettings, KeyRepeatState,
-        NullClipboard, ScrollConfig, Selection, SelectionCollection, SelectionMode, SelectionState,
-        TextCursorColor, TextEdit, TextSelectionColor, TextViewDragState, caret_overlay,
-        copy_selection, cursor_blink_visible, screen_to_char_pos, selection_text,
+        NullClipboard, SelectableText, Selection, SelectionCollection, SelectionHighlight,
+        SelectionMode, SelectionState, TextCursorColor, TextEdit, TextSelectionColor,
+        TextViewDragState, caret_overlay, copy_selection, cursor_blink_visible, screen_to_char_pos,
+        selection_text,
     };
 }

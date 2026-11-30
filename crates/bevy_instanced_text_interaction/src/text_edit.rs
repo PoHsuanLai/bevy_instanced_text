@@ -199,9 +199,12 @@ impl AnchorSet {
             return;
         }
 
+        let base_version = self.version - self.pending_edits.len() as u64;
         for anchor in &mut self.anchors {
-            for edit in &self.pending_edits {
-                anchor.offset = Self::adjust_offset(anchor.offset, anchor.bias, edit);
+            for (i, edit) in self.pending_edits.iter().enumerate() {
+                if anchor.version <= base_version + i as u64 {
+                    anchor.offset = Self::adjust_offset(anchor.offset, anchor.bias, edit);
+                }
             }
             anchor.version = self.version;
         }
@@ -214,20 +217,20 @@ impl AnchorSet {
     pub fn adjust_offset(offset: usize, bias: AnchorBias, edit: &TextEdit) -> usize {
         if offset < edit.start {
             offset
-        } else if offset > edit.old_end {
+        } else if offset == edit.start && edit.is_insertion() {
+            match bias {
+                AnchorBias::Left => offset,
+                AnchorBias::Right => edit.new_end,
+            }
+        } else if offset > edit.old_end || (offset == edit.old_end && edit.old_end > edit.start) {
             let delta = edit.delta();
             if delta < 0 {
                 offset.saturating_sub((-delta) as usize)
             } else {
                 offset + delta as usize
             }
-        } else if offset == edit.start && edit.is_insertion() {
-            match bias {
-                AnchorBias::Left => offset,
-                AnchorBias::Right => edit.new_end,
-            }
         } else {
-            // Anchor is within the deleted range; collapse to edit start
+            // Anchor falls strictly inside the deleted/replaced span; collapse to edit start.
             edit.start
         }
     }
@@ -257,5 +260,31 @@ impl AnchorSet {
 
     pub fn version(&self) -> u64 {
         self.version
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adjust_offset_handles_replacement_old_end() {
+        let edit = TextEdit::replace(1, 4, 6); // old [1..4) -> new [1..7)
+        assert_eq!(AnchorSet::adjust_offset(0, AnchorBias::Left, &edit), 0);
+        assert_eq!(AnchorSet::adjust_offset(2, AnchorBias::Left, &edit), 1);
+        assert_eq!(AnchorSet::adjust_offset(4, AnchorBias::Left, &edit), 7);
+        assert_eq!(AnchorSet::adjust_offset(6, AnchorBias::Left, &edit), 9);
+    }
+
+    #[test]
+    fn apply_pending_edits_does_not_double_adjust_newly_inserted_anchors() {
+        let mut set = AnchorSet::new();
+        let old_id = set.anchor_at(5, AnchorBias::Left).id;
+        set.record_edit(TextEdit::insert(0, 3));
+        let new_id = set.anchor_at(8, AnchorBias::Left).id;
+        set.apply_pending_edits();
+
+        assert_eq!(set.get(old_id).unwrap().offset, 8);
+        assert_eq!(set.get(new_id).unwrap().offset, 8);
     }
 }

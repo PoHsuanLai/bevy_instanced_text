@@ -1,21 +1,19 @@
 //! Pointer + keyboard interaction plugin for text-view entities.
-//!
-//! [`InstancedTextInteractionPlugin<T>`] is generic over the content type
-//! `T: TextContent`. Each consumer registers the plugin once for
-//! every content type they want interactive — terminals add `<String>`,
-//! editors add `<RopeBuffer>` (via `bevy_instanced_text_editor`'s editor plugin).
 
 use std::marker::PhantomData;
 
-use bevy::input_focus::InputDispatchPlugin;
+use bevy::input_focus::{InputDispatchPlugin, InputFocusPlugin};
 use bevy::picking::DefaultPickingPlugins;
 use bevy::prelude::*;
-use bevy_instanced_text::TextContent;
+use bevy_instanced_text::{LayoutProduceSet, TextContent, TextViewRenderSet};
 
 use crate::focus::{
-    on_focused_keyboard, on_pointer_drag, on_pointer_press, on_pointer_release, on_pointer_scroll,
+    on_focused_keyboard, on_pointer_cancel, on_pointer_drag, on_pointer_drag_end, on_pointer_press,
+    on_pointer_release, on_pointer_scroll, render_selection_underlays,
 };
-use crate::interaction_states::{ScrollConfig, TextViewDragState};
+use crate::interaction_states::{
+    DisableScroll, SelectableText, SelectionHighlight, TextViewDragState,
+};
 
 /// Picking + keyboard interaction for text-view entities of content type `T`.
 /// Pair with [`bevy_instanced_text::InstancedTextPlugins`] for the rendering side.
@@ -29,29 +27,18 @@ impl<T: TextContent> Default for InstancedTextInteractionPlugin<T> {
 
 impl<T: TextContent> Plugin for InstancedTextInteractionPlugin<T> {
     fn build(&self, app: &mut App) {
-        // Idempotent base infra — only register on first content-type instance.
         if !app.is_plugin_added::<bevy::picking::PickingPlugin>() {
             app.add_plugins(DefaultPickingPlugins);
+        }
+        if !app.is_plugin_added::<InputFocusPlugin>() {
+            app.add_plugins(InputFocusPlugin);
         }
         if !app.is_plugin_added::<InputDispatchPlugin>() {
             app.add_plugins(InputDispatchPlugin);
         }
 
-        app.register_type::<ScrollConfig>()
-            .register_type::<TextViewDragState>()
-            .register_type::<crate::focus::InteractionSettings>()
-            .register_type::<crate::cursor::CursorSettings>()
-            .register_type::<crate::cursor::CursorStyle>()
-            .register_type::<crate::color::TextCursorColor>()
-            .register_type::<crate::color::TextSelectionColor>();
-
-        // Default clipboard backend; embedders override by inserting their own
-        // `ClipboardResource` before plugin setup.
         app.init_resource::<crate::clipboard::ClipboardResource>();
 
-        // Per-content-type observers. Multiple registrations of
-        // InstancedTextInteractionPlugin::<T> are protected by the bool below
-        // so duplicate observers don't fire.
         let key = std::any::TypeId::of::<T>();
         let already = app
             .world()
@@ -63,20 +50,40 @@ impl<T: TextContent> Plugin for InstancedTextInteractionPlugin<T> {
             app.add_observer(on_pointer_drag::<T>);
             app.add_observer(on_pointer_scroll::<T>);
             app.add_observer(on_focused_keyboard::<T>);
+            app.add_systems(
+                PostUpdate,
+                render_selection_underlays::<T>
+                    .after(LayoutProduceSet)
+                    .before(TextViewRenderSet),
+            );
             app.world_mut()
                 .get_resource_or_insert_with(RegisteredContentTypes::default)
                 .0
                 .push(key);
         }
 
-        // The release observer is non-generic — only register it once.
         if app
             .world()
-            .get_resource::<ReleaseObserverRegistered>()
+            .get_resource::<GlobalInteractionInitialized>()
             .is_none()
         {
-            app.add_observer(on_pointer_release);
-            app.insert_resource(ReleaseObserverRegistered);
+            app.register_type::<SelectableText>()
+                .register_type::<SelectionHighlight>()
+                .register_type::<DisableScroll>()
+                .register_type::<TextViewDragState>()
+                .register_type::<crate::focus::InteractionSettings>()
+                .register_type::<crate::cursor::CursorSettings>()
+                .register_type::<crate::cursor::CursorStyle>()
+                .register_type::<crate::cursor::BlinkPhase>()
+                .register_type::<crate::selection::SelectionMode>()
+                .register_type::<crate::key_repeat::KeyRepeatSettings>()
+                .register_type::<crate::color::TextCursorColor>()
+                .register_type::<crate::color::TextSelectionColor>();
+
+            app.add_observer(on_pointer_release)
+                .add_observer(on_pointer_drag_end)
+                .add_observer(on_pointer_cancel)
+                .insert_resource(GlobalInteractionInitialized);
         }
     }
 }
@@ -85,4 +92,4 @@ impl<T: TextContent> Plugin for InstancedTextInteractionPlugin<T> {
 struct RegisteredContentTypes(Vec<std::any::TypeId>);
 
 #[derive(Resource)]
-struct ReleaseObserverRegistered;
+struct GlobalInteractionInitialized;

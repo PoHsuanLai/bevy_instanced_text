@@ -18,7 +18,7 @@
 //! # use bevy_instanced_text::view::pipeline::DisplayLayout;
 //! # use bevy_instanced_text::view::bounds::row_metrics;
 //! fn position_my_popup(
-//!     editor: Query<(
+//!     editor: Single<(
 //!         &ComputedNode,
 //!         &ScrollPosition,
 //!         &TextFont,
@@ -27,36 +27,32 @@
 //!         &DisplayLayout,
 //!     )>,
 //! ) {
-//!     let (computed, scroll, font, lh, mono, _layout) = editor.single().unwrap();
+//!     let (computed, scroll, font, lh, mono, _layout) = *editor;
 //!     let line_height = resolve_line_height(*lh, font.font_size);
 //!     let metrics = row_metrics(computed, scroll, font, line_height, mono);
 //!     let band = metrics.row_glyph_band(12);
-//!     let popup_top_left = band.min - bevy::math::Vec2::new(0.0, 100.0);
-//!     // commands.spawn(Node { left: Val::Px(popup_top_left.x), top: Val::Px(popup_top_left.y), .. });
+//!     let _popup_top_left = band.min - bevy::math::Vec2::new(0.0, 100.0);
 //! }
 //! ```
 
 use bevy::math::{Rect, Vec2};
 use bevy::ui::{ComputedNode, ScrollPosition};
 
-use super::font::MonoCellWidth;
+use super::font::{
+    DEFAULT_BASELINE_OFFSET_RATIO as FONT_BASELINE_OFFSET_RATIO, MonoCellWidth, row_band_metrics,
+};
 use bevy::text::TextFont;
 
-/// Default baseline-offset ratio (~32% of font size), matching
-/// `TextFont::from_size` and `layout_builder` defaults. Fed into
-/// [`row_metrics_with_baseline`] by [`row_metrics`].
-pub const DEFAULT_BASELINE_OFFSET_RATIO: f32 = 0.32;
+/// Default baseline-offset ratio (~32% of font size).
+pub const DEFAULT_BASELINE_OFFSET_RATIO: f32 = FONT_BASELINE_OFFSET_RATIO;
 
 /// Snapshot of row-anchor constants for one text view. All output
 /// coords are in node-local logical px (top-left origin, +Y down).
-///
-/// Construct via [`row_metrics`] (canonical baseline ratio) or
-/// [`row_metrics_with_baseline`] (pass `DisplayLayout::baseline_offset`
-/// for byte-identical agreement with the renderer).
 #[derive(Clone, Copy, Debug)]
 pub struct RowMetrics {
     text_area_top_with_scroll: f32,
     text_area_left: f32,
+    text_area_right_inset: f32,
     viewport_width: f32,
     viewport_height: f32,
     char_width: f32,
@@ -99,10 +95,12 @@ pub fn row_metrics_with_baseline(
     let logical = computed.size() * inv;
     let inset = computed.content_inset();
     let text_area_left = inset.min_inset.x * inv;
+    let text_area_right_inset = inset.max_inset.x * inv;
     let text_area_top = inset.min_inset.y * inv;
     RowMetrics {
         text_area_top_with_scroll: text_area_top - scroll_y,
         text_area_left,
+        text_area_right_inset,
         viewport_width: logical.x,
         viewport_height: logical.y,
         char_width: mono.px,
@@ -145,16 +143,17 @@ impl RowMetrics {
     /// [`row_glyph_band`](Self::row_glyph_band) with an explicit per-row
     /// `line_height` override.
     pub fn row_glyph_band_with_height(&self, display_row: u32, line_height: f32) -> Rect {
-        // Mirrors `render::push_overlay_quad`'s `RowVertical::Full` math.
-        let baseline_y_off = line_height * 0.5 + self.baseline_offset;
-        let cap = baseline_y_off + self.baseline_offset * 0.6;
-        let band_top_y_off = baseline_y_off - cap * 0.25;
+        // Mirrors `render::push_overlay_quad`'s `RowVertical::Full` math (`y_off` is center-Y).
+        let band = row_band_metrics(line_height, self.baseline_offset);
         let y_top = self.text_area_top_with_scroll + display_row as f32 * line_height;
-        let band_top = y_top + band_top_y_off;
+        let band_top = y_top + band.band_top_y_off;
         let content_width = self.row_content_width();
         Rect {
             min: Vec2::new(self.text_area_left, band_top),
-            max: Vec2::new(self.text_area_left + content_width, band_top + cap),
+            max: Vec2::new(
+                self.text_area_left + content_width,
+                band_top + band.cap_to_descender,
+            ),
         }
     }
 
@@ -227,7 +226,7 @@ impl RowMetrics {
     /// bottom-right corners. This converts that to node-local pixels and
     /// calls [`pick_row`](Self::pick_row).
     ///
-    /// Use from `On<Pointer<Press>>` / `On<Pointer<Click>>` observers
+    /// Use from `On<PointerPress>` / `On<PointerClick>` observers
     /// to get the row that was clicked with one call.
     ///
     /// [`HitData`]: bevy::picking::backend::HitData
@@ -266,7 +265,7 @@ impl RowMetrics {
     }
 
     fn row_content_width(&self) -> f32 {
-        (self.viewport_width - self.text_area_left).max(0.0)
+        (self.viewport_width - self.text_area_left - self.text_area_right_inset).max(0.0)
     }
 }
 
@@ -277,9 +276,8 @@ impl RowMetrics {
 /// chrome-positioning system.
 ///
 /// ```ignore
-/// fn render_my_chrome(metrics: RowMetricsParam, editors: Query<Entity, With<MyEditor>>) {
-///     let editor = editors.single().unwrap();
-///     let m = metrics.get(editor).expect("editor has TextView components");
+/// fn render_my_chrome(metrics: RowMetricsParam, editor: Single<Entity, With<MyEditor>>) {
+///     let m = metrics.get(*editor).expect("editor has InstancedText components");
 ///     let band = m.row_glyph_band(7);
 ///     // ...
 /// }
@@ -297,15 +295,28 @@ pub struct RowMetricsRow {
     line_height: &'static bevy::text::LineHeight,
     mono: &'static MonoCellWidth,
     layout: Option<&'static super::pipeline::DisplayLayout>,
+    target_info: Option<&'static bevy::ui::ComputedUiRenderTargetInfo>,
 }
 
 impl RowMetricsRowItem<'_, '_> {
     /// Resolve this row's columns into a [`RowMetrics`].
-    fn metrics(&self) -> RowMetrics {
-        let line_height =
-            crate::view::font::resolve_line_height(*self.line_height, self.font.font_size);
+    fn metrics(&self, rem_size: bevy::text::RemSize) -> RowMetrics {
+        let viewport_logical = self
+            .target_info
+            .map(|i| i.logical_size())
+            .unwrap_or_else(|| {
+                let inv = self.computed.inverse_scale_factor();
+                self.computed.size() * inv
+            });
+        let line_height = crate::view::font::resolve_line_height_with(
+            *self.line_height,
+            self.font.font_size,
+            viewport_logical,
+            rem_size,
+        );
         let baseline = self.layout.map(|l| l.baseline_offset).unwrap_or(
-            crate::view::font::font_size_px(self.font.font_size) * DEFAULT_BASELINE_OFFSET_RATIO,
+            crate::view::font::font_size_px_with(self.font.font_size, viewport_logical, rem_size)
+                * DEFAULT_BASELINE_OFFSET_RATIO,
         );
         row_metrics_with_baseline(
             self.computed,
@@ -321,12 +332,17 @@ impl RowMetricsRowItem<'_, '_> {
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct RowMetricsParam<'w, 's> {
     query: bevy::ecs::system::Query<'w, 's, RowMetricsRow>,
+    rem_size: Option<bevy::ecs::system::Res<'w, bevy::text::RemSize>>,
 }
 
 impl RowMetricsParam<'_, '_> {
+    fn rem_size(&self) -> bevy::text::RemSize {
+        self.rem_size.as_deref().copied().unwrap_or_default()
+    }
+
     /// `RowMetrics` for `entity`, or `None` if a required component is missing.
     pub fn get(&self, entity: bevy::ecs::entity::Entity) -> Option<RowMetrics> {
-        Some(self.query.get(entity).ok()?.metrics())
+        Some(self.query.get(entity).ok()?.metrics(self.rem_size()))
     }
 
     /// [`get`](Self::get) that panics on missing components.
@@ -342,7 +358,10 @@ impl RowMetricsParam<'_, '_> {
 
     /// `(entity, RowMetrics)` for every text view in the world.
     pub fn iter(&self) -> impl Iterator<Item = (bevy::ecs::entity::Entity, RowMetrics)> + '_ {
-        self.query.iter().map(|row| (row.entity, row.metrics()))
+        let rem = self.rem_size();
+        self.query
+            .iter()
+            .map(move |row| (row.entity, row.metrics(rem)))
     }
 }
 
@@ -377,7 +396,7 @@ mod tests {
         let line_height = metrics.line_height;
         let baseline_offset = metrics.baseline_offset;
 
-        // Engine-side derivation copied verbatim from render.rs (top-left convention).
+        // Engine-side derivation matching `render::push_overlay_quad`'s center-Y quad convention.
         let baseline_y_off = line_height * 0.5 + baseline_offset;
         let cap_to_descender = baseline_y_off + baseline_offset * 0.6;
         let text_band_above_baseline = cap_to_descender * 0.25;
@@ -386,7 +405,7 @@ mod tests {
 
         for display_row in [0u32, 1, 5, 12, 50] {
             let row_y_top = metrics.row_y_top(display_row);
-            let engine_band_top = row_y_top + y_off;
+            let engine_band_top = row_y_top + y_off - height * 0.5;
             let engine_band_bot = engine_band_top + height;
 
             let band = metrics.row_glyph_band(display_row);

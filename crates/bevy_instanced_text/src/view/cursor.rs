@@ -31,15 +31,16 @@
 //! ```
 
 use bevy::ecs::entity::Entity;
-use bevy::ecs::system::{Query, SystemParam};
+use bevy::ecs::system::{Query, Res, SystemParam};
 use bevy::math::Vec2;
+use bevy::text::RemSize;
 
-use bevy::ui::{ComputedNode, ScrollPosition};
+use bevy::ui::{ComputedNode, ComputedUiRenderTargetInfo, ScrollPosition};
 
 use std::marker::PhantomData;
 
 use super::bounds::{DEFAULT_BASELINE_OFFSET_RATIO, RowMetrics, row_metrics_with_baseline};
-use super::font::MonoCellWidth;
+use super::font::{MonoCellWidth, font_size_px_with, resolve_line_height_with};
 use super::pipeline::DisplayLayout;
 use super::text::{InstancedText, TextContent};
 use bevy::text::TextFont;
@@ -91,24 +92,35 @@ type BufferAnchorQuery<'w, 's, T> = Query<
         &'static MonoCellWidth,
         &'static InstancedText<T>,
         Option<&'static DisplayLayout>,
+        Option<&'static ComputedUiRenderTargetInfo>,
     ),
 >;
 
 #[derive(SystemParam)]
 pub struct BufferAnchorParam<'w, 's, T: TextContent = String> {
     query: BufferAnchorQuery<'w, 's, T>,
+    rem_size: Option<Res<'w, RemSize>>,
     _phantom: PhantomData<&'w T>,
 }
 
 impl<'w, 's, T: TextContent> BufferAnchorParam<'w, 's, T> {
+    fn rem_size(&self) -> RemSize {
+        self.rem_size.as_deref().copied().unwrap_or_default()
+    }
+
     /// Anchor a buffer `(line, character)` on `entity`.
     ///
     /// `character` is a byte offset within the line when a layout is
     /// attached, or a monospace cell index otherwise. LSP servers
     /// report UTF-16 code units; convert before calling for non-ASCII.
     pub fn at_buffer_pos(&self, entity: Entity, line: u32, character: u32) -> Option<AnchorPoint> {
-        let (_, computed, scroll, font, lh, mono, _buffer, layout) = self.query.get(entity).ok()?;
-        let line_height = crate::view::font::resolve_line_height(*lh, font.font_size);
+        let (_, computed, scroll, font, lh, mono, _buffer, layout, target_info) =
+            self.query.get(entity).ok()?;
+        let viewport_logical = target_info
+            .map(|i| i.logical_size())
+            .unwrap_or_else(|| computed.size() * computed.inverse_scale_factor());
+        let rem = self.rem_size();
+        let line_height = resolve_line_height_with(*lh, font.font_size, viewport_logical, rem);
         let metrics = build_metrics(
             computed,
             scroll.y,
@@ -117,6 +129,8 @@ impl<'w, 's, T: TextContent> BufferAnchorParam<'w, 's, T> {
             line_height,
             mono,
             layout,
+            viewport_logical,
+            rem,
         );
 
         let (display_row, pixel_x) =
@@ -129,8 +143,13 @@ impl<'w, 's, T: TextContent> BufferAnchorParam<'w, 's, T> {
     /// [`TextContent`]). Convenient for popups whose state stores the
     /// trigger position as a char offset rather than `(line, character)`.
     pub fn at_char_index(&self, entity: Entity, char_index: usize) -> Option<AnchorPoint> {
-        let (_, computed, scroll, font, lh, mono, buffer, layout) = self.query.get(entity).ok()?;
-        let line_height = crate::view::font::resolve_line_height(*lh, font.font_size);
+        let (_, computed, scroll, font, lh, mono, buffer, layout, target_info) =
+            self.query.get(entity).ok()?;
+        let viewport_logical = target_info
+            .map(|i| i.logical_size())
+            .unwrap_or_else(|| computed.size() * computed.inverse_scale_factor());
+        let rem = self.rem_size();
+        let line_height = resolve_line_height_with(*lh, font.font_size, viewport_logical, rem);
         let metrics = build_metrics(
             computed,
             scroll.y,
@@ -139,16 +158,42 @@ impl<'w, 's, T: TextContent> BufferAnchorParam<'w, 's, T> {
             line_height,
             mono,
             layout,
+            viewport_logical,
+            rem,
         );
 
         let char_index = char_index.min(buffer.char_count());
         let line_index = buffer.char_to_line(char_index);
         let line_start = buffer.line_to_char(line_index);
         let col_chars = char_index - line_start;
-        let byte_in_line = col_chars;
+
+        if let Some(layout) = layout {
+            // Convert character column within the buffer line into UTF-8 bytes
+            // for `DisplayLayout::buffer_to_display` / `x_at_byte`.
+            let line_str = buffer.line(line_index);
+            let byte_in_line = line_str
+                .char_indices()
+                .nth(col_chars)
+                .map(|(bi, _)| bi)
+                .unwrap_or(line_str.len());
+            if let Some((display_row, byte_in_row)) =
+                layout.buffer_to_display(line_index as u32, byte_in_line)
+            {
+                let pixel_x = layout
+                    .x_at_byte(display_row, byte_in_row)
+                    .unwrap_or(byte_in_row as f32 * mono.px);
+                return Some(self.build_anchor(
+                    computed,
+                    line_height,
+                    &metrics,
+                    display_row,
+                    pixel_x,
+                ));
+            }
+        }
 
         let (display_row, pixel_x) =
-            resolve_display_row_and_x(line_index as u32, byte_in_line, mono, layout);
+            resolve_display_row_and_x(line_index as u32, col_chars, mono, None);
 
         Some(self.build_anchor(computed, line_height, &metrics, display_row, pixel_x))
     }
@@ -191,6 +236,10 @@ impl<'w, 's, T: TextContent> BufferAnchorParam<'w, 's, T> {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Internal builder taking resolved RemSize and viewport logical size"
+)]
 fn build_metrics(
     computed: &ComputedNode,
     scroll_y: f32,
@@ -199,10 +248,13 @@ fn build_metrics(
     line_height: f32,
     mono: &MonoCellWidth,
     layout: Option<&DisplayLayout>,
+    viewport_logical: Vec2,
+    rem_size: RemSize,
 ) -> RowMetrics {
-    let baseline = layout
-        .map(|l| l.baseline_offset)
-        .unwrap_or(crate::view::font::font_size_px(font.font_size) * DEFAULT_BASELINE_OFFSET_RATIO);
+    let baseline = layout.map(|l| l.baseline_offset).unwrap_or(
+        font_size_px_with(font.font_size, viewport_logical, rem_size)
+            * DEFAULT_BASELINE_OFFSET_RATIO,
+    );
     row_metrics_with_baseline(
         computed,
         scroll_y,
@@ -366,5 +418,132 @@ mod tests {
         let expected = metrics.cell_top_left_at_x(2, 4.0 * mono.px);
 
         assert!((anchor.top_left - expected).length() < 1e-3);
+    }
+
+    #[test]
+    fn at_char_index_handles_multibyte_utf8() {
+        use crate::view::glyph::{LineShape, ShapedGlyph, ShapedLine};
+        let mut world = World::new();
+        let body = "▶ a→b\n▶ cd";
+        // Line 0: '▶' (3B) + ' ' (1B) + 'a' (1B) + '→' (3B) + 'b' (1B) + '\n' (1B)
+        // 'b' on line 0 is char_index 4, byte 8.
+        let shape = std::sync::Arc::new(LineShape {
+            glyphs: vec![
+                ShapedGlyph {
+                    x: 0.0,
+                    byte_index: 0,
+                    cache_key: crate::gpu::GlyphKey {
+                        texture: bevy::asset::AssetId::default(),
+                        info: crate::gpu::GlyphInfo {
+                            uv_min: Vec2::ZERO,
+                            uv_max: Vec2::ZERO,
+                            size: Vec2::ZERO,
+                            offset: Vec2::ZERO,
+                            advance: 0.0,
+                        },
+                    },
+                },
+                ShapedGlyph {
+                    x: 10.0,
+                    byte_index: 3,
+                    cache_key: crate::gpu::GlyphKey {
+                        texture: bevy::asset::AssetId::default(),
+                        info: crate::gpu::GlyphInfo {
+                            uv_min: Vec2::ZERO,
+                            uv_max: Vec2::ZERO,
+                            size: Vec2::ZERO,
+                            offset: Vec2::ZERO,
+                            advance: 0.0,
+                        },
+                    },
+                },
+                ShapedGlyph {
+                    x: 20.0,
+                    byte_index: 4,
+                    cache_key: crate::gpu::GlyphKey {
+                        texture: bevy::asset::AssetId::default(),
+                        info: crate::gpu::GlyphInfo {
+                            uv_min: Vec2::ZERO,
+                            uv_max: Vec2::ZERO,
+                            size: Vec2::ZERO,
+                            offset: Vec2::ZERO,
+                            advance: 0.0,
+                        },
+                    },
+                },
+                ShapedGlyph {
+                    x: 30.0,
+                    byte_index: 5,
+                    cache_key: crate::gpu::GlyphKey {
+                        texture: bevy::asset::AssetId::default(),
+                        info: crate::gpu::GlyphInfo {
+                            uv_min: Vec2::ZERO,
+                            uv_max: Vec2::ZERO,
+                            size: Vec2::ZERO,
+                            offset: Vec2::ZERO,
+                            advance: 0.0,
+                        },
+                    },
+                },
+                ShapedGlyph {
+                    x: 40.0,
+                    byte_index: 8,
+                    cache_key: crate::gpu::GlyphKey {
+                        texture: bevy::asset::AssetId::default(),
+                        info: crate::gpu::GlyphInfo {
+                            uv_min: Vec2::ZERO,
+                            uv_max: Vec2::ZERO,
+                            size: Vec2::ZERO,
+                            offset: Vec2::ZERO,
+                            advance: 0.0,
+                        },
+                    },
+                },
+            ],
+            width: 50.0,
+            font_size: 14.0,
+        });
+        let layout = DisplayLayout {
+            lines: std::sync::Arc::new(vec![ShapedLine {
+                display_row: 0,
+                buffer_row: 0,
+                buffer_byte_offset: 0,
+                is_wrap_continuation: false,
+                y_top: 0.0,
+                x_offset: 0.0,
+                text: "▶ a→b".to_string(),
+                runs: Vec::new(),
+                line_bg: None,
+                line_height: None,
+                padding_top: 0.0,
+                padding_bottom: 0.0,
+                shape: Some(shape),
+                virtual_byte_ranges: Vec::new(),
+            }]),
+            visible_rows: 0..1,
+            total_display_rows: 2,
+            ..default()
+        };
+        let entity = world
+            .spawn((
+                make_computed(),
+                ScrollPosition::default(),
+                bevy::text::TextFont::from_font_size(14.0),
+                bevy::text::LineHeight::Px(21.0),
+                MonoCellWidth { px: 8.4 },
+                InstancedText::<String>::new(body),
+                layout,
+            ))
+            .id();
+        let (by_pos, by_char) = world
+            .run_system_once(move |anchors: BufferAnchorParam<String>| {
+                (
+                    anchors.at_buffer_pos(entity, 0, 8).unwrap(),
+                    anchors.at_char_index(entity, 4).unwrap(),
+                )
+            })
+            .unwrap();
+        assert!((by_pos.pixel_x - 40.0).abs() < 1e-3);
+        assert!((by_char.pixel_x - by_pos.pixel_x).abs() < 1e-3);
     }
 }

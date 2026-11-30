@@ -1,31 +1,33 @@
-//! Pointer + keyboard observers shared by every interactive text view.
+//! Pointer + keyboard observers shared by interactive text views.
 //!
-//! All observers are generic over `T: TextContent`, so the same code path
-//! drives click-to-place, drag-select, scroll, and Cmd+C copy for terminals
-//! (`InstancedText<String>`), labels, and rope-backed editors
-//! (`InstancedText<RopeBuffer>`). Hit-testing uses [`DisplayLayout`] (when
-//! present) for proportional fonts and falls back to monospace cell math.
-//!
-//! The observers write directly into [`SelectionState`] / [`CursorState`].
-//! Editor crates that want richer behavior (multi-cursor on Alt-click,
-//! goto-definition on Ctrl-click, fold-aware hit testing) add **their own**
-//! observers on the same picking events and run after these.
+//! Selection/focus observers (`on_pointer_press`, `on_pointer_drag`,
+//! `on_pointer_release`, `on_pointer_drag_end`, `on_pointer_cancel`,
+//! `on_focused_keyboard`) require [`SelectableText`] so
+//! plain HUD labels and click-only panels do not steal `InputFocus` or start
+//! phantom drags. `on_pointer_scroll` applies to any `InstancedText<T>` without
+//! [`DisableScroll`].
 
 use bevy::input::ButtonState;
 use bevy::input::keyboard::{KeyCode, KeyboardInput};
-use bevy::input::mouse::MouseScrollUnit;
+use bevy::input::mouse::MouseScrollPixelsPerLine;
 use bevy::input_focus::{FocusCause, FocusedInput, InputFocus};
-use bevy::picking::events::{PointerDrag, PointerPress, PointerRelease, PointerScroll};
+use bevy::picking::events::{
+    PointerCancel, PointerDrag, PointerDragEnd, PointerPress, PointerRelease, PointerScroll,
+};
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 use bevy::ui::ui_transform::UiGlobalTransform;
-
-use bevy::ui::{ComputedNode, ScrollPosition};
+use bevy::ui::{ComputedNode, ComputedUiTargetCamera, ScrollPosition};
 use bevy_instanced_text::{
-    ContentMetrics, DisplayLayout, InstancedText, MonoCellWidth, TextContent,
+    ContentMetrics, CornerRadii, DisplayLayout, InstancedText, MonoCellWidth, RectOverlay,
+    RowVertical, TextContent, TextUnderlays, resolve_line_height_with,
 };
 
-use crate::interaction_states::{ScrollConfig, TextViewDragState};
+use crate::color::TextSelectionColor;
+use crate::interaction_states::{
+    DisableScroll, SelectableText, SelectionHighlight, TextViewDragState,
+};
+use crate::selection::{DEFAULT_SEMANTIC_ESCAPE_CHARS, Selection, SelectionMode};
 use crate::text_state::{CursorState, SelectionState};
 
 type ScrollQuery<'w, 's, T> = Query<
@@ -36,12 +38,12 @@ type ScrollQuery<'w, 's, T> = Query<
         &'static mut ScrollPosition,
         &'static ContentMetrics,
         &'static ComputedNode,
-        &'static mut TextFont,
+        &'static TextFont,
         &'static bevy::text::LineHeight,
-        &'static MonoCellWidth,
-        Option<&'static ScrollConfig>,
+        Option<&'static DisplayLayout>,
+        Option<&'static bevy::ui::ComputedUiRenderTargetInfo>,
     ),
-    With<DisplayLayout>,
+    (With<DisplayLayout>, Without<DisableScroll>),
 >;
 
 type PressQuery<'w, 's, T> = Query<
@@ -55,12 +57,13 @@ type PressQuery<'w, 's, T> = Query<
         &'static bevy::text::LineHeight,
         &'static MonoCellWidth,
         &'static ComputedNode,
+        Option<&'static bevy::ui::ComputedUiRenderTargetInfo>,
         Option<&'static DisplayLayout>,
         Option<&'static mut SelectionState>,
         Option<&'static mut CursorState>,
         Option<&'static InteractionSettings>,
     ),
-    With<DisplayLayout>,
+    (With<DisplayLayout>, With<SelectableText>),
 >;
 
 type DragQuery<'w, 's, T> = Query<
@@ -75,24 +78,43 @@ type DragQuery<'w, 's, T> = Query<
         &'static MonoCellWidth,
         &'static ComputedNode,
         &'static UiGlobalTransform,
+        Option<&'static ComputedUiTargetCamera>,
+        Option<&'static bevy::ui::ComputedUiRenderTargetInfo>,
         Option<&'static DisplayLayout>,
         Option<&'static mut SelectionState>,
         Option<&'static mut CursorState>,
     ),
-    With<DisplayLayout>,
+    (With<DisplayLayout>, With<SelectableText>),
 >;
 
-type CopyQuery<'w, 's, T> =
-    Query<'w, 's, (&'static SelectionState, &'static InstancedText<T>), With<DisplayLayout>>;
+type CopyQuery<'w, 's, T> = Query<
+    'w,
+    's,
+    (&'static SelectionState, &'static InstancedText<T>),
+    (With<DisplayLayout>, With<SelectableText>),
+>;
 
-/// Convert screen coordinates (viewport-local, 0,0 at top-left) to a character
-/// position in the text. Generic over any [`TextContent`]; uses the trait's
-/// char-index methods so terminals, labels, and editors share one hit-test.
-///
-/// `layout` is consulted when available so proportional fonts hit-test
-/// correctly via shaped per-glyph advances; falls back to `font.char_width`
-/// column math otherwise.
-#[allow(clippy::too_many_arguments)]
+fn floor_char_boundary(s: &str, idx: usize) -> usize {
+    let clamped = idx.min(s.len());
+    (0..=clamped)
+        .rev()
+        .find(|&i| s.is_char_boundary(i))
+        .unwrap_or(0)
+}
+
+fn char_to_byte_offset(s: &str, col_chars: usize) -> usize {
+    s.char_indices()
+        .nth(col_chars)
+        .map(|(bi, _)| bi)
+        .unwrap_or(s.len())
+}
+
+/// Convert viewport-local logical coordinates `(0,0 at node top-left)` to a
+/// character offset in `content`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Public hit-testing helper preserving flat explicit inputs"
+)]
 pub fn screen_to_char_pos<T: TextContent>(
     screen_pos: Vec2,
     content: &T,
@@ -104,39 +126,62 @@ pub fn screen_to_char_pos<T: TextContent>(
     text_area_top: f32,
     scroll_y_override: Option<f32>,
 ) -> usize {
-    let relative_x = screen_pos.x - text_area_left;
-    let scroll_y = scroll_y_override.unwrap_or(current_scroll_y);
-    // scroll_y is positive-downward: subtract to shift content up relative to viewport.
+    screen_to_char_pos_with_scroll_x(
+        screen_pos,
+        content,
+        layout,
+        Vec2::new(0.0, current_scroll_y),
+        mono,
+        line_height,
+        text_area_left,
+        text_area_top,
+        scroll_y_override,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Internal hit-testing entry taking 2D scroll offset"
+)]
+fn screen_to_char_pos_with_scroll_x<T: TextContent>(
+    screen_pos: Vec2,
+    content: &T,
+    layout: Option<&DisplayLayout>,
+    scroll: Vec2,
+    mono: &MonoCellWidth,
+    line_height: f32,
+    text_area_left: f32,
+    text_area_top: f32,
+    scroll_y_override: Option<f32>,
+) -> usize {
+    let relative_x = screen_pos.x - text_area_left + scroll.x;
+    let scroll_y = scroll_y_override.unwrap_or(scroll.y);
     let relative_y = screen_pos.y - text_area_top + scroll_y;
 
-    let display_row = (relative_y / line_height).max(0.0) as usize;
+    let display_row = if line_height > 0.0 {
+        (relative_y / line_height).max(0.0) as usize
+    } else {
+        0
+    };
 
     let line_count = content.line_count();
-    if display_row >= line_count {
+    let total_display_rows = layout
+        .map(|l| l.total_display_rows as usize)
+        .unwrap_or(line_count);
+    if display_row >= total_display_rows {
         return content.char_count();
     }
 
-    let line_start_char = content.line_to_char(display_row);
-
     if let Some(layout) = layout
-        && let Some(byte_in_row) = layout.byte_at_x(display_row as u32, relative_x)
-    {
-        // Use the row's buffer_row + buffer_byte_offset to translate the
-        // row-local byte offset to a buffer byte. Trivial layouts always
-        // have buffer_byte_offset=0 and buffer_row==display_row, so this
-        // collapses to the prior behavior; with soft wrap, multiple rows
-        // share a buffer line and the offset becomes load-bearing.
-        let row = layout
+        && let Some(row) = layout
             .lines
             .iter()
-            .find(|l| l.display_row == display_row as u32);
-        let buffer_line = row.map(|r| r.buffer_row as usize).unwrap_or(display_row);
-        let buffer_byte_offset = row.map(|r| r.buffer_byte_offset).unwrap_or(0);
-        // Compute byte offset within the buffer line for the click; convert
-        // to a char offset via the trait's line() text.
-        let line_text = content.line(buffer_line.min(line_count.saturating_sub(1)));
-        let target_byte = buffer_byte_offset + byte_in_row;
-        let target_byte = target_byte.min(line_text.len());
+            .find(|l| l.display_row == display_row as u32)
+        && let Some(byte_in_row) = layout.byte_at_x(display_row as u32, relative_x - row.x_offset)
+    {
+        let buffer_line = (row.buffer_row as usize).min(line_count.saturating_sub(1));
+        let line_text = content.line(buffer_line);
+        let target_byte = floor_char_boundary(&line_text, row.buffer_byte_offset + byte_in_row);
         let chars_into_line = line_text[..target_byte].chars().count();
         return content
             .line_to_char(buffer_line)
@@ -144,21 +189,18 @@ pub fn screen_to_char_pos<T: TextContent>(
             .min(content.char_count());
     }
 
-    let col = (relative_x / mono.px).max(0.0) as usize;
-    let line_len = content.line_len_chars(display_row);
-    let char_in_line = col.min(line_len);
-    line_start_char + char_in_line
+    let fallback_line = display_row.min(line_count.saturating_sub(1));
+    let line_start_char = content.line_to_char(fallback_line);
+    let col = if mono.px > 0.0 {
+        (relative_x / mono.px).max(0.0) as usize
+    } else {
+        0
+    };
+    let line_len = content.line_len_chars(fallback_line);
+    line_start_char + col.min(line_len)
 }
 
-/// Extract the primary selection's text in its `SelectionMode`-honored
-/// shape, ready for the clipboard. Returns `None` when there's nothing
-/// to copy. Generic over any [`TextContent`].
-///
-/// - `Simple` / `Semantic` — char-range slice.
-/// - `Block` — column-aligned rectangular slice across visited lines,
-///   joined with `\n`.
-/// - `Line` — full-line slice (already snapped to whole lines by
-///   `expand_to_lines`).
+/// Extract the primary selection's text in its `SelectionMode`-honored shape.
 pub fn selection_text<T: TextContent>(sel: &SelectionState, content: &T) -> Option<String> {
     let (start, end) = sel.primary_range()?;
     let mode = sel.selections.primary().mode;
@@ -169,14 +211,13 @@ pub fn selection_text<T: TextContent>(sel: &SelectionState, content: &T) -> Opti
         return None;
     }
     let text = match mode {
-        crate::selection::SelectionMode::Block => block_slice(content, start, end),
+        SelectionMode::Block => block_slice(content, start, end),
         _ => content.slice_chars(start..end).into_owned(),
     };
     if text.is_empty() { None } else { Some(text) }
 }
 
-/// Copy the primary selection's text to the given clipboard backend.
-/// Returns `true` if anything was copied. Generic over any [`TextContent`].
+/// Copy the primary selection's text to the clipboard. Returns `true` if copied.
 pub fn copy_selection<T: TextContent>(
     sel: &SelectionState,
     content: &T,
@@ -190,15 +231,10 @@ pub fn copy_selection<T: TextContent>(
     }
 }
 
-/// Return the rectangular slice between `start` and `end` (char offsets),
-/// one row per source line, joined with `\n`. The column range is
-/// `[min_col, max_col)` in *characters*, derived from the two endpoints'
-/// columns within their lines.
 fn block_slice<T: TextContent>(content: &T, start: usize, end: usize) -> String {
     if start >= end {
         return String::new();
     }
-    let (start, end) = (start.min(end), start.max(end));
     let start_line = content.char_to_line(start);
     let end_line = content.char_to_line(end);
     let start_col = start - content.line_to_char(start_line);
@@ -214,14 +250,12 @@ fn block_slice<T: TextContent>(content: &T, start: usize, end: usize) -> String 
     let mut out = String::new();
     for line_idx in start_line..=end_line {
         let line = content.line(line_idx);
-        // Strip trailing '\n' if present so block selection columns line up.
         let line_str = line.trim_end_matches('\n');
         let line_len = line_str.chars().count();
         let lo = col_lo.min(line_len);
         let hi = col_hi.min(line_len);
         if lo < hi {
-            let s: String = line_str.chars().skip(lo).take(hi - lo).collect();
-            out.push_str(&s);
+            out.extend(line_str.chars().skip(lo).take(hi - lo));
         }
         if line_idx != end_line {
             out.push('\n');
@@ -230,122 +264,78 @@ fn block_slice<T: TextContent>(content: &T, start: usize, end: usize) -> String 
     out
 }
 
-/// Pointer scroll observer for text-view entities — handles both vertical
-/// (scroll wheel / two-finger swipe) and horizontal (shift+wheel / two-finger
-/// swipe sideways) scrolling. Generic over content type.
-///
-/// # Per-panel routing
-///
-/// Bevy's picking backend routes [`PointerScroll`] events to whichever
-/// entity is currently under the cursor, so multi-panel layouts get
-/// per-panel scrolling for free — no need to compare mouse position against
-/// each panel's node bounds. Add [`InstancedTextInteractionPlugin`] (which
-/// installs this observer) and every [`InstancedText<T>`] entity scrolls
-/// independently when hovered.
-///
-/// Hosts that want different scroll behavior per panel can add their own
-/// [`PointerScroll`] observer alongside this one — both fire, and the
-/// host's observer can short-circuit by mutating the same
-/// [`ScrollPosition`] component.
-///
-/// [`InstancedTextInteractionPlugin`]: crate::InstancedTextInteractionPlugin
-/// [`InstancedText<T>`]: bevy_instanced_text::InstancedText
+/// Pointer scroll observer for text-view entities using Bevy 0.20's
+/// [`MouseScrollPixelsPerLine`] and [`PointerScroll::to_pixels`], clamping
+/// against virtualized `DisplayLayout` / `ContentMetrics` extents.
 pub fn on_pointer_scroll<T: TextContent>(
-    trigger: On<PointerScroll>,
+    mut trigger: On<PointerScroll>,
     mut views: ScrollQuery<T>,
     keyboard: Res<ButtonInput<KeyCode>>,
+    pixels_per_line: Option<Res<MouseScrollPixelsPerLine>>,
+    rem_size: Option<Res<bevy::text::RemSize>>,
 ) {
     let entity = trigger.event().entity;
-    let Ok((buffer, mut scroll, metrics, computed, mut font, lh, mono, scroll_cfg)) =
+    let Ok((buffer, mut scroll, metrics, computed, font, lh, layout, target_info)) =
         views.get_mut(entity)
     else {
         return;
     };
 
-    let default_scroll = ScrollConfig::default();
-    let scroll_cfg = scroll_cfg.unwrap_or(&default_scroll);
-
-    let unit = trigger.event().unit;
-    let mut dx = trigger.event().x;
-    let mut dy = trigger.event().y;
-
-    let ctrl_held = keyboard.pressed(KeyCode::ControlLeft)
-        || keyboard.pressed(KeyCode::ControlRight)
-        || keyboard.pressed(KeyCode::SuperLeft)
-        || keyboard.pressed(KeyCode::SuperRight);
-    if scroll_cfg.mouse_wheel_zoom && ctrl_held && dy.abs() > 0.0 {
-        let step = dy.signum();
-        // `TextFont.font_size` is Bevy 0.20's `FontSize` enum; resolve to px,
-        // adjust, and write back as an absolute pixel size.
-        let current = bevy_instanced_text::font_size_px(font.font_size);
-        font.font_size = bevy::text::FontSize::Px((current + step).clamp(6.0, 96.0));
-        return;
-    }
-
-    let alt_held = keyboard.pressed(KeyCode::AltLeft) || keyboard.pressed(KeyCode::AltRight);
-    let speed_multiplier = if alt_held {
-        scroll_cfg.fast_scroll_sensitivity.max(1.0)
+    let ppl = pixels_per_line.as_deref().copied().unwrap_or_default();
+    let px_event = trigger.event().to_pixels(&ppl);
+    let shift_held = keyboard.pressed(KeyCode::ShiftLeft) || keyboard.pressed(KeyCode::ShiftRight);
+    let (dx, dy) = if shift_held && px_event.x == 0.0 && px_event.y.abs() > 0.0 {
+        (px_event.y, 0.0)
     } else {
-        1.0
+        (px_event.x, px_event.y)
     };
-
-    if scroll_cfg.scroll_predominant_axis {
-        if dx.abs() > dy.abs() {
-            dy = 0.0;
-        } else if dy.abs() > dx.abs() {
-            dx = 0.0;
-        }
-    }
 
     let inv = computed.inverse_scale_factor();
-    let viewport_width = computed.size().x * inv;
-    let viewport_height = computed.size().y * inv;
-    let text_area_left = computed.content_inset().min_inset.x * inv;
-    let text_area_top = computed.content_inset().min_inset.y * inv;
-    let line_height = bevy_instanced_text::resolve_line_height(*lh, font.font_size);
+    let viewport_size = computed.size() * inv;
+    let inset = computed.content_inset();
+    let text_area_left = inset.min_inset.x * inv;
+    let text_area_right = inset.max_inset.x * inv;
+    let text_area_top = inset.min_inset.y * inv;
+    let text_area_bottom = inset.max_inset.y * inv;
 
-    let (v_delta_per_dy, h_delta_per_dx) = match unit {
-        MouseScrollUnit::Line => (
-            line_height * scroll_cfg.mouse_wheel_scroll_sensitivity * speed_multiplier,
-            mono.px * scroll_cfg.mouse_wheel_scroll_sensitivity * speed_multiplier,
-        ),
-        MouseScrollUnit::Pixel => (speed_multiplier, speed_multiplier),
-    };
+    let rem = rem_size.as_deref().copied().unwrap_or_default();
+    let target_logical = target_info
+        .map(|i| i.logical_size())
+        .unwrap_or(viewport_size);
+    let line_height = layout
+        .map(|l| l.line_height)
+        .unwrap_or_else(|| resolve_line_height_with(*lh, font.font_size, target_logical, rem));
 
+    let available_width = (viewport_size.x - text_area_left - text_area_right).max(0.0);
+    let max_h = (metrics.max_content_width - available_width).max(0.0);
+
+    let total_rows = layout
+        .map(|l| l.total_display_rows as f32)
+        .unwrap_or_else(|| buffer.line_count() as f32);
+    let content_height = total_rows * line_height;
+    let available_height = (viewport_size.y - text_area_top - text_area_bottom).max(0.0);
+    let max_v = (content_height - available_height).max(0.0);
+
+    let prev = scroll.0;
     if dx.abs() > 0.0 {
-        let available_text_width = viewport_width - text_area_left;
-        if metrics.max_content_width > available_text_width {
-            let scroll_delta = dx * h_delta_per_dx;
-            let beyond = scroll_cfg.scroll_beyond_last_column as f32 * mono.px;
-            let max_h = (metrics.max_content_width + beyond - available_text_width).max(0.0);
-            scroll.x = (scroll.x + scroll_delta).clamp(0.0, max_h);
-        }
+        scroll.x = (scroll.x - dx).clamp(0.0, max_h);
     }
-
     if dy.abs() > 0.0 {
-        let scroll_delta = -dy * v_delta_per_dy;
-        let line_count = buffer.line_count();
-        let content_height = line_count as f32 * line_height;
-        let max_scroll = if scroll_cfg.scroll_beyond_last_line {
-            (content_height - line_height + text_area_top).max(0.0)
-        } else {
-            (content_height - viewport_height + text_area_top).max(0.0)
-        };
-        scroll.y = (scroll.y + scroll_delta).clamp(0.0, max_scroll);
+        scroll.y = (scroll.y - dy).clamp(0.0, max_v);
+    }
+    if scroll.0 != prev {
+        trigger.propagate(false);
     }
 }
 
 /// Pointer-press observer: focus the view and start a selection drag.
-///
-/// Only the primary button starts a selection. Position is taken from the
-/// hit data, which the picking backend reports in viewport-local coords.
-/// Writes through to `SelectionState`/`CursorState` when present.
 pub fn on_pointer_press<T: TextContent>(
     trigger: On<PointerPress>,
     mut views: PressQuery<T>,
     keyboard: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
     mut input_focus: ResMut<InputFocus>,
+    rem_size: Option<Res<bevy::text::RemSize>>,
 ) {
     if trigger.event().button != PointerButton::Primary {
         return;
@@ -359,6 +349,7 @@ pub fn on_pointer_press<T: TextContent>(
         lh,
         mono,
         computed,
+        target_info,
         layout,
         sel,
         cursor,
@@ -369,23 +360,26 @@ pub fn on_pointer_press<T: TextContent>(
     };
     let interaction = settings.copied().unwrap_or_default();
 
-    // Bevy UI picking reports position as normalized (-0.5,-0.5)→(0.5,0.5)
-    // relative to node center in physical pixels. Convert to viewport-local
-    // logical pixels (0,0 = top-left) — screen_to_char_pos works in logical.
+    let inv = computed.inverse_scale_factor();
     let local_pos = match trigger.event().hit.position {
-        Some(p) => (Vec2::new(p.x, p.y) + 0.5) * computed.size() * computed.inverse_scale_factor(),
+        Some(p) => (Vec2::new(p.x, p.y) + 0.5) * computed.size() * inv,
         None => return,
     };
 
-    let inv = computed.inverse_scale_factor();
     let text_area_left = computed.content_inset().min_inset.x * inv;
     let text_area_top = computed.content_inset().min_inset.y * inv;
-    let line_height = bevy_instanced_text::resolve_line_height(*lh, font.font_size);
-    let char_pos = screen_to_char_pos(
+    let rem = rem_size.as_deref().copied().unwrap_or_default();
+    let target_logical = target_info
+        .map(|i| i.logical_size())
+        .unwrap_or_else(|| computed.size() * inv);
+    let line_height = layout
+        .map(|l| l.line_height)
+        .unwrap_or_else(|| resolve_line_height_with(*lh, font.font_size, target_logical, rem));
+    let char_pos = screen_to_char_pos_with_scroll_x(
         local_pos,
         &**buffer,
         layout,
-        scroll.y,
+        scroll.0,
         mono,
         line_height,
         text_area_left,
@@ -399,13 +393,11 @@ pub fn on_pointer_press<T: TextContent>(
         || keyboard.pressed(KeyCode::SuperLeft)
         || keyboard.pressed(KeyCode::SuperRight);
 
-    // Ctrl/Cmd-click is a navigation gesture — let higher-level observers handle it.
     if ctrl_or_cmd_held {
         input_focus.set(entity, FocusCause::Pressed);
         return;
     }
 
-    // Click-count detection: same-position click within `interaction.multi_click_secs` bumps the count.
     let now = time.elapsed_secs_f64();
     let near_last = drag_state
         .last_press_pos
@@ -421,26 +413,26 @@ pub fn on_pointer_press<T: TextContent>(
     drag_state.last_press_pos = Some(local_pos);
 
     let mode = if alt_held {
-        crate::selection::SelectionMode::Block
+        SelectionMode::Block
     } else {
         match drag_state.click_count {
-            2 => crate::selection::SelectionMode::Semantic,
-            3 => crate::selection::SelectionMode::Line,
-            _ => crate::selection::SelectionMode::Simple,
+            2 => SelectionMode::Semantic,
+            3 => SelectionMode::Line,
+            _ => SelectionMode::Simple,
         }
     };
     drag_state.mode = mode;
 
     if let Some(mut sel) = sel {
         match mode {
-            crate::selection::SelectionMode::Semantic => {
-                let mut s = crate::selection::Selection::cursor(char_pos);
-                s.expand_semantic(&**buffer, crate::selection::DEFAULT_SEMANTIC_ESCAPE_CHARS);
+            SelectionMode::Semantic => {
+                let mut s = Selection::cursor(char_pos);
+                s.expand_semantic(&**buffer, DEFAULT_SEMANTIC_ESCAPE_CHARS);
                 sel.selections.clear_secondary();
                 *sel.selections.primary_mut() = s;
             }
-            crate::selection::SelectionMode::Line => {
-                let mut s = crate::selection::Selection::cursor(char_pos);
+            SelectionMode::Line => {
+                let mut s = Selection::cursor(char_pos);
                 s.expand_to_lines(&**buffer);
                 sel.selections.clear_secondary();
                 *sel.selections.primary_mut() = s;
@@ -456,25 +448,15 @@ pub fn on_pointer_press<T: TextContent>(
     }
     drag_state.is_dragging = true;
     drag_state.drag_start_pos = Some(char_pos);
-    drag_state.drag_start_scroll_offset = scroll.y;
     drag_state.last_screen_pos = Some(trigger.event().pointer.position);
     input_focus.set(entity, FocusCause::Pressed);
 }
 
-/// Per-entity click-gesture tuning. Cascaded onto interactive views via
-/// `#[require]`, so every interactive view starts with sensible defaults
-/// (~OS conventions). Override on spawn to fit the surface — touch-style
-/// chat panels want a larger `multi_click_radius_px` and longer
-/// `multi_click_secs` than a precision code editor.
+/// Per-entity click-gesture tuning attached to [`SelectableText`].
 #[derive(Clone, Copy, Debug, Component, Reflect)]
 #[reflect(Component, Default, Debug)]
 pub struct InteractionSettings {
-    /// Two consecutive clicks must fall within this window to count as a
-    /// multi-click. Defaults to 0.5s — matches macOS / typical Linux DEs.
-    /// Windows uses ~0.53s; touch UIs may want 0.75s+.
     pub multi_click_secs: f64,
-    /// Two consecutive clicks must fall within this radius (viewport-local
-    /// pixels) to count as a multi-click. Defaults to 4 px.
     pub multi_click_radius_px: f32,
 }
 
@@ -487,12 +469,13 @@ impl Default for InteractionSettings {
     }
 }
 
-/// Drag observer: extend the selection while the primary button is held.
-///
-/// Picking dispatches `PointerDrag` to the entity that received the
-/// initial press, so this stays scoped to the view that started the drag
-/// even if the cursor moves out of its viewport.
-pub fn on_pointer_drag<T: TextContent>(trigger: On<PointerDrag>, mut views: DragQuery<T>) {
+/// Drag observer: extend selection while the primary button is held.
+pub fn on_pointer_drag<T: TextContent>(
+    trigger: On<PointerDrag>,
+    mut views: DragQuery<T>,
+    cameras: Query<&Camera>,
+    rem_size: Option<Res<bevy::text::RemSize>>,
+) {
     if trigger.event().button != PointerButton::Primary {
         return;
     }
@@ -506,6 +489,8 @@ pub fn on_pointer_drag<T: TextContent>(trigger: On<PointerDrag>, mut views: Drag
         mono,
         computed,
         ui_transform,
+        target_cam,
+        target_info,
         layout,
         sel,
         cursor,
@@ -513,12 +498,11 @@ pub fn on_pointer_drag<T: TextContent>(trigger: On<PointerDrag>, mut views: Drag
     else {
         return;
     };
-    if !drag_state.is_dragging {
+    if !drag_state.is_dragging || ui_transform.matrix2.determinant().abs() < 1e-6 {
         return;
     }
 
     let cursor_pos = trigger.event().pointer.position;
-
     if let Some(last_pos) = drag_state.last_screen_pos
         && (cursor_pos - last_pos).length() < 2.0
     {
@@ -526,34 +510,55 @@ pub fn on_pointer_drag<T: TextContent>(trigger: On<PointerDrag>, mut views: Drag
     }
 
     let inv_scale = computed.inverse_scale_factor();
-    let node_top_left_logical = (ui_transform.translation.xy() - computed.size() * 0.5) * inv_scale;
-    let local_pos = cursor_pos - node_top_left_logical;
+    let scale = if inv_scale > 0.0 {
+        1.0 / inv_scale
+    } else {
+        1.0
+    };
+    let viewport_origin_logical = target_cam
+        .and_then(|tc| tc.get())
+        .and_then(|cam_e| cameras.get(cam_e).ok())
+        .and_then(|cam| cam.logical_viewport_rect())
+        .map(|r| r.min)
+        .unwrap_or(Vec2::ZERO);
+    let cursor_viewport_phys = (cursor_pos - viewport_origin_logical) * scale;
+    let local_from_center_phys = ui_transform
+        .inverse()
+        .transform_point2(cursor_viewport_phys);
+    let local_pos = (local_from_center_phys + computed.size() * 0.5) * inv_scale;
+
     let text_area_left = computed.content_inset().min_inset.x * inv_scale;
     let text_area_top = computed.content_inset().min_inset.y * inv_scale;
-    let line_height = bevy_instanced_text::resolve_line_height(*lh, font.font_size);
-    let char_pos = screen_to_char_pos(
+    let rem = rem_size.as_deref().copied().unwrap_or_default();
+    let target_logical = target_info
+        .map(|i| i.logical_size())
+        .unwrap_or_else(|| computed.size() * inv_scale);
+    let line_height = layout
+        .map(|l| l.line_height)
+        .unwrap_or_else(|| resolve_line_height_with(*lh, font.font_size, target_logical, rem));
+    let char_pos = screen_to_char_pos_with_scroll_x(
         local_pos,
         &**buffer,
         layout,
-        scroll.y,
+        scroll.0,
         mono,
         line_height,
         text_area_left,
         text_area_top,
-        Some(drag_state.drag_start_scroll_offset),
+        None,
     );
 
     if let (Some(mut sel), Some(start)) = (sel, drag_state.drag_start_pos) {
         let mode = drag_state.mode;
-        if start == char_pos && mode == crate::selection::SelectionMode::Simple {
+        if start == char_pos && mode == SelectionMode::Simple {
             sel.selections.set_cursor(char_pos);
         } else {
-            let mut s = crate::selection::Selection::with_mode(char_pos, start, mode);
+            let mut s = Selection::with_mode(char_pos, start, mode);
             match mode {
-                crate::selection::SelectionMode::Semantic => {
-                    s.expand_semantic(&**buffer, crate::selection::DEFAULT_SEMANTIC_ESCAPE_CHARS);
+                SelectionMode::Semantic => {
+                    s.expand_semantic(&**buffer, DEFAULT_SEMANTIC_ESCAPE_CHARS);
                 }
-                crate::selection::SelectionMode::Line => {
+                SelectionMode::Line => {
                     s.expand_to_lines(&**buffer);
                 }
                 _ => {}
@@ -568,26 +573,47 @@ pub fn on_pointer_drag<T: TextContent>(trigger: On<PointerDrag>, mut views: Drag
     drag_state.last_screen_pos = Some(cursor_pos);
 }
 
-/// Release observer: clear the drag flag.
+fn end_drag_on_entity(
+    entity: Entity,
+    views: &mut Query<&mut TextViewDragState, (With<DisplayLayout>, With<SelectableText>)>,
+) {
+    if let Ok(mut drag_state) = views.get_mut(entity) {
+        drag_state.is_dragging = false;
+        drag_state.mode = SelectionMode::Simple;
+    }
+}
+
+/// Release observer: clear drag state when released inside the view.
 pub fn on_pointer_release(
     trigger: On<PointerRelease>,
-    mut views: Query<&mut TextViewDragState, With<DisplayLayout>>,
+    mut views: Query<&mut TextViewDragState, (With<DisplayLayout>, With<SelectableText>)>,
 ) {
     if trigger.event().button != PointerButton::Primary {
         return;
     }
-    let entity = trigger.event().entity;
-    if let Ok(mut drag_state) = views.get_mut(entity) {
-        drag_state.is_dragging = false;
-        drag_state.mode = crate::selection::SelectionMode::Simple;
-    }
+    end_drag_on_entity(trigger.event().entity, &mut views);
 }
 
-/// Focused-keyboard observer: copy the selection on Cmd/Ctrl+C.
-///
-/// Generic over [`TextContent`] so terminals, labels, and editors all share
-/// this Cmd+C path. Editors with leafwing-driven `CopyRequested` flows can
-/// still run their own handler — both paths are idempotent on the clipboard.
+/// Drag-end observer: clear drag state even if the pointer released outside the node.
+pub fn on_pointer_drag_end(
+    trigger: On<PointerDragEnd>,
+    mut views: Query<&mut TextViewDragState, (With<DisplayLayout>, With<SelectableText>)>,
+) {
+    if trigger.event().button != PointerButton::Primary {
+        return;
+    }
+    end_drag_on_entity(trigger.event().entity, &mut views);
+}
+
+/// Pointer-cancel observer: clear drag state on pointer cancellation.
+pub fn on_pointer_cancel(
+    trigger: On<PointerCancel>,
+    mut views: Query<&mut TextViewDragState, (With<DisplayLayout>, With<SelectableText>)>,
+) {
+    end_drag_on_entity(trigger.event().entity, &mut views);
+}
+
+/// Focused-keyboard observer: copy selection on `Cmd/Ctrl+C`.
 pub fn on_focused_keyboard<T: TextContent>(
     trigger: On<FocusedInput<KeyboardInput>>,
     views: CopyQuery<T>,
@@ -600,10 +626,7 @@ pub fn on_focused_keyboard<T: TextContent>(
     };
 
     let event = &trigger.event().input;
-    if event.state != ButtonState::Pressed {
-        return;
-    }
-    if event.key_code != KeyCode::KeyC {
+    if event.state != ButtonState::Pressed || event.key_code != KeyCode::KeyC {
         return;
     }
     let ctrl = keyboard.pressed(KeyCode::SuperLeft)
@@ -615,4 +638,261 @@ pub fn on_focused_keyboard<T: TextContent>(
     }
 
     copy_selection(sel, &**buffer, &clipboard);
+}
+
+type HighlightRow<'w, 's, T> = (
+    &'static InstancedText<T>,
+    &'static SelectionState,
+    &'static DisplayLayout,
+    &'static TextSelectionColor,
+    &'static MonoCellWidth,
+    &'static mut TextUnderlays,
+);
+
+type HighlightChanged = Or<(
+    Changed<SelectionState>,
+    Changed<DisplayLayout>,
+    Changed<TextSelectionColor>,
+    Added<SelectionHighlight>,
+)>;
+
+/// Paint [`SelectionState`] ranges into [`TextUnderlays`] for entities marked
+/// with [`SelectionHighlight`].
+pub fn render_selection_underlays<T: TextContent>(
+    mut q: Query<HighlightRow<T>, (With<SelectionHighlight>, HighlightChanged)>,
+) {
+    for (buffer, sel, layout, sel_color, mono, mut underlays) in &mut q {
+        underlays.0.clear();
+        let len = buffer.char_count();
+        for (raw_start, raw_end) in sel.selection_ranges() {
+            let start = raw_start.min(len);
+            let end = raw_end.min(len);
+            if start >= end {
+                continue;
+            }
+            let start_line = buffer.char_to_line(start);
+            let end_line = buffer.char_to_line(end);
+            let start_col = start - buffer.line_to_char(start_line);
+            let end_col = end - buffer.line_to_char(end_line);
+            let start_byte = char_to_byte_offset(&buffer.line(start_line), start_col);
+            let end_byte = char_to_byte_offset(&buffer.line(end_line), end_col);
+
+            for line in layout.lines.iter() {
+                let brow = line.buffer_row as usize;
+                if brow < start_line || brow > end_line {
+                    continue;
+                }
+                let virtual_bytes: usize = line
+                    .virtual_byte_ranges
+                    .iter()
+                    .map(|r| r.end - r.start)
+                    .sum();
+                let trimmed_len = line
+                    .text
+                    .strip_suffix('\n')
+                    .unwrap_or(&line.text)
+                    .len()
+                    .saturating_sub(virtual_bytes);
+                let row_src_start = line.buffer_byte_offset;
+                let row_src_end = row_src_start + trimmed_len;
+
+                let sel_row_start = if brow == start_line { start_byte } else { 0 };
+                let sel_row_end = if brow == end_line {
+                    end_byte
+                } else {
+                    usize::MAX
+                };
+
+                let seg_start = sel_row_start.max(row_src_start);
+                let seg_end = sel_row_end.min(row_src_end);
+                let spans_past_eol = brow < end_line && sel_row_end > row_src_end;
+
+                if seg_start > seg_end || (seg_start == seg_end && !spans_past_eol) {
+                    continue;
+                }
+
+                let local_start = seg_start - row_src_start;
+                let local_end = seg_end - row_src_start;
+                let x0 = layout
+                    .x_at_byte(line.display_row, local_start)
+                    .unwrap_or(0.0);
+                let mut x1 = if local_end > local_start {
+                    layout
+                        .x_after_source_range(line.display_row, local_start, local_end)
+                        .unwrap_or(x0)
+                } else {
+                    x0
+                };
+                if spans_past_eol {
+                    x1 += mono.px * 0.5;
+                }
+                if x1 > x0 {
+                    underlays.0.push(RectOverlay {
+                        display_row: line.display_row,
+                        x_range: x0..x1,
+                        vertical: RowVertical::Full,
+                        color: sel_color.0,
+                        z: -1,
+                        corners: CornerRadii::ZERO,
+                    });
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::picking::backend::HitData;
+    use bevy::picking::pointer::{Location, PointerId};
+
+    #[test]
+    fn screen_to_char_pos_handles_stale_layout_utf8_and_horizontal_scroll() {
+        let content = String::from("▶ alpha\n");
+        let mono = MonoCellWidth { px: 10.0 };
+        let pos = screen_to_char_pos_with_scroll_x(
+            Vec2::new(20.0, 5.0),
+            &content,
+            None,
+            Vec2::new(30.0, 0.0),
+            &mono,
+            20.0,
+            0.0,
+            0.0,
+            None,
+        );
+        // rel_x = 20 + 30 = 50px -> col 5 on 7-char line.
+        assert_eq!(pos, 5);
+
+        // Even with a stale oversized byte index in a mismatched layout, no panic occurs.
+        let stale_layout = DisplayLayout {
+            total_display_rows: 2,
+            lines: std::sync::Arc::new(vec![bevy_instanced_text::ShapedLine {
+                display_row: 0,
+                buffer_row: 0,
+                buffer_byte_offset: 100,
+                is_wrap_continuation: false,
+                y_top: 0.0,
+                x_offset: 0.0,
+                text: "stale".to_string(),
+                runs: Vec::new(),
+                line_bg: None,
+                line_height: None,
+                padding_top: 0.0,
+                padding_bottom: 0.0,
+                shape: None,
+                virtual_byte_ranges: Vec::new(),
+            }]),
+            ..Default::default()
+        };
+        let safe = screen_to_char_pos(
+            Vec2::new(20.0, 5.0),
+            &content,
+            Some(&stale_layout),
+            0.0,
+            &mono,
+            20.0,
+            0.0,
+            0.0,
+            None,
+        );
+        assert!(safe <= content.char_count());
+    }
+
+    #[test]
+    fn selectable_text_receives_focus_and_releases_on_drag_end_while_labels_do_not() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            bevy::image::ImagePlugin::default(),
+            bevy::input::InputPlugin,
+            bevy::input_focus::InputFocusPlugin,
+            bevy::input_focus::InputDispatchPlugin,
+            bevy::picking::PickingPlugin,
+            bevy_instanced_text::GlyphAtlasPlugin,
+            bevy_instanced_text::InstancedTextPlugin,
+            crate::InstancedTextInteractionPlugin::<String>::default(),
+        ));
+        app.update();
+
+        let selectable = app
+            .world_mut()
+            .spawn((
+                InstancedText::<String>::new("hello world"),
+                SelectionHighlight,
+                ComputedNode {
+                    size: Vec2::new(200.0, 40.0),
+                    inverse_scale_factor: 1.0,
+                    ..default()
+                },
+            ))
+            .id();
+        let label = app
+            .world_mut()
+            .spawn((
+                InstancedText::<String>::new("static label"),
+                ComputedNode {
+                    size: Vec2::new(200.0, 40.0),
+                    inverse_scale_factor: 1.0,
+                    ..default()
+                },
+            ))
+            .id();
+
+        let make_pointer = |pos: Vec2| {
+            bevy::picking::events::Pointer::new(
+                PointerId::Mouse,
+                Location {
+                    target: bevy::camera::NormalizedRenderTarget::None {
+                        width: 800,
+                        height: 600,
+                    },
+                    position: pos,
+                },
+            )
+        };
+        let press_event = |entity| PointerPress {
+            entity,
+            pointer: make_pointer(Vec2::new(50.0, 10.0)),
+            button: PointerButton::Primary,
+            hit: HitData::new(entity, 0.0, Some(Vec3::new(0.0, 0.0, 0.0)), None),
+            count: 1,
+        };
+
+        // Clicking plain label must NOT steal InputFocus.
+        app.world_mut().commands().trigger(press_event(label));
+        app.update();
+        assert_eq!(
+            app.world().resource::<InputFocus>().get(),
+            None,
+            "plain InstancedText without SelectableText must not steal InputFocus"
+        );
+
+        // Clicking SelectableText acquires focus and starts drag, cleared by PointerDragEnd.
+        app.world_mut().commands().trigger(press_event(selectable));
+        app.update();
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(selectable));
+        assert!(
+            app.world()
+                .get::<TextViewDragState>(selectable)
+                .unwrap()
+                .is_dragging
+        );
+
+        app.world_mut().commands().trigger(PointerDragEnd {
+            entity: selectable,
+            pointer: make_pointer(Vec2::new(300.0, 300.0)),
+            button: PointerButton::Primary,
+            distance: Vec2::new(250.0, 290.0),
+        });
+        app.update();
+        assert!(
+            !app.world()
+                .get::<TextViewDragState>(selectable)
+                .unwrap()
+                .is_dragging
+        );
+    }
 }

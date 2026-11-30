@@ -174,9 +174,15 @@ impl Selection {
         let new_start = self.start().min(other.start());
         let new_end = self.end().max(other.end());
 
-        // Preserve the head direction from self.
-        // Mode follows self — the "primary" half of the merge.
-        if self.is_reversed() {
+        // Preserve head direction and mode cleanly when one side is a 0-width cursor.
+        if self.is_cursor() && !other.is_cursor() {
+            let mode = other.mode;
+            if other.is_reversed() {
+                Selection::with_mode(new_start, new_end, mode)
+            } else {
+                Selection::with_mode(new_end, new_start, mode)
+            }
+        } else if self.is_reversed() {
             Selection::with_mode(new_start, new_end, self.mode)
         } else {
             Selection::with_mode(new_end, new_start, self.mode)
@@ -221,7 +227,10 @@ impl Selection {
         }
         let (start, end) = self.range();
         let line_start = content.line_to_char(content.char_to_line(start));
-        let end_line = content.char_to_line(end.min(len));
+        // If `end > start`, probe `end - 1` so a selection ending at column 0 of the
+        // following line does not spill onto that unselected line.
+        let end_probe = if end > start { end - 1 } else { end }.min(len);
+        let end_line = content.char_to_line(end_probe);
         let next_line_start = content
             .line_to_char((end_line + 1).min(content.line_count()))
             .min(len);
@@ -283,15 +292,26 @@ fn is_boundary(ch: char, escape_chars: &str) -> bool {
     ch.is_whitespace() || escape_chars.contains(ch)
 }
 
-/// Helper for [`Selection::expand_semantic`]: walk left until a boundary char.
-/// Generic over any [`TextContent`] — terminals, ropes, and label strings all work.
+/// Helper for [`Selection::expand_semantic`]: walk left within the containing line
+/// until a boundary char (O(line_len), avoiding full-buffer slice allocations).
 fn walk_back_to_boundary<T: TextContent>(content: &T, offset: usize, escape_chars: &str) -> usize {
     if offset == 0 {
         return 0;
     }
-    let slice = content.slice_chars(0..offset);
+    let line_idx = content.char_to_line(offset);
+    let line_start = content.line_to_char(line_idx);
+    let col = offset.saturating_sub(line_start);
+    if col == 0 {
+        return offset;
+    }
+    let line = content.line(line_idx);
+    let byte_end = line
+        .char_indices()
+        .nth(col)
+        .map(|(bi, _)| bi)
+        .unwrap_or(line.len());
     let mut new_offset = offset;
-    for ch in slice.chars().rev() {
+    for ch in line[..byte_end].chars().rev() {
         if is_boundary(ch, escape_chars) {
             break;
         }
@@ -300,7 +320,8 @@ fn walk_back_to_boundary<T: TextContent>(content: &T, offset: usize, escape_char
     new_offset
 }
 
-/// Helper for [`Selection::expand_semantic`]: walk right until a boundary char.
+/// Helper for [`Selection::expand_semantic`]: walk right within the containing line
+/// until a boundary char (`\n` is always a boundary).
 fn walk_forward_to_boundary<T: TextContent>(
     content: &T,
     offset: usize,
@@ -310,20 +331,30 @@ fn walk_forward_to_boundary<T: TextContent>(
     if offset >= len {
         return len;
     }
-    let slice = content.slice_chars(offset..len);
+    let line_idx = content.char_to_line(offset);
+    let line_start = content.line_to_char(line_idx);
+    let col = offset.saturating_sub(line_start);
+    let line = content.line(line_idx);
+    let byte_start = line
+        .char_indices()
+        .nth(col)
+        .map(|(bi, _)| bi)
+        .unwrap_or(line.len());
     let mut new_offset = offset;
-    for ch in slice.chars() {
+    for ch in line[byte_start..].chars() {
         if is_boundary(ch, escape_chars) {
             break;
         }
         new_offset += 1;
     }
-    new_offset
+    new_offset.min(len)
 }
 
 impl PartialEq for Selection {
     fn eq(&self, other: &Self) -> bool {
-        self.head.offset == other.head.offset && self.anchor.offset == other.anchor.offset
+        self.head.offset == other.head.offset
+            && self.anchor.offset == other.anchor.offset
+            && self.mode == other.mode
     }
 }
 
@@ -475,13 +506,18 @@ impl SelectionCollection {
     /// Automatically sorts and merges overlapping selections
     /// Returns the index of the added (or merged) selection
     pub fn add_selection(&mut self, selection: Selection) -> usize {
+        let added_range = selection.range();
         self.selections.push(selection);
         self.sort_and_merge();
         self.version += 1;
 
-        // Find the index of the selection we just added (it might have been merged)
-        // For now, return the last index which is where we added it
-        self.selections.len().saturating_sub(1)
+        self.selections
+            .iter()
+            .position(|s| {
+                let (rs, re) = s.range();
+                rs <= added_range.0 && added_range.1 <= re
+            })
+            .unwrap_or(self.selections.len().saturating_sub(1))
     }
 
     /// Remove all selections except the primary
@@ -521,11 +557,7 @@ impl SelectionCollection {
             let new_pos = f(selection.head_offset());
             selection.move_head(new_pos, extend);
         }
-        if !extend {
-            // If not extending, selections might now be at the same position
-            // and should be deduplicated
-            self.sort_and_merge();
-        }
+        self.sort_and_merge();
         self.version += 1;
     }
 
@@ -687,5 +719,44 @@ mod tests {
         sel.expand_semantic(&content, DEFAULT_SEMANTIC_ESCAPE_CHARS);
         // Stops at the space after "bar" — selects "foo.bar".
         assert_eq!(sel.range(), (0, 7));
+    }
+
+    #[test]
+    fn semantic_single_line_walk_handles_multibyte_utf8() {
+        let content = String::from("▶ alpha→beta\nnext line");
+        let mut sel = Selection::cursor(3); // inside "alpha"
+        sel.expand_semantic(&content, DEFAULT_SEMANTIC_ESCAPE_CHARS);
+        // '▶', ' ', -> captures "alpha→beta"
+        assert_eq!(sel.range(), (2, 12));
+    }
+
+    #[test]
+    fn line_expansion_does_not_spill_at_next_line_col_zero() {
+        let content = String::from("first\nsecond\nthird\n");
+        // Selection already spans "first\n" (0..6, ending at col 0 of "second").
+        let mut sel = Selection::new(6, 0);
+        sel.expand_to_lines(&content);
+        assert_eq!(sel.range(), (0, 6));
+    }
+
+    #[test]
+    fn add_selection_returns_actual_sorted_index_and_move_all_merges() {
+        let mut col = SelectionCollection::with_cursor(20);
+        let idx = col.add_cursor(2);
+        assert_eq!(idx, 0);
+        assert_eq!(col.len(), 2);
+
+        col.move_all(|_| 10, true);
+        assert_eq!(col.len(), 1);
+    }
+
+    #[test]
+    fn merge_cursor_with_reversed_selection_preserves_direction() {
+        let cursor = Selection::cursor(5);
+        let rev = Selection::with_mode(5, 10, SelectionMode::Semantic);
+        let merged = cursor.merge(&rev);
+        assert!(merged.is_reversed());
+        assert_eq!(merged.range(), (5, 10));
+        assert_eq!(merged.mode, SelectionMode::Semantic);
     }
 }

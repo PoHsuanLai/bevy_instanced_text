@@ -11,12 +11,12 @@ import bevy_render::view::View;
 // Per-batch affine packed as rows of a 2×3 matrix:
 //   affine_row0 = (m00, m01, t0)  → screen_x = m00*x + m01*y + t0
 //   affine_row1 = (m10, m11, t1)  → screen_y = m10*x + m11*y + t1
-// `clip_max.x < 0` signals no clipping.
 struct Batch {
     affine_row0: vec3<f32>,
     affine_row1: vec3<f32>,
     clip_min: vec2<f32>,
     clip_max: vec2<f32>,
+    clip_enabled: u32,
 };
 
 @group(2) @binding(0) var<uniform> batch: Batch;
@@ -114,10 +114,12 @@ fn pick_corner_radius(pos: vec2<f32>, radii: vec4<f32>) -> f32 {
 
 @fragment
 fn fragment(in: FragmentInput) -> @location(0) vec4<f32> {
-    // Scissor-style clip against `batch.clip_*` (negative max disables).
-    if batch.clip_max.x >= 0.0 {
-        if in.position.x < batch.clip_min.x || in.position.x > batch.clip_max.x
-            || in.position.y < batch.clip_min.y || in.position.y > batch.clip_max.y {
+    // Scissor-style clip against `batch.clip_*` in viewport-local physical
+    // pixels (`in.position` is framebuffer-relative, so subtract `view.viewport.xy`).
+    if batch.clip_enabled != 0u {
+        let viewport_pos = in.position.xy - view.viewport.xy;
+        if viewport_pos.x < batch.clip_min.x || viewport_pos.x > batch.clip_max.x
+            || viewport_pos.y < batch.clip_min.y || viewport_pos.y > batch.clip_max.y {
             discard;
         }
     }
@@ -128,14 +130,16 @@ fn fragment(in: FragmentInput) -> @location(0) vec4<f32> {
     );
     if max_radius > 0.0 {
         let center = in.quad_size * 0.5;
+        let max_corner = min(center.x, center.y);
+        let clamped_radii = min(in.corner_radii, vec4<f32>(max_corner));
         let pos = in.local_pos - center;
-        let d = rounded_rect_sdf_per_corner(pos, center, in.corner_radii);
+        let d = rounded_rect_sdf_per_corner(pos, center, clamped_radii);
         if d > 0.5 {
             discard;
         }
         // Anti-alias only the curved region; sharp edges keep alpha=1
         // so adjacent rows don't get half-transparent seams.
-        let r = pick_corner_radius(pos, in.corner_radii);
+        let r = pick_corner_radius(pos, clamped_radii);
         let q = abs(pos) - center + vec2<f32>(r);
         let in_curve = r > 0.0 && q.x > 0.0 && q.y > 0.0;
         let edge_alpha = select(1.0, 1.0 - smoothstep(-0.5, 0.5, d), in_curve);
@@ -146,7 +150,9 @@ fn fragment(in: FragmentInput) -> @location(0) vec4<f32> {
         if alpha < 0.01 {
             discard;
         }
-        return vec4<f32>(in.color.rgb * alpha, alpha);
+        // Straight alpha output matching `BlendState::ALPHA_BLENDING`;
+        // multiplying by `atlas_sample.rgb` tints white alpha masks while preserving color glyphs.
+        return vec4<f32>(in.color.rgb * atlas_sample.rgb, alpha);
     }
 
     let atlas_sample = textureSample(atlas_texture, atlas_sampler, in.uv);
@@ -156,5 +162,5 @@ fn fragment(in: FragmentInput) -> @location(0) vec4<f32> {
         discard;
     }
 
-    return vec4<f32>(in.color.rgb * alpha, alpha);
+    return vec4<f32>(in.color.rgb * atlas_sample.rgb, alpha);
 }

@@ -85,7 +85,7 @@ impl Default for ClipboardResource {
     fn default() -> Self {
         #[cfg(feature = "arboard")]
         {
-            Self::new(SystemClipboard)
+            Self::new(SystemClipboard::default())
         }
         #[cfg(all(feature = "clipboard-wasm", not(feature = "arboard")))]
         {
@@ -127,7 +127,9 @@ impl ClipboardProvider for WasmClipboard {
     }
 
     fn set_text(&self, text: &str) {
-        let window = web_sys::window().expect("no window");
+        let Some(window) = web_sys::window() else {
+            return;
+        };
         let navigator = window.navigator();
         let clipboard = navigator.clipboard();
         let promise = clipboard.write_text(text);
@@ -135,28 +137,52 @@ impl ClipboardProvider for WasmClipboard {
     }
 }
 
-/// `arboard`-backed clipboard. A fresh `arboard::Clipboard` is created
-/// per call: matches the original behavior and avoids holding a platform
-/// handle across frames (which `arboard` documents as fragile on X11 /
-/// Wayland). Available with the `arboard` feature.
+/// `arboard`-backed clipboard holding a lazily initialized, persistent
+/// `arboard::Clipboard` instance so X11 clipboard ownership survives across calls.
 #[cfg(feature = "arboard")]
-pub struct SystemClipboard;
+pub struct SystemClipboard {
+    inner: std::sync::Mutex<Option<arboard::Clipboard>>,
+}
+
+#[cfg(feature = "arboard")]
+impl SystemClipboard {
+    pub fn new() -> Self {
+        Self {
+            inner: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn with_clipboard<R>(&self, f: impl FnOnce(&mut arboard::Clipboard) -> R) -> Option<R> {
+        let mut guard = self.inner.lock().ok()?;
+        if guard.is_none() {
+            *guard = arboard::Clipboard::new().ok();
+        }
+        guard.as_mut().map(f)
+    }
+}
+
+#[cfg(feature = "arboard")]
+impl Default for SystemClipboard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 #[cfg(feature = "arboard")]
 impl ClipboardProvider for SystemClipboard {
     fn get_text(&self) -> Option<String> {
-        arboard::Clipboard::new().ok()?.get_text().ok()
+        self.with_clipboard(|c| c.get_text().ok()).flatten()
     }
 
     fn set_text(&self, text: &str) {
-        if let Ok(mut clipboard) = arboard::Clipboard::new() {
-            let _ = clipboard.set_text(text.to_owned());
-        }
+        self.with_clipboard(|c| {
+            let _ = c.set_text(text.to_owned());
+        });
     }
 
     fn set_html(&self, html: &str, alt_text: &str) {
-        if let Ok(mut clipboard) = arboard::Clipboard::new() {
-            let _ = clipboard.set_html(html.to_owned(), Some(alt_text.to_owned()));
-        }
+        self.with_clipboard(|c| {
+            let _ = c.set_html(html.to_owned(), Some(alt_text.to_owned()));
+        });
     }
 }

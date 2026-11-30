@@ -168,9 +168,9 @@ impl TextFormat {
 
 /// One display row's worth of text + styling, ready to render.
 ///
-/// Produced by `display_map::build_display_layout`. Folding, soft-wrap, and tab
-/// expansion have already been applied — `text` is exactly what appears on screen
-/// for this row, `runs` covers it.
+/// Produced by [`crate::view::text_access::produce_layouts`]. Folding, soft-wrap,
+/// and tab expansion have already been applied — `text` is what appears on
+/// screen for this row and `runs` covers it.
 #[derive(Clone, Debug)]
 pub struct ShapedLine {
     /// Display row index (0-based, post-fold/wrap).
