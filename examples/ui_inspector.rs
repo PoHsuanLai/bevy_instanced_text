@@ -5,11 +5,13 @@
 //! panel showing key/value rows, and a copy-selectable log panel at the bottom.
 //!
 //! Run with:
-//!   cargo run --example ui_inspector
+//!   cargo run -p examples --example ui_inspector
 
 use bevy::prelude::*;
 use bevy_instanced_text::prelude::*;
-use bevy_instanced_text_interaction::{InstancedTextInteractionPlugin, SelectionHighlight};
+use bevy_instanced_text_interaction::{
+    InstancedTextInteractionPlugin, SelectionHighlight, SelectionState,
+};
 
 fn main() {
     App::new()
@@ -353,7 +355,7 @@ fn build_props_styles(obj: &SceneObject) -> LineStyles {
     let heading_text = format!("{}  —  {} properties", obj.name, obj.props.len());
     let heading_len = heading_text.len();
 
-    let mut map = std::collections::HashMap::from_iter([(
+    let mut map = bevy::platform::collections::HashMap::from_iter([(
         0u32,
         vec![FormattedSpan {
             text: heading_text,
@@ -431,7 +433,11 @@ fn rebuild_properties_on_selection(
         (With<SidebarPanel>, Without<PropertiesPanel>),
     >,
     mut props_q: Query<
-        (&mut InstancedText<String>, &mut LineStyles),
+        (
+            &mut InstancedText<String>,
+            &mut LineStyles,
+            Option<&mut SelectionState>,
+        ),
         (With<PropertiesPanel>, Without<SidebarPanel>),
     >,
 ) {
@@ -450,13 +456,16 @@ fn rebuild_properties_on_selection(
         *underlays = build_sidebar_underlays(selected);
     }
 
-    // Rebuild properties.
-    if let Ok((mut buf, mut styles)) = props_q.single_mut() {
+    // Rebuild properties and reset any prior selection range to the start.
+    if let Ok((mut buf, mut styles, sel)) = props_q.single_mut() {
         let obj = &OBJECTS[selected];
         let text = build_props_text(obj);
         let new_styles = build_props_styles(obj);
         buf.0 = text;
         *styles = new_styles;
+        if let Some(mut sel) = sel {
+            sel.selections.set_cursor(0);
+        }
     }
 }
 

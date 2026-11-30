@@ -103,46 +103,21 @@ pub struct BufferAnchorParam<'w, 's, T: TextContent = String> {
     _phantom: PhantomData<&'w T>,
 }
 
+struct ResolvedRowContext<'a, T: TextContent> {
+    computed: &'a ComputedNode,
+    mono: &'a MonoCellWidth,
+    buffer: &'a T,
+    layout: Option<&'a DisplayLayout>,
+    line_height: f32,
+    metrics: RowMetrics,
+}
+
 impl<'w, 's, T: TextContent> BufferAnchorParam<'w, 's, T> {
     fn rem_size(&self) -> RemSize {
         self.rem_size.as_deref().copied().unwrap_or_default()
     }
 
-    /// Anchor a buffer `(line, character)` on `entity`.
-    ///
-    /// `character` is a byte offset within the line when a layout is
-    /// attached, or a monospace cell index otherwise. LSP servers
-    /// report UTF-16 code units; convert before calling for non-ASCII.
-    pub fn at_buffer_pos(&self, entity: Entity, line: u32, character: u32) -> Option<AnchorPoint> {
-        let (_, computed, scroll, font, lh, mono, _buffer, layout, target_info) =
-            self.query.get(entity).ok()?;
-        let viewport_logical = target_info
-            .map(|i| i.logical_size())
-            .unwrap_or_else(|| computed.size() * computed.inverse_scale_factor());
-        let rem = self.rem_size();
-        let line_height = resolve_line_height_with(*lh, font.font_size, viewport_logical, rem);
-        let metrics = build_metrics(
-            computed,
-            scroll.y,
-            scroll.x,
-            font,
-            line_height,
-            mono,
-            layout,
-            viewport_logical,
-            rem,
-        );
-
-        let (display_row, pixel_x) =
-            resolve_display_row_and_x(line, character as usize, mono, layout);
-
-        Some(self.build_anchor(computed, line_height, &metrics, display_row, pixel_x))
-    }
-
-    /// Anchor a content `char_index` (char offset within the buffer's
-    /// [`TextContent`]). Convenient for popups whose state stores the
-    /// trigger position as a char offset rather than `(line, character)`.
-    pub fn at_char_index(&self, entity: Entity, char_index: usize) -> Option<AnchorPoint> {
+    fn resolve_row_context(&self, entity: Entity) -> Option<ResolvedRowContext<'_, T>> {
         let (_, computed, scroll, font, lh, mono, buffer, layout, target_info) =
             self.query.get(entity).ok()?;
         let viewport_logical = target_info
@@ -161,6 +136,48 @@ impl<'w, 's, T: TextContent> BufferAnchorParam<'w, 's, T> {
             viewport_logical,
             rem,
         );
+        Some(ResolvedRowContext {
+            computed,
+            mono,
+            buffer: &**buffer,
+            layout,
+            line_height,
+            metrics,
+        })
+    }
+
+    /// Anchor a buffer `(line, character)` on `entity`.
+    ///
+    /// `character` is a byte offset within the line when a layout is
+    /// attached, or a monospace cell index otherwise. LSP servers
+    /// report UTF-16 code units; convert before calling for non-ASCII.
+    pub fn at_buffer_pos(&self, entity: Entity, line: u32, character: u32) -> Option<AnchorPoint> {
+        let ctx = self.resolve_row_context(entity)?;
+
+        let (display_row, pixel_x) =
+            resolve_display_row_and_x(line, character as usize, ctx.mono, ctx.layout);
+
+        Some(self.build_anchor(
+            ctx.computed,
+            ctx.line_height,
+            &ctx.metrics,
+            display_row,
+            pixel_x,
+        ))
+    }
+
+    /// Anchor a content `char_index` (char offset within the buffer's
+    /// [`TextContent`]). Convenient for popups whose state stores the
+    /// trigger position as a char offset rather than `(line, character)`.
+    pub fn at_char_index(&self, entity: Entity, char_index: usize) -> Option<AnchorPoint> {
+        let ResolvedRowContext {
+            computed,
+            mono,
+            buffer,
+            layout,
+            line_height,
+            metrics,
+        } = self.resolve_row_context(entity)?;
 
         let char_index = char_index.min(buffer.char_count());
         let line_index = buffer.char_to_line(char_index);

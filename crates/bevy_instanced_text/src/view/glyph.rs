@@ -76,17 +76,17 @@ pub struct TextFormat {
     /// Set explicitly to force a skew regardless of italic-face availability;
     /// the renderer also writes this when `italic = true` and no italic face
     /// is loaded (synthetic italic, controlled by
-    /// `TextFont.font_synthesis.style`).
+    /// `MonoFontFaces.font_synthesis.style`).
     pub skew: f32,
     pub corner_radius: f32,
     /// Font weight (100..=900). `None` = layout default. The renderer maps
     /// `Some(w >= 600)` to the entity's bold face when one is loaded;
-    /// otherwise (and when `TextFont.font_synthesis.weight` is on) it
+    /// otherwise (and when `MonoFontFaces.font_synthesis.weight` is on) it
     /// synthesizes by stroke-doubling the regular face.
     pub font_weight: Option<u16>,
     /// Italic flag. The renderer maps `true` to the entity's italic (or
     /// bold-italic) face when one is loaded; otherwise (and when
-    /// `TextFont.font_synthesis.style` is on) it synthesizes via skew.
+    /// `MonoFontFaces.font_synthesis.style` is on) it synthesizes via skew.
     pub italic: bool,
     /// Override font for this run. When set, the renderer registers and shapes
     /// with this handle instead of the entity's `TextFont` slots. `None` =
@@ -202,7 +202,7 @@ pub struct ShapedLine {
     /// Per-row line-height override in pixels. `None` = use the layout's
     /// global `line_height`. Producers that emit non-uniform rows (markdown
     /// headings, code blocks at a different size) set this; helpers that
-    /// stack rows must compute `y_top` accordingly (see `trivial_layout`).
+    /// stack rows must compute `y_top` accordingly.
     pub line_height: Option<f32>,
     /// Vertical space in pixels above this row, on top of the row's line
     /// height. Used for block-level spacing — heading top margins, paragraph

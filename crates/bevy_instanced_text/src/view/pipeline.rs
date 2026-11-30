@@ -120,9 +120,10 @@ impl DisplayLayout {
     /// gives the correct rendered span for the source bytes themselves,
     /// excluding any adjacent virtual decoration.
     ///
-    /// Source bytes are contiguous in concat space (virtuals can only sit
-    /// between source bytes, not inside them), so the concat range is just
-    /// `[concat_for(start), concat_for(start) + (end - start))`.
+    /// Advances `end_byte` past any virtual spans strictly preceding it
+    /// (`range.start < concat`) so interior virtual runs inside `[start_byte,
+    /// end_byte)` are covered while any virtual span anchored *at* `end_byte`
+    /// remains excluded.
     ///
     /// Returns `None` if `display_row` is not in this layout's visible window.
     pub fn x_after_source_range(
@@ -131,9 +132,18 @@ impl DisplayLayout {
         start_byte: usize,
         end_byte: usize,
     ) -> Option<f32> {
+        if end_byte <= start_byte {
+            return self.x_at_byte(display_row, start_byte);
+        }
         let line = self.find_line(display_row)?;
-        let concat_start = line.concat_byte_for_source_byte(start_byte);
-        let concat_end = concat_start + end_byte.saturating_sub(start_byte);
+        let mut concat_end = end_byte;
+        for range in &line.virtual_byte_ranges {
+            if range.start < concat_end {
+                concat_end += range.end - range.start;
+            } else {
+                break;
+            }
+        }
         Some(line_x_at_byte(line, concat_end, self.char_width))
     }
 

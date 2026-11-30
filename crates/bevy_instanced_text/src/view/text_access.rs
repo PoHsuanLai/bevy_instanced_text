@@ -27,18 +27,46 @@ pub const VIEWPORT_BUFFER_LINES: u32 = 4;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LayoutProduceSet;
 
-/// Compute logical line character counts in one `O(bytes)` pass when the buffer
-/// exposes a contiguous `&str`, or via `line_len_chars` otherwise.
-fn line_char_len_at(buffer: &impl TextContent, contiguous: Option<&str>, line_idx: usize) -> usize {
-    let _ = contiguous;
-    buffer.line_len_chars(line_idx)
+/// Shared approximate character-per-row budget for fast O(L) viewport estimation.
+fn approx_wrap_chars(wrap_width: Option<f32>, char_width: f32) -> Option<usize> {
+    wrap_width.map(|px| (px / char_width.max(1.0)).max(1.0) as usize)
+}
+
+fn estimate_wrapped_rows(
+    first_budget: Option<usize>,
+    cont_budget: usize,
+    raw_cells: usize,
+    virtual_chars: usize,
+) -> u32 {
+    let Some(budget) = first_budget else {
+        return 1;
+    };
+    let chars = raw_cells + virtual_chars;
+    if chars <= budget {
+        1
+    } else {
+        1 + (chars - budget).div_ceil(cont_budget) as u32
+    }
+}
+
+fn line_virtual_chars(styles: Option<&LineStyles>, line_idx: usize) -> usize {
+    styles
+        .and_then(|s| s.get(line_idx as u32))
+        .map_or(0, |runs| {
+            runs.iter()
+                .filter(|r| r.is_virtual)
+                .map(|r| r.text.chars().count())
+                .sum()
+        })
 }
 
 /// Walk line counts `O(L)` without repeated `line(i)` scans when contiguous.
 fn collect_approx_line_rows(
     buffer: &impl TextContent,
     wrap_chars: Option<usize>,
+    cont_wrap_chars: usize,
     hidden: Option<&HiddenLines>,
+    styles: Option<&LineStyles>,
 ) -> Vec<(usize, u32)> {
     let is_visible =
         |buffer_line: usize| -> bool { hidden.map(|h| h.is_visible(buffer_line)).unwrap_or(true) };
@@ -55,17 +83,17 @@ fn collect_approx_line_rows(
             if !is_visible(idx) {
                 continue;
             }
-            let rows = match wrap_chars {
-                Some(budget) => {
-                    let chars = line.chars().count();
-                    if chars == 0 {
-                        1
-                    } else {
-                        chars.div_ceil(budget) as u32
-                    }
-                }
-                None => 1,
+            let cells = if wrap_chars.is_some() {
+                line.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum()
+            } else {
+                0
             };
+            let rows = estimate_wrapped_rows(
+                wrap_chars,
+                cont_wrap_chars,
+                cells,
+                line_virtual_chars(styles, idx),
+            );
             out.push((idx, rows));
         }
         return out;
@@ -77,17 +105,17 @@ fn collect_approx_line_rows(
         if !is_visible(idx) {
             continue;
         }
-        let rows = match wrap_chars {
-            Some(budget) => {
-                let chars = buffer.line_len_chars(idx);
-                if chars == 0 {
-                    1
-                } else {
-                    chars.div_ceil(budget) as u32
-                }
-            }
-            None => 1,
+        let cells = if wrap_chars.is_some() {
+            buffer.line_len_chars(idx)
+        } else {
+            0
         };
+        let rows = estimate_wrapped_rows(
+            wrap_chars,
+            cont_wrap_chars,
+            cells,
+            line_virtual_chars(styles, idx),
+        );
         out.push((idx, rows));
     }
     out
@@ -120,8 +148,10 @@ pub fn visible_buffer_range(
     let visible_count = ((viewport_height + buf_px * 2.0) / line_height).ceil() as u32;
     let last_visible_display_row = first_visible_display_row + visible_count;
 
-    let approx_wrap_chars = wrap.width.map(|px| (px / char_width).max(1.0) as usize);
-    let visible_rows = collect_approx_line_rows(buffer, approx_wrap_chars, hidden);
+    let first_budget = approx_wrap_chars(wrap.width, char_width);
+    let indent_chars = (wrap.indent_px / char_width.max(1.0)).max(0.0).floor() as usize;
+    let cont_budget = first_budget.map_or(1, |b| b.saturating_sub(indent_chars).max(1));
+    let visible_rows = collect_approx_line_rows(buffer, first_budget, cont_budget, hidden, None);
 
     let mut display_row: u32 = 0;
     let mut idx = 0usize;
@@ -151,6 +181,7 @@ pub fn visible_buffer_range(
 #[derive(bevy::ecs::query::QueryData)]
 #[query_data(mutable)]
 pub struct LayoutRow<T: TextContent> {
+    entity: Entity,
     buffer: &'static InstancedText<T>,
     scroll: &'static ScrollPosition,
     metrics: &'static mut ContentMetrics,
@@ -295,11 +326,16 @@ pub fn produce_layouts<T: TextContent>(
     dirty_removed.sort_unstable();
     dirty_removed.dedup();
     // Some entities had optional layout components removed; iterate filtered first, then removed.
+    let mut rebuilt = bevy::platform::collections::HashSet::<Entity>::default();
     for row in queries.p0().iter_mut() {
+        rebuilt.insert(row.entity);
         rebuild_row(row, &mut atlas, &mut env);
     }
     let mut all_q = queries.p1();
     for entity in dirty_removed {
+        if rebuilt.contains(&entity) {
+            continue;
+        }
         if let Ok(row) = all_q.get_mut(entity) {
             rebuild_row(row, &mut atlas, &mut env);
         }
@@ -367,34 +403,36 @@ pub(crate) fn build_display_layout_with_env(
     let visible_count = ((logical.y + buf_px * 2.0) / line_height).ceil() as u32;
     let last_visible_display_row = first_visible_display_row + visible_count;
 
-    let approx_wrap_chars = wrap_width.map(|px| (px / char_width.max(1.0)).max(1.0) as usize);
+    let first_budget = approx_wrap_chars(wrap_width, char_width);
+    let indent_chars = (wrap_indent_px / char_width.max(1.0)).max(0.0).floor() as usize;
+    let cont_budget = first_budget.map_or(1, |b| b.saturating_sub(indent_chars).max(1));
 
     // Compute visible start buffer line & total display rows in one O(L) pass
     // without allocating when wrap & folding are absent.
     let folding_active = hidden.is_some();
-    let (start_buffer_line, mut current_display_row, total_display_rows) =
-        if approx_wrap_chars.is_some() || folding_active {
-            let line_rows = collect_approx_line_rows(buffer, approx_wrap_chars, hidden);
-            let total_rows: u32 = line_rows.iter().map(|&(_, r)| r).sum();
-            let mut disp: u32 = 0;
-            let mut idx = 0usize;
-            while idx < line_rows.len() && disp + line_rows[idx].1 <= first_visible_display_row {
-                disp += line_rows[idx].1;
-                idx += 1;
-            }
-            let start = line_rows
-                .get(idx)
-                .map(|&(line, _)| line)
-                .unwrap_or(total_buffer_lines);
-            (start, disp, total_rows)
-        } else {
-            let start = (first_visible_display_row as usize).min(total_buffer_lines);
-            (start, first_visible_display_row, total_buffer_lines as u32)
-        };
+    let (start_buffer_line, mut current_display_row, total_display_rows) = if first_budget.is_some()
+        || folding_active
+    {
+        let line_rows = collect_approx_line_rows(buffer, first_budget, cont_budget, hidden, styles);
+        let total_rows: u32 = line_rows.iter().map(|&(_, r)| r).sum();
+        let mut disp: u32 = 0;
+        let mut idx = 0usize;
+        while idx < line_rows.len() && disp + line_rows[idx].1 <= first_visible_display_row {
+            disp += line_rows[idx].1;
+            idx += 1;
+        }
+        let start = line_rows
+            .get(idx)
+            .map(|&(line, _)| line)
+            .unwrap_or(total_buffer_lines);
+        (start, disp, total_rows)
+    } else {
+        let start = (first_visible_display_row as usize).min(total_buffer_lines);
+        (start, first_visible_display_row, total_buffer_lines as u32)
+    };
 
     metrics.max_content_width = 0.0;
     let mut shaped_lines: Vec<ShapedLine> = Vec::with_capacity(visible_count as usize);
-    let contiguous = buffer.as_contiguous_str();
     let line_visible =
         |buffer_line: usize| -> bool { hidden.map(|h| h.is_visible(buffer_line)).unwrap_or(true) };
 
@@ -445,9 +483,10 @@ pub(crate) fn build_display_layout_with_env(
             None
         };
 
-        let measured_width = shape.as_ref().map(|s| s.width).unwrap_or_else(|| {
-            line_char_len_at(buffer, contiguous, buffer_line) as f32 * char_width
-        });
+        let measured_width = shape
+            .as_ref()
+            .map(|s| s.width)
+            .unwrap_or_else(|| buffer.line_len_chars(buffer_line) as f32 * char_width);
         if measured_width > metrics.max_content_width {
             metrics.max_content_width = measured_width;
         }
@@ -624,8 +663,13 @@ pub fn wrap_into_rows_with_indent(
             }
         }
 
+        let row_byte_start = if row_start_idx == 0 {
+            0
+        } else {
+            shape.glyphs[row_start_idx].byte_index
+        };
+
         if break_idx == shape.glyphs.len() {
-            let row_byte_start = shape.glyphs[row_start_idx].byte_index;
             let row_glyphs: Vec<ShapedGlyph> = shape.glyphs[row_start_idx..]
                 .iter()
                 .map(|g| ShapedGlyph {
@@ -666,12 +710,39 @@ pub fn wrap_into_rows_with_indent(
             chosen = (row_start_idx + 1).min(shape.glyphs.len());
         }
 
+        // Never split inside a multi-glyph cluster sharing the same `byte_index`:
+        // rewind to the cluster start when inside the row, or advance past it if
+        // doing so would collapse the row.
+        if chosen < shape.glyphs.len() {
+            let split_byte = shape.glyphs[chosen].byte_index;
+            if split_byte == shape.glyphs[row_start_idx].byte_index {
+                while chosen < shape.glyphs.len() && shape.glyphs[chosen].byte_index == split_byte {
+                    chosen += 1;
+                }
+            } else if shape.glyphs[chosen - 1].byte_index == split_byte {
+                let mut cluster_start = chosen - 1;
+                while cluster_start > row_start_idx
+                    && shape.glyphs[cluster_start - 1].byte_index == split_byte
+                {
+                    cluster_start -= 1;
+                }
+                if cluster_start > row_start_idx {
+                    chosen = cluster_start;
+                } else {
+                    while chosen < shape.glyphs.len()
+                        && shape.glyphs[chosen].byte_index == split_byte
+                    {
+                        chosen += 1;
+                    }
+                }
+            }
+        }
+
         let row_byte_end = if chosen < shape.glyphs.len() {
             shape.glyphs[chosen].byte_index
         } else {
             text.len()
         };
-        let row_byte_start = shape.glyphs[row_start_idx].byte_index;
         let row_glyphs: Vec<ShapedGlyph> = shape.glyphs[row_start_idx..chosen]
             .iter()
             .map(|g| ShapedGlyph {
@@ -779,7 +850,7 @@ pub fn approx_display_rows_for_line(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
+    use bevy::platform::collections::HashMap;
 
     fn test_font() -> TextFont {
         TextFont::from_font_size(14.0)

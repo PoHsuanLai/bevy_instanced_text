@@ -1,6 +1,6 @@
 //! Anchor-based position tracking types
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use bevy::platform::sync::atomic::{AtomicU64, Ordering};
 
 static ANCHOR_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 

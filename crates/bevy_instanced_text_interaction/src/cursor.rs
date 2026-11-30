@@ -20,8 +20,8 @@ pub struct CursorSettings {
     pub style: CursorStyle,
     /// In pixels; for `Line` / `Block` widths.
     pub width: f32,
-    /// Fraction of line height for `Line`/`Block` carets, or pixel thickness hint
-    /// for underline carets.
+    /// Fraction of line height for `Line` / `Block` carets (ignored by `Underline`
+    /// and `UnderlineThin`).
     pub height_multiplier: f32,
     /// Blink cycles per second; `<= 0.0` disables blinking.
     pub blink_rate: f32,

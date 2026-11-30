@@ -85,31 +85,26 @@ fn vertex(
 @group(1) @binding(0) var atlas_texture: texture_2d<f32>;
 @group(1) @binding(1) var atlas_sampler: sampler;
 
-// Rounded-rectangle SDF with per-corner radii. `pos` is centered on the
-// quad. Quadrant selection: pos.y < 0 picks the top corners (radii.xy),
-// pos.y > 0 picks the bottom corners (radii.zw).
-fn rounded_rect_sdf_per_corner(
-    pos: vec2<f32>,
-    half_size: vec2<f32>,
-    radii: vec4<f32>,
-) -> f32 {
-    let r = select(
-        select(radii.x, radii.y, pos.x > 0.0),
-        select(radii.z, radii.w, pos.x > 0.0),
-        pos.y > 0.0,
-    );
-    let q = abs(pos) - half_size + vec2<f32>(r);
-    return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - r;
-}
-
-// Kept in sync with `rounded_rect_sdf_per_corner` so the AA gate uses
-// the same radius as the SDF.
+// Pick the corner radius corresponding to `pos`'s quadrant.
+// Quadrant selection: pos.y < 0 picks top corners (radii.xy),
+// pos.y > 0 picks bottom corners (radii.zw).
 fn pick_corner_radius(pos: vec2<f32>, radii: vec4<f32>) -> f32 {
     return select(
         select(radii.x, radii.y, pos.x > 0.0),
         select(radii.z, radii.w, pos.x > 0.0),
         pos.y > 0.0,
     );
+}
+
+// Rounded-rectangle SDF with per-corner radii. `pos` is centered on the quad.
+fn rounded_rect_sdf_per_corner(
+    pos: vec2<f32>,
+    half_size: vec2<f32>,
+    radii: vec4<f32>,
+) -> f32 {
+    let r = pick_corner_radius(pos, radii);
+    let q = abs(pos) - half_size + vec2<f32>(r);
+    return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - r;
 }
 
 @fragment
@@ -124,14 +119,15 @@ fn fragment(in: FragmentInput) -> @location(0) vec4<f32> {
         }
     }
 
+    var edge_alpha = 1.0;
     let max_radius = max(
         max(in.corner_radii.x, in.corner_radii.y),
         max(in.corner_radii.z, in.corner_radii.w),
     );
     if max_radius > 0.0 {
         let center = in.quad_size * 0.5;
-        let max_corner = min(center.x, center.y);
-        let clamped_radii = min(in.corner_radii, vec4<f32>(max_corner));
+        let max_corner = max(min(center.x, center.y), 0.0);
+        let clamped_radii = clamp(in.corner_radii, vec4<f32>(0.0), vec4<f32>(max_corner));
         let pos = in.local_pos - center;
         let d = rounded_rect_sdf_per_corner(pos, center, clamped_radii);
         if d > 0.5 {
@@ -142,25 +138,18 @@ fn fragment(in: FragmentInput) -> @location(0) vec4<f32> {
         let r = pick_corner_radius(pos, clamped_radii);
         let q = abs(pos) - center + vec2<f32>(r);
         let in_curve = r > 0.0 && q.x > 0.0 && q.y > 0.0;
-        let edge_alpha = select(1.0, 1.0 - smoothstep(-0.5, 0.5, d), in_curve);
-
-        let atlas_sample = textureSample(atlas_texture, atlas_sampler, in.uv);
-        let alpha = atlas_sample.a * in.color.a * edge_alpha;
-
-        if alpha < 0.01 {
-            discard;
-        }
-        // Straight alpha output matching `BlendState::ALPHA_BLENDING`;
-        // multiplying by `atlas_sample.rgb` tints white alpha masks while preserving color glyphs.
-        return vec4<f32>(in.color.rgb * atlas_sample.rgb, alpha);
+        edge_alpha = select(1.0, 1.0 - smoothstep(-0.5, 0.5, d), in_curve);
     }
 
     let atlas_sample = textureSample(atlas_texture, atlas_sampler, in.uv);
-    let alpha = atlas_sample.a * in.color.a;
+    let alpha = atlas_sample.a * in.color.a * edge_alpha;
 
     if alpha < 0.01 {
         discard;
     }
 
+    // Straight alpha output matching `BlendState::ALPHA_BLENDING`;
+    // multiplying by `atlas_sample.rgb` tints white alpha masks while leaving
+    // color glyphs untinted when `in.color.rgb == vec3(1.0)`.
     return vec4<f32>(in.color.rgb * atlas_sample.rgb, alpha);
 }

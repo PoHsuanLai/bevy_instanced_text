@@ -221,10 +221,10 @@ pub fn selection_text<T: TextContent>(sel: &SelectionState, content: &T) -> Opti
 pub fn copy_selection<T: TextContent>(
     sel: &SelectionState,
     content: &T,
-    clipboard: &crate::clipboard::ClipboardResource,
+    clipboard: &mut bevy::clipboard::Clipboard,
 ) -> bool {
     if let Some(text) = selection_text(sel, content) {
-        clipboard.set_text(&text);
+        let _ = clipboard.set_text(text);
         true
     } else {
         false
@@ -330,17 +330,18 @@ pub fn on_pointer_scroll<T: TextContent>(
 
 /// Pointer-press observer: focus the view and start a selection drag.
 pub fn on_pointer_press<T: TextContent>(
-    trigger: On<PointerPress>,
+    mut trigger: On<PointerPress>,
     mut views: PressQuery<T>,
     keyboard: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
     mut input_focus: ResMut<InputFocus>,
     rem_size: Option<Res<bevy::text::RemSize>>,
 ) {
-    if trigger.event().button != PointerButton::Primary {
+    let entity = trigger.event().entity;
+    if trigger.event().button != PointerButton::Primary || trigger.original_event_target() != entity
+    {
         return;
     }
-    let entity = trigger.event().entity;
     let Ok((
         mut drag_state,
         buffer,
@@ -365,6 +366,7 @@ pub fn on_pointer_press<T: TextContent>(
         Some(p) => (Vec2::new(p.x, p.y) + 0.5) * computed.size() * inv,
         None => return,
     };
+    trigger.propagate(false);
 
     let text_area_left = computed.content_inset().min_inset.x * inv;
     let text_area_top = computed.content_inset().min_inset.y * inv;
@@ -476,10 +478,11 @@ pub fn on_pointer_drag<T: TextContent>(
     cameras: Query<&Camera>,
     rem_size: Option<Res<bevy::text::RemSize>>,
 ) {
-    if trigger.event().button != PointerButton::Primary {
+    let entity = trigger.event().entity;
+    if trigger.event().button != PointerButton::Primary || trigger.original_event_target() != entity
+    {
         return;
     }
-    let entity = trigger.event().entity;
     let Ok((
         mut drag_state,
         buffer,
@@ -618,7 +621,7 @@ pub fn on_focused_keyboard<T: TextContent>(
     trigger: On<FocusedInput<KeyboardInput>>,
     views: CopyQuery<T>,
     keyboard: Res<ButtonInput<KeyCode>>,
-    clipboard: Res<crate::clipboard::ClipboardResource>,
+    mut clipboard: ResMut<bevy::clipboard::Clipboard>,
 ) {
     let entity = trigger.event().focused_entity;
     let Ok((sel, buffer)) = views.get(entity) else {
@@ -637,7 +640,7 @@ pub fn on_focused_keyboard<T: TextContent>(
         return;
     }
 
-    copy_selection(sel, &**buffer, &clipboard);
+    copy_selection(sel, &**buffer, &mut clipboard);
 }
 
 type HighlightRow<'w, 's, T> = (
@@ -664,7 +667,8 @@ pub fn render_selection_underlays<T: TextContent>(
     for (buffer, sel, layout, sel_color, mono, mut underlays) in &mut q {
         underlays.0.clear();
         let len = buffer.char_count();
-        for (raw_start, raw_end) in sel.selection_ranges() {
+        for selection in sel.selections.iter() {
+            let (raw_start, raw_end) = selection.range();
             let start = raw_start.min(len);
             let end = raw_end.min(len);
             if start >= end {
@@ -674,8 +678,24 @@ pub fn render_selection_underlays<T: TextContent>(
             let end_line = buffer.char_to_line(end);
             let start_col = start - buffer.line_to_char(start_line);
             let end_col = end - buffer.line_to_char(end_line);
-            let start_byte = char_to_byte_offset(&buffer.line(start_line), start_col);
-            let end_byte = char_to_byte_offset(&buffer.line(end_line), end_col);
+            let block_cols = if selection.mode == SelectionMode::Block {
+                let (lo, hi) = (start_col.min(end_col), start_col.max(end_col));
+                if lo == hi {
+                    continue;
+                }
+                Some((lo, hi))
+            } else {
+                None
+            };
+            let (start_byte, end_byte) = if block_cols.is_none() {
+                (
+                    char_to_byte_offset(&buffer.line(start_line), start_col),
+                    char_to_byte_offset(&buffer.line(end_line), end_col),
+                )
+            } else {
+                (0, 0)
+            };
+            let mut cached_block_bytes: Option<(usize, usize, usize)> = None;
 
             for line in layout.lines.iter() {
                 let brow = line.buffer_row as usize;
@@ -696,16 +716,32 @@ pub fn render_selection_underlays<T: TextContent>(
                 let row_src_start = line.buffer_byte_offset;
                 let row_src_end = row_src_start + trimmed_len;
 
-                let sel_row_start = if brow == start_line { start_byte } else { 0 };
-                let sel_row_end = if brow == end_line {
-                    end_byte
-                } else {
-                    usize::MAX
-                };
+                let (sel_row_start, sel_row_end, spans_past_eol) =
+                    if let Some((col_lo, col_hi)) = block_cols {
+                        let (b0, b1) = match cached_block_bytes {
+                            Some((r, s, e)) if r == brow => (s, e),
+                            _ => {
+                                let buf_line = buffer.line(brow);
+                                let trimmed = buf_line.strip_suffix('\n').unwrap_or(&buf_line);
+                                let s = char_to_byte_offset(trimmed, col_lo);
+                                let e = char_to_byte_offset(trimmed, col_hi);
+                                cached_block_bytes = Some((brow, s, e));
+                                (s, e)
+                            }
+                        };
+                        (b0, b1, false)
+                    } else {
+                        let s = if brow == start_line { start_byte } else { 0 };
+                        let e = if brow == end_line {
+                            end_byte
+                        } else {
+                            usize::MAX
+                        };
+                        (s, e, brow < end_line && e > row_src_end)
+                    };
 
                 let seg_start = sel_row_start.max(row_src_start);
                 let seg_end = sel_row_end.min(row_src_end);
-                let spans_past_eol = brow < end_line && sel_row_end > row_src_end;
 
                 if seg_start > seg_end || (seg_start == seg_end && !spans_past_eol) {
                     continue;

@@ -111,7 +111,7 @@ pub fn row_metrics_with_baseline(
 }
 
 impl RowMetrics {
-    /// Y of `display_row`'s leaded-box top. Mirrors `layout_builder::y_top_for`.
+    /// Y of `display_row`'s leaded-box top. Mirrors `build_display_layout_with_env`'s row Y placement.
     pub fn row_y_top(&self, display_row: u32) -> f32 {
         self.text_area_top_with_scroll + display_row as f32 * self.line_height
     }

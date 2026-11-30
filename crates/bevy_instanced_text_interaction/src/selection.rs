@@ -7,7 +7,7 @@
 //! [`Selection::expand_to_lines`]) are generic over `&impl TextContent`
 //! and use the trait's char-index methods.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use bevy::platform::sync::atomic::{AtomicU64, Ordering};
 
 use bevy::reflect::Reflect;
 use bevy_instanced_text::TextContent;
@@ -295,6 +295,7 @@ fn is_boundary(ch: char, escape_chars: &str) -> bool {
 /// Helper for [`Selection::expand_semantic`]: walk left within the containing line
 /// until a boundary char (O(line_len), avoiding full-buffer slice allocations).
 fn walk_back_to_boundary<T: TextContent>(content: &T, offset: usize, escape_chars: &str) -> usize {
+    let offset = offset.min(content.char_count());
     if offset == 0 {
         return 0;
     }

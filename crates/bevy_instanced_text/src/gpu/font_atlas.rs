@@ -10,6 +10,7 @@
 
 use bevy::asset::{AssetEvent, AssetId, RenderAssetUsages};
 use bevy::ecs::system::SystemParam;
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::text::{
@@ -17,7 +18,7 @@ use bevy::text::{
     GenericFontFamily, Justify, LayoutCx, LetterSpacing, LineBreak, LineHeight, RemSize, ScaleCx,
     TextBounds, TextFont, TextLayoutInfo, TextPipeline,
 };
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 /// Solid-pixel texture size. Holds white pixels for background / overlay quads
@@ -249,9 +250,10 @@ pub struct GlyphAtlasPlugin;
 
 impl Plugin for GlyphAtlasPlugin {
     fn build(&self, app: &mut App) {
-        // Initialize Bevy's text resources eagerly in `build()` (idempotently) so
-        // headless apps/tests driving `App::update()` without `TextPlugin` or
-        // `finish()` still satisfy `BevyTextParams` and `AssetEvent<Font>`.
+        // Initialize Bevy's text resources idempotently in `build()` so headless
+        // tests driving `App::update()` without `TextPlugin` satisfy `BevyTextParams`
+        // and `AssetEvent<Font>`. Avoid `init_asset::<Font>()` here so adding
+        // `TextPlugin` / `AssetPlugin` afterward will not register duplicate asset systems.
         app.init_resource::<TextPipeline>()
             .init_resource::<FontAtlasSet>()
             .init_resource::<FontCx>()
@@ -261,23 +263,20 @@ impl Plugin for GlyphAtlasPlugin {
             .add_message::<AssetEvent<Font>>();
 
         if !app.world().contains_resource::<Assets<Font>>() {
-            if app.world().contains_resource::<bevy::asset::AssetServer>() {
-                bevy::asset::AssetApp::init_asset::<Font>(app);
-            } else {
-                app.init_resource::<Assets<Font>>();
-            }
+            app.init_resource::<Assets<Font>>();
         }
         if !app.world().contains_resource::<Assets<Image>>() {
-            if app.world().contains_resource::<bevy::asset::AssetServer>() {
-                bevy::asset::AssetApp::init_asset::<Image>(app);
-            } else {
-                app.init_resource::<Assets<Image>>();
-            }
+            app.init_resource::<Assets<Image>>();
         }
 
         app.add_systems(Startup, setup_glyph_atlas)
             .add_systems(PreUpdate, sync_atlas_scale)
-            .add_systems(PostUpdate, invalidate_shape_cache_on_font_change);
+            .add_systems(
+                PostUpdate,
+                invalidate_shape_cache_on_font_change
+                    .after(bevy::asset::AssetEventSystems)
+                    .before(crate::view::LayoutProduceSet),
+            );
     }
 
     fn finish(&self, app: &mut App) {
@@ -334,9 +333,15 @@ fn invalidate_shape_cache_on_font_change(
         font_events.clear();
         return;
     };
-    let mutated = font_events
-        .read()
-        .any(|ev| matches!(ev, AssetEvent::Modified { .. } | AssetEvent::Removed { .. }));
+    let mutated = font_events.read().any(|ev| {
+        matches!(
+            ev,
+            AssetEvent::Added { .. }
+                | AssetEvent::Modified { .. }
+                | AssetEvent::Removed { .. }
+                | AssetEvent::LoadedWithDependencies { .. }
+        )
+    });
     if mutated {
         atlas.clear();
     }
@@ -446,14 +451,10 @@ mod shaping {
                 });
             }
 
-            // If using a `Handle<Font>`, confirm it has been registered into `FontCx`
-            // (so headless callers see `None` until `load_font_assets_into_font_collection`
-            // populates `font.alias`).
-            if let FontSource::Handle(handle) = font_source {
-                let loaded_font = env.fonts.get(handle)?;
-                if loaded_font.alias.is_empty() {
-                    return None;
-                }
+            // Confirm any referenced `Handle<Font>` (top-level or nested inside `List`)
+            // has been loaded and registered into `FontCx` (`!font.alias.is_empty()`).
+            if !all_font_handles_loaded(font_source, env.fonts) {
+                return None;
             }
 
             let scale = self.raster_scale;
@@ -512,20 +513,36 @@ mod shaping {
                 .ok()?;
 
             // Collect exact cluster start byte offsets matching `update_text_layout_info`'s
-            // visual glyph iteration (`u16::try_from(glyph.id).is_ok()`).
+            // visual glyph iteration (`u16::try_from(glyph.id).is_ok()`), advancing by each
+            // `GlyphRun`'s glyph slice so runs split across style indices never duplicate clusters.
             let mut cluster_byte_starts: Vec<usize> =
                 Vec::with_capacity(self.layout_info.glyphs.len());
             for line in self.computed.buffer().lines() {
+                let mut last_run_range: Option<core::ops::Range<usize>> = None;
+                let mut run_glyph_cursor = 0usize;
                 for item in line.items() {
                     if let parley::PositionedLayoutItem::GlyphRun(glyph_run) = item {
-                        for cluster in glyph_run.run().visual_clusters() {
-                            let start = cluster.text_range().start;
-                            for glyph in cluster.glyphs() {
-                                if u16::try_from(glyph.id).is_ok() {
-                                    cluster_byte_starts.push(start);
-                                }
+                        let run = glyph_run.run();
+                        let run_range = run.text_range();
+                        if last_run_range.as_ref() != Some(&run_range) {
+                            last_run_range = Some(run_range);
+                            run_glyph_cursor = 0;
+                        }
+                        let run_glyph_count = glyph_run.glyphs().count();
+                        for (start, glyph) in run
+                            .visual_clusters()
+                            .flat_map(|c| {
+                                let s = c.text_range().start;
+                                c.glyphs().map(move |g| (s, g))
+                            })
+                            .skip(run_glyph_cursor)
+                            .take(run_glyph_count)
+                        {
+                            if u16::try_from(glyph.id).is_ok() {
+                                cluster_byte_starts.push(start);
                             }
                         }
+                        run_glyph_cursor += run_glyph_count;
                     }
                 }
             }
@@ -591,6 +608,17 @@ mod shaping {
                 font_size,
             })
         }
+    }
+}
+
+fn all_font_handles_loaded(font_source: &FontSource, fonts: &Assets<Font>) -> bool {
+    match font_source {
+        FontSource::Handle(handle) => fonts.get(handle).is_some_and(|f| !f.alias.is_empty()),
+        FontSource::List(_) => font_source.flatten().into_iter().all(|src| match src {
+            FontSource::Handle(handle) => fonts.get(handle).is_some_and(|f| !f.alias.is_empty()),
+            _ => true,
+        }),
+        _ => true,
     }
 }
 

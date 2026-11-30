@@ -8,7 +8,7 @@
 //!
 //! ## Concepts
 //!
-//! A text view entity is a standard Bevy UI `Node` carrying a [`InstancedText<T>`].
+//! A text view entity is a standard Bevy UI `Node` carrying an [`InstancedText<T>`].
 //! Size it with `Node::width`/`height`; add `Node::padding` to inset the text
 //! area from the node edges. Everything else is standard Bevy UI — hit-testing,
 //! picking, and layout are all handled by the UI system automatically.

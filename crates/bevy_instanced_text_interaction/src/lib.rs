@@ -1,9 +1,9 @@
 //! Shared UI primitives for [`bevy_instanced_text`] views.
 //!
-//! Provides content-agnostic clipboard, multi-cursor selection model,
-//! blinking caret helpers, and pointer + keyboard observers.
+//! Provides a content-agnostic multi-cursor selection model, blinking caret
+//! helpers, clipboard integration via [`bevy::clipboard`], and pointer +
+//! keyboard observers.
 
-pub mod clipboard;
 pub mod color;
 pub mod cursor;
 pub mod focus;
@@ -14,11 +14,7 @@ pub mod selection;
 pub mod text_edit;
 pub mod text_state;
 
-#[cfg(feature = "arboard")]
-pub use clipboard::SystemClipboard;
-#[cfg(feature = "clipboard-wasm")]
-pub use clipboard::WasmClipboard;
-pub use clipboard::{ClipboardProvider, ClipboardResource, NullClipboard};
+pub use bevy::clipboard::{Clipboard, ClipboardError, ClipboardPlugin, ClipboardRead};
 pub use color::{TextCursorColor, TextSelectionColor};
 pub use cursor::{BlinkPhase, CursorSettings, CursorStyle, caret_overlay, cursor_blink_visible};
 pub use focus::{
@@ -37,13 +33,11 @@ pub use text_state::{CursorState, SelectionState};
 
 pub mod prelude {
     //! Common types for spawning interactive text views.
-    #[cfg(feature = "arboard")]
-    pub use crate::SystemClipboard;
     pub use crate::{
-        Anchor, AnchorBias, AnchorSet, BlinkPhase, ClipboardProvider, ClipboardResource,
-        CursorSettings, CursorState, CursorStyle, DEFAULT_SEMANTIC_ESCAPE_CHARS, DisableScroll,
-        InstancedTextInteractionPlugin, InteractionSettings, KeyRepeatSettings, KeyRepeatState,
-        NullClipboard, SelectableText, Selection, SelectionCollection, SelectionHighlight,
+        Anchor, AnchorBias, AnchorSet, BlinkPhase, Clipboard, ClipboardError, ClipboardPlugin,
+        ClipboardRead, CursorSettings, CursorState, CursorStyle, DEFAULT_SEMANTIC_ESCAPE_CHARS,
+        DisableScroll, InstancedTextInteractionPlugin, InteractionSettings, KeyRepeatSettings,
+        KeyRepeatState, SelectableText, Selection, SelectionCollection, SelectionHighlight,
         SelectionMode, SelectionState, TextCursorColor, TextEdit, TextSelectionColor,
         TextViewDragState, caret_overlay, copy_selection, cursor_blink_visible, screen_to_char_pos,
         selection_text,

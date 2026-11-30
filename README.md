@@ -63,7 +63,7 @@ fn setup(mut commands: Commands) {
         Text::new("hello world\nsecond line"),
         TextFont::from_font_size(16.0),
         TextColor(Color::srgb(0.9, 0.9, 0.9)),
-        TextLayout::new_with_justify(Justify::Center),
+        TextLayout::justify(Justify::Center),
         Node { width: Val::Px(400.0), height: Val::Px(80.0), ..default() },
     ));
 }
@@ -80,7 +80,7 @@ fn setup(mut commands: Commands) {
         InstancedText::<String>::new("hello world\nsecond line"), // ← swap Text → InstancedText
         TextFont::from_font_size(16.0),                 // ← same component
         TextColor(Color::srgb(0.9, 0.9, 0.9)),          // ← same component
-        TextLayout::new_with_justify(Justify::Center),  // ← same component
+        TextLayout::justify(Justify::Center),           // ← same component
         Node { width: Val::Px(400.0), height: Val::Px(80.0), ..default() },
     ));
 }
@@ -134,13 +134,13 @@ commands.spawn((
 
 `fg(color)` is a foreground-only `TextFormat` starter — chain `.italic()`, `.with_bg(..)`, `.with_weight(..)`, etc. Multi-line styling uses `styled_lines([line0_runs, line1_runs, ..])`, joining lines with `\n`.
 
-Under the hood `LineStyles` is a flat `HashMap<line, Vec<run>>`; the engine concatenates each line's run texts and rebases their byte ranges itself. High-throughput producers (syntax highlighters, terminals) write that map directly via `LineStyles::new` — this flat model is what lets the engine batch a whole document into one draw, with no per-span entities to walk.
+Under the hood `LineStyles` is a flat `bevy::platform::collections::HashMap<line, Vec<run>>`; the engine concatenates each line's run texts and rebases their byte ranges itself. High-throughput producers (syntax highlighters, terminals) write that map directly via `LineStyles::new` — this flat model is what lets the engine batch a whole document into one draw, with no per-span entities to walk.
 
 **2. You add the plugin and a `Camera2d`.**
 
 Glyphs render as GPU instances through a `Camera2d`. A single `Camera2d` covers a full-window view; split-pane setups give each camera a `Camera::viewport` and tag UI containers or views with `UiTargetCamera` (see the [crate docs](crates/bevy_instanced_text/src/lib.rs) for the multi-camera recipe).
 
-For interactive text selection and clipboard copy, add `InstancedTextInteractionPlugin::<T>::default()` and tag interactive views with `SelectableText` (or `SelectionHighlight` to automatically render selection backgrounds). Plain `InstancedText<T>` nodes support wheel scrolling without stealing keyboard focus on click.
+For interactive text selection and clipboard copy (via Bevy's `bevy::clipboard::Clipboard`), add `InstancedTextInteractionPlugin::<T>::default()`, enable the `system_clipboard` feature for OS clipboard access, and tag interactive views with `SelectableText` (or `SelectionHighlight` to automatically render selection backgrounds). Plain `InstancedText<T>` nodes support wheel scrolling without stealing keyboard focus on click.
 
 ## When to reach for this
 
@@ -169,7 +169,7 @@ App::new()
 you spawn the component, so a bare `InstancedText` renders in the default font —
 just like spawning a bare `Text`.
 
-Run the standalone demo: `cargo run --example text_view`.
+Run the standalone demo: `cargo run -p examples --example text_view`.
 
 ## Status
 

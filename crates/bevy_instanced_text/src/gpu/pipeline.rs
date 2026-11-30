@@ -13,7 +13,7 @@ use bevy::{
     platform::collections::HashMap,
     prelude::*,
     render::{
-        Extract, Render, RenderApp, RenderSystems,
+        Extract, GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems,
         render_asset::RenderAssets,
         render_phase::{
             AddRenderCommand, DrawFunctions, PhaseItem, PhaseItemExtraIndex, RenderCommand,
@@ -55,13 +55,16 @@ impl Plugin for InstancedTextRenderPlugin {
             SyncComponentPlugin::<BatchTransform>::default(),
         ));
 
-        let render_app = app.sub_app_mut(RenderApp);
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
 
         render_app
             .add_render_command::<TransparentUi, DrawInstancedText>()
-            .init_resource::<SpecializedRenderPipelines<InstancedTextPipeline>>()
-            .init_resource::<BatchTransformUniforms>()
-            .init_resource::<AtlasTextureBindGroups>()
+            .init_gpu_resource::<SpecializedRenderPipelines<InstancedTextPipeline>>()
+            .init_gpu_resource::<BatchTransformUniforms>()
+            .init_gpu_resource::<AtlasTextureBindGroups>()
+            .add_systems(RenderStartup, init_instanced_text_pipeline)
             .add_systems(
                 bevy::render::ExtractSchedule,
                 (extract_text_batches, invalidate_atlas_bind_groups),
@@ -69,17 +72,9 @@ impl Plugin for InstancedTextRenderPlugin {
             .add_systems(
                 Render,
                 (
-                    init_instanced_text_pipeline
-                        .run_if(not(resource_exists::<InstancedTextPipeline>)),
-                    queue_instanced_text
-                        .run_if(resource_exists::<InstancedTextPipeline>)
-                        .in_set(RenderSystems::Queue),
-                    prepare_batch_transform_uniforms
-                        .run_if(resource_exists::<InstancedTextPipeline>)
-                        .in_set(RenderSystems::PrepareResources),
-                    prepare_instance_buffers
-                        .run_if(resource_exists::<InstancedTextPipeline>)
-                        .in_set(RenderSystems::PrepareResources),
+                    queue_instanced_text.in_set(RenderSystems::Queue),
+                    prepare_batch_transform_uniforms.in_set(RenderSystems::PrepareResources),
+                    prepare_instance_buffers.in_set(RenderSystems::PrepareResources),
                 ),
             );
     }
@@ -122,6 +117,8 @@ fn extract_text_batches(
                 BatchTransform,
                 ResolvedTargetCamera,
                 BatchUniformOffset,
+                InstanceBuffer,
+                TextureBindGroup,
             )>();
             continue;
         }
@@ -154,7 +151,10 @@ fn invalidate_atlas_bind_groups(
 ) {
     for event in events.read() {
         match event {
-            AssetEvent::Modified { id } | AssetEvent::Removed { id } => {
+            AssetEvent::Added { id }
+            | AssetEvent::Modified { id }
+            | AssetEvent::Removed { id }
+            | AssetEvent::Unused { id } => {
                 bind_groups.groups.remove(id);
             }
             _ => {}
@@ -299,7 +299,9 @@ fn prepare_instance_buffers(
             let contents: &[u8] = bytemuck::cast_slice(&batch.instances);
             let byte_len = contents.len() as u64;
             match instance_buf_opt {
-                Some(mut existing) if byte_len <= existing.capacity => {
+                Some(mut existing)
+                    if byte_len <= existing.capacity && byte_len * 4 >= existing.capacity =>
+                {
                     render_queue.write_buffer(&existing.buffer, 0, contents);
                     existing.length = batch.instances.len();
                 }
@@ -674,7 +676,8 @@ mod tests {
 
     #[test]
     fn batch_uniform_matches_wgsl_stride() {
-        // Two vec3<f32> (16B each), two vec2<f32> (8B each), and u32 clip_enabled -> 64B uniform block.
+        // Two vec3<f32> (12B + 4B align padding each), two vec2<f32> (8B each),
+        // u32 clip_enabled (4B), and 12B tail align padding -> 64B uniform block.
         assert_eq!(BatchUniform::min_size().get(), 64);
     }
 }

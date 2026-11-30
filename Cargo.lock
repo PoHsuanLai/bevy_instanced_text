@@ -1127,13 +1127,9 @@ dependencies = [
 name = "bevy_instanced_text_interaction"
 version = "0.2.0"
 dependencies = [
- "arboard",
  "bevy",
  "bevy_instanced_text",
  "serde",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
 ]
 
 [[package]]

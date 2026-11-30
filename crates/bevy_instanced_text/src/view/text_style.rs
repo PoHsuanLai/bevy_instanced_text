@@ -4,8 +4,8 @@
 //! components. They're optional: an entity without [`HiddenLines`] shows every
 //! line; one without [`LineStyles`] renders with `DisplayLayout::default_fg`.
 
+use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::glyph::TextFormat;

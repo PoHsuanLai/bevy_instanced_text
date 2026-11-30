@@ -36,8 +36,9 @@ impl<T: TextContent> Plugin for InstancedTextInteractionPlugin<T> {
         if !app.is_plugin_added::<InputDispatchPlugin>() {
             app.add_plugins(InputDispatchPlugin);
         }
-
-        app.init_resource::<crate::clipboard::ClipboardResource>();
+        if !app.is_plugin_added::<bevy::clipboard::ClipboardPlugin>() {
+            app.add_plugins(bevy::clipboard::ClipboardPlugin);
+        }
 
         let key = std::any::TypeId::of::<T>();
         let already = app

@@ -25,7 +25,7 @@ use super::pipeline::DisplayLayout;
 use super::render::{BatchTransform, GlyphBatchComponent, render_layout};
 use super::text::{ContentMetrics, InstancedText, TextContent};
 use super::text_access::{LayoutProduceSet, produce_layouts};
-use super::text_style::TextBounds;
+use super::text_style::{HiddenLines, TextBounds};
 use crate::gpu::{
     BevyTextParams, GlyphAtlas, GlyphAtlasPlugin, InstancedTextRenderPlugin, atlas_ready,
 };
@@ -37,11 +37,21 @@ pub struct TextViewRenderSet;
 
 /// Taffy `Measure` reporting an `InstancedText`'s intrinsic size so flex
 /// containers can size `width: auto` / `height: auto` nodes cleanly.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct InstancedTextMeasure {
     intrinsic_height: f32,
     max_content_width: f32,
     min_content_width: f32,
+    line_height: f32,
+    cell_px: f32,
+    indent_px: f32,
+    wrap_width: Option<f32>,
+    wrap_enabled: bool,
+    visible_lines: usize,
+    /// Per-visible-line display width in monospace cells (tabs expanded to 4),
+    /// populated when wrapping is enabled and line count is modest.
+    line_cells: Option<std::sync::Arc<Vec<u32>>>,
+    total_cells: usize,
 }
 
 impl Measure for InstancedTextMeasure {
@@ -54,34 +64,100 @@ impl Measure for InstancedTextMeasure {
                 AvailableSpace::MinContent => self.min_content_width,
                 AvailableSpace::MaxContent => self.max_content_width,
             });
-        let height = args.known_height.unwrap_or(self.intrinsic_height);
+        let height = args.known_height.unwrap_or_else(|| {
+            if !self.wrap_enabled || self.line_height <= 0.0 {
+                return self.intrinsic_height;
+            }
+            let budget_px = args
+                .known_width
+                .or(self.wrap_width)
+                .or(match args.available_width {
+                    AvailableSpace::Definite(w) => Some(w),
+                    _ => None,
+                });
+            let Some(budget_px) = budget_px.filter(|w| w.is_finite() && *w > 0.0) else {
+                return self.intrinsic_height;
+            };
+            let cell_px = self.cell_px.max(1.0);
+            let cols = (budget_px / cell_px).max(1.0) as usize;
+            let indent_cols = (self.indent_px / cell_px).max(0.0).floor() as usize;
+            let cont_cols = cols.saturating_sub(indent_cols).max(1);
+            let total_rows: usize = match &self.line_cells {
+                Some(lines) => lines
+                    .iter()
+                    .map(|&c| {
+                        let c = c as usize;
+                        if c <= cols {
+                            1
+                        } else {
+                            1 + (c - cols).div_ceil(cont_cols)
+                        }
+                    })
+                    .sum(),
+                None => self.total_cells.div_ceil(cols).max(self.visible_lines),
+            };
+            self.line_height * total_rows.max(1) as f32
+        });
         Vec2::new(width, height)
     }
 }
 
-fn intrinsic_widths<T: TextContent>(buffer: &T, cell_px: f32) -> (f32, f32) {
+fn line_display_cells(trimmed: &str) -> usize {
+    trimmed.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum()
+}
+
+fn intrinsic_widths<T: TextContent>(
+    buffer: &T,
+    cell_px: f32,
+    hidden: Option<&HiddenLines>,
+    collect_line_cells: bool,
+) -> (f32, f32, usize, Option<Vec<u32>>, usize) {
     let mut max_chars = 0usize;
     let mut min_chars = 0usize;
-    let mut measure = |trimmed: &str| {
-        max_chars = max_chars.max(trimmed.chars().count());
+    let mut visible_lines = 0usize;
+    let mut total_cells = 0usize;
+    let mut line_cells = if collect_line_cells {
+        Some(Vec::new())
+    } else {
+        None
+    };
+
+    let mut measure_line = |idx: usize, trimmed: &str| {
+        if hidden.is_some_and(|h| !h.is_visible(idx)) {
+            return;
+        }
+        visible_lines += 1;
+        let cells = line_display_cells(trimmed);
+        total_cells += cells;
+        max_chars = max_chars.max(cells);
+        if let Some(ref mut list) = line_cells {
+            list.push(cells as u32);
+        }
         for word in trimmed.split([' ', '\t']) {
             min_chars = min_chars.max(word.chars().count());
         }
     };
+
     match buffer.as_contiguous_str() {
         Some(body) => {
-            for trimmed in body.split('\n') {
-                measure(trimmed);
+            for (idx, trimmed) in body.split('\n').enumerate() {
+                measure_line(idx, trimmed);
             }
         }
         None => {
             for i in 0..buffer.line_count() {
                 let line = buffer.line(i);
-                measure(line.strip_suffix('\n').unwrap_or(&line));
+                measure_line(i, line.strip_suffix('\n').unwrap_or(&line));
             }
         }
     }
-    (max_chars as f32 * cell_px, min_chars as f32 * cell_px)
+    (
+        max_chars as f32 * cell_px,
+        min_chars as f32 * cell_px,
+        visible_lines.max(1),
+        line_cells,
+        total_cells,
+    )
 }
 
 /// Links a text view to its batch rendering entities. Managed by `update_text_views`.
@@ -118,11 +194,15 @@ impl<T: TextContent> Plugin for TextContentPlugin<T> {
 #[derive(bevy::ecs::query::QueryData)]
 #[query_data(mutable)]
 struct MeasureRow<T: TextContent> {
+    entity: Entity,
     content_size: &'static mut ContentSize,
     buffer: &'static InstancedText<T>,
     line_height: &'static bevy::text::LineHeight,
     font: &'static TextFont,
     mono: &'static MonoCellWidth,
+    bounds: Option<&'static super::text_style::TextBounds>,
+    text_layout: Option<&'static TextLayout>,
+    hidden: Option<&'static HiddenLines>,
     target_info: Option<&'static ComputedUiRenderTargetInfo>,
 }
 
@@ -131,6 +211,9 @@ type MeasureChanged<T> = Or<(
     Changed<bevy::text::LineHeight>,
     Changed<TextFont>,
     Changed<MonoCellWidth>,
+    Changed<super::text_style::TextBounds>,
+    Changed<TextLayout>,
+    Changed<HiddenLines>,
     Changed<ComputedUiRenderTargetInfo>,
     Added<ContentSize>,
 )>;
@@ -146,6 +229,9 @@ type MeasureQuerySet<'w, 's, T> = ParamSet<
 
 fn measure_text_buffer<T: TextContent>(
     mut queries: MeasureQuerySet<T>,
+    mut removed_bounds: RemovedComponents<super::text_style::TextBounds>,
+    mut removed_layout: RemovedComponents<TextLayout>,
+    mut removed_hidden: RemovedComponents<HiddenLines>,
     rem_size: Option<Res<RemSize>>,
 ) {
     let rem = rem_size.as_deref().copied().unwrap_or_default();
@@ -158,25 +244,60 @@ fn measure_text_buffer<T: TextContent>(
             .unwrap_or(Vec2::new(1280.0, 720.0));
         let lh =
             resolve_line_height_with(*row.line_height, row.font.font_size, viewport_logical, rem);
-        let (max_content_width, min_content_width) = intrinsic_widths(&**row.buffer, row.mono.px);
-        let line_count = row.buffer.line_count().max(1) as f32;
+        let bounds = row.bounds.copied().unwrap_or_default();
+        let wrap_enabled = row
+            .text_layout
+            .is_none_or(|tl| !matches!(tl.linebreak, bevy::text::LineBreak::NoWrap));
+        let collect_cells = wrap_enabled && row.buffer.line_count() <= 8192;
+        let (max_content_width, min_content_width, visible_lines, line_cells, total_cells) =
+            intrinsic_widths(&**row.buffer, row.mono.px, row.hidden, collect_cells);
         row.content_size
             .set(NodeMeasure::Custom(Box::new(InstancedTextMeasure {
-                intrinsic_height: lh * line_count,
+                intrinsic_height: lh * visible_lines as f32,
                 max_content_width,
                 min_content_width,
+                line_height: lh,
+                cell_px: row.mono.px,
+                indent_px: bounds.indent_px,
+                wrap_width: bounds.width,
+                wrap_enabled,
+                visible_lines,
+                line_cells: line_cells.map(std::sync::Arc::new),
+                total_cells,
             })));
     };
 
     if rem_changed {
+        removed_bounds.clear();
+        removed_layout.clear();
+        removed_hidden.clear();
         for row in queries.p1().iter_mut() {
             apply(row);
         }
         return;
     }
 
+    let mut dirty_removed: Vec<Entity> = removed_bounds
+        .read()
+        .chain(removed_layout.read())
+        .chain(removed_hidden.read())
+        .collect();
+    dirty_removed.sort_unstable();
+    dirty_removed.dedup();
+
+    let mut applied = bevy::platform::collections::HashSet::<Entity>::default();
     for row in queries.p0().iter_mut() {
+        applied.insert(row.entity);
         apply(row);
+    }
+    let mut all_q = queries.p1();
+    for entity in dirty_removed {
+        if applied.contains(&entity) {
+            continue;
+        }
+        if let Ok(row) = all_q.get_mut(entity) {
+            apply(row);
+        }
     }
 }
 
@@ -248,20 +369,45 @@ pub struct TextViewRow {
     inherited_vis: Ref<'static, InheritedVisibility>,
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct BatchCleanup<'w, 's> {
+    entities: &'w bevy::ecs::entity::Entities,
+    prev_batch_q: Query<'w, 's, &'static TextViewBatchEntity, Without<DisplayLayout>>,
+    removed_layouts: RemovedComponents<'w, 's, DisplayLayout>,
+    removed_clips: RemovedComponents<'w, 's, CalculatedClip>,
+}
+
 pub fn update_text_views(
     mut commands: Commands,
     text_views: Query<TextViewRow, With<DisplayLayout>>,
-    mut removed_clips: RemovedComponents<CalculatedClip>,
+    mut cleanup: BatchCleanup,
     mut atlas: ResMut<GlyphAtlas>,
     mut text_params: BevyTextParams,
     mut last_atlas_gen: Local<u64>,
 ) {
     let _span = bevy::prelude::info_span!("update_text_views").entered();
+
+    for removed in cleanup.removed_layouts.read() {
+        if text_views.contains(removed) {
+            continue;
+        }
+        if let Ok(batch_list) = cleanup.prev_batch_q.get(removed) {
+            for &batch_e in &batch_list.0 {
+                if let Ok(mut ec) = commands.get_entity(batch_e) {
+                    ec.despawn();
+                }
+            }
+        }
+        if let Ok(mut ec) = commands.get_entity(removed) {
+            ec.remove::<TextViewBatchEntity>();
+        }
+    }
+
     let atlas_invalidated =
         *last_atlas_gen != atlas.generation || text_params.rem_size.is_changed();
     *last_atlas_gen = atlas.generation;
 
-    let mut removed_clip_entities: Vec<Entity> = removed_clips.read().collect();
+    let mut removed_clip_entities: Vec<Entity> = cleanup.removed_clips.read().collect();
     removed_clip_entities.sort_unstable();
     removed_clip_entities.dedup();
 
@@ -362,9 +508,14 @@ pub fn update_text_views(
 
         if batches.is_empty() {
             for &batch_e in prev_batches {
+                if let Ok(mut ec) = commands.get_entity(batch_e) {
+                    ec.insert((Visibility::Hidden, InheritedVisibility::HIDDEN));
+                }
+            }
+            if row.batch_entity.is_none() {
                 commands
-                    .entity(batch_e)
-                    .insert((Visibility::Hidden, InheritedVisibility::HIDDEN));
+                    .entity(tv_entity)
+                    .insert(TextViewBatchEntity(Vec::new()));
             }
             continue;
         }
@@ -388,7 +539,10 @@ pub fn update_text_views(
                 ..base_batch_transform
             };
 
-            if let Some(&existing) = prev_batches.get(i) {
+            if let Some(&existing) = prev_batches
+                .get(i)
+                .filter(|&&e| cleanup.entities.contains(e))
+            {
                 commands.entity(existing).insert((
                     batch_comp,
                     batch_transform,
@@ -412,7 +566,9 @@ pub fn update_text_views(
         }
 
         for &extra_e in prev_batches.iter().skip(batch_count) {
-            commands.entity(extra_e).despawn();
+            if let Ok(mut ec) = commands.get_entity(extra_e) {
+                ec.despawn();
+            }
         }
 
         if prev_batches != new_batch_entities.as_slice() {
@@ -439,26 +595,66 @@ fn resolve_calculated_clip(clip: Option<&CalculatedClip>) -> Option<Rect> {
         return None;
     }
 
+    const UNCLIPPED_BOUND: f32 = 1e15;
     let mut combined: Option<Rect> = None;
     for clip_rect in rects {
+        let r = clip_rect.rect;
+        if r.min.x > r.max.x || r.min.y > r.max.y {
+            return Some(fully_clipped());
+        }
         if clip_rect.world_to_clip_local.matrix2.determinant().abs() < 1e-6 {
             return Some(fully_clipped());
         }
         let local_to_world = clip_rect.world_to_clip_local.inverse();
-        let r = clip_rect.rect;
-        let corners = [
-            r.min,
-            Vec2::new(r.max.x, r.min.y),
-            r.max,
-            Vec2::new(r.min.x, r.max.y),
-        ];
-        let mut world_rect = Rect::from_corners(
-            local_to_world.transform_point2(corners[0]),
-            local_to_world.transform_point2(corners[0]),
-        );
-        for c in &corners[1..] {
-            world_rect = world_rect.union_point(local_to_world.transform_point2(*c));
-        }
+        let is_axis_aligned = local_to_world.matrix2.x_axis.y.abs() < 1e-6
+            && local_to_world.matrix2.y_axis.x.abs() < 1e-6;
+
+        let world_rect = if is_axis_aligned {
+            // Single-axis clipping (e.g. `Overflow::scroll_y()`) leaves the
+            // unclipped axis at ±INF; handle each axis independently so
+            // `0.0 * (±INF)` never produces `NaN`.
+            let (min_x, max_x) = if r.min.x.is_finite() && r.max.x.is_finite() {
+                let a = local_to_world.transform_point2(Vec2::new(r.min.x, 0.0)).x;
+                let b = local_to_world.transform_point2(Vec2::new(r.max.x, 0.0)).x;
+                (a.min(b), a.max(b))
+            } else {
+                (-UNCLIPPED_BOUND, UNCLIPPED_BOUND)
+            };
+            let (min_y, max_y) = if r.min.y.is_finite() && r.max.y.is_finite() {
+                let a = local_to_world.transform_point2(Vec2::new(0.0, r.min.y)).y;
+                let b = local_to_world.transform_point2(Vec2::new(0.0, r.max.y)).y;
+                (a.min(b), a.max(b))
+            } else {
+                (-UNCLIPPED_BOUND, UNCLIPPED_BOUND)
+            };
+            Rect {
+                min: Vec2::new(min_x, min_y),
+                max: Vec2::new(max_x, max_y),
+            }
+        } else {
+            let finite_r = Rect {
+                min: Vec2::new(
+                    r.min.x.clamp(-UNCLIPPED_BOUND, UNCLIPPED_BOUND),
+                    r.min.y.clamp(-UNCLIPPED_BOUND, UNCLIPPED_BOUND),
+                ),
+                max: Vec2::new(
+                    r.max.x.clamp(-UNCLIPPED_BOUND, UNCLIPPED_BOUND),
+                    r.max.y.clamp(-UNCLIPPED_BOUND, UNCLIPPED_BOUND),
+                ),
+            };
+            let corners = [
+                finite_r.min,
+                Vec2::new(finite_r.max.x, finite_r.min.y),
+                finite_r.max,
+                Vec2::new(finite_r.min.x, finite_r.max.y),
+            ];
+            let p0 = local_to_world.transform_point2(corners[0]);
+            let mut rect = Rect::from_corners(p0, p0);
+            for c in &corners[1..] {
+                rect = rect.union_point(local_to_world.transform_point2(*c));
+            }
+            rect
+        };
         combined = Some(match combined {
             Some(acc) => acc.intersect(world_rect),
             None => world_rect,
@@ -480,21 +676,21 @@ mod tests {
     #[test]
     fn intrinsic_width_max_is_widest_line() {
         let buffer = String::from("short\nfourteen chars\nmid");
-        let (max_w, _min_w) = intrinsic_widths(&buffer, 10.0);
+        let (max_w, _min_w, _, _, _) = intrinsic_widths(&buffer, 10.0, None, false);
         assert_eq!(max_w, 140.0);
     }
 
     #[test]
     fn intrinsic_width_min_is_longest_word() {
         let buffer = String::from("a soft wrapping budget");
-        let (_max_w, min_w) = intrinsic_widths(&buffer, 10.0);
+        let (_max_w, min_w, _, _, _) = intrinsic_widths(&buffer, 10.0, None, false);
         assert_eq!(min_w, 80.0);
     }
 
     #[test]
     fn intrinsic_width_ignores_trailing_newline() {
         let buffer = String::from("abcd\n");
-        let (max_w, _min_w) = intrinsic_widths(&buffer, 10.0);
+        let (max_w, _min_w, _, _, _) = intrinsic_widths(&buffer, 10.0, None, false);
         assert_eq!(max_w, 40.0);
     }
 
@@ -534,6 +730,21 @@ mod tests {
         );
         let disjoint_resolved = resolve_calculated_clip(Some(&disjoint)).unwrap();
         assert!(disjoint_resolved.is_empty());
+
+        // Single-axis scroll/clip leaves the unclipped axis at ±INFINITY; ensure no NaNs.
+        let scroll_y = CalculatedClip::Rects(
+            [CalculatedClipRect {
+                rect: Rect::new(f32::NEG_INFINITY, 10.0, f32::INFINITY, 200.0),
+                world_to_clip_local: Affine2::from_translation(Vec2::new(0.0, -5.0)),
+            }]
+            .into_iter()
+            .collect(),
+        );
+        let scroll_y_resolved = resolve_calculated_clip(Some(&scroll_y)).unwrap();
+        assert!(scroll_y_resolved.min.x.is_finite());
+        assert!(scroll_y_resolved.max.x.is_finite());
+        assert_eq!(scroll_y_resolved.min.y, 15.0);
+        assert_eq!(scroll_y_resolved.max.y, 205.0);
     }
 
     #[test]

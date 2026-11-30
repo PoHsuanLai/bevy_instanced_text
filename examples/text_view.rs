@@ -162,7 +162,7 @@ fn setup_text_view(mut commands: Commands, asset_server: Res<AssetServer>) {
     ];
 
     let mut full_text = String::new();
-    let mut by_line = std::collections::HashMap::new();
+    let mut by_line = bevy::platform::collections::HashMap::new();
     for (i, (text, row_spans)) in lines.into_iter().enumerate() {
         if i > 0 {
             full_text.push('\n');
@@ -185,6 +185,7 @@ fn setup_text_view(mut commands: Commands, asset_server: Res<AssetServer>) {
             width: Val::Percent(100.0),
             height: Val::Percent(100.0),
             padding: UiRect::all(Val::Px(16.0)),
+            overflow: Overflow::clip(),
             ..default()
         },
     ));
