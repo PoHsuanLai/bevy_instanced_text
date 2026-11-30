@@ -11,11 +11,11 @@
 //! goto-definition on Ctrl-click, fold-aware hit testing) add **their own**
 //! observers on the same picking events and run after these.
 
+use bevy::input::ButtonState;
 use bevy::input::keyboard::{KeyCode, KeyboardInput};
 use bevy::input::mouse::MouseScrollUnit;
-use bevy::input::ButtonState;
 use bevy::input_focus::{FocusCause, FocusedInput, InputFocus};
-use bevy::picking::events::{Drag, Pointer, Press, Release, Scroll};
+use bevy::picking::events::{PointerDrag, PointerPress, PointerRelease, PointerScroll};
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 use bevy::ui::ui_transform::UiGlobalTransform;
@@ -118,30 +118,30 @@ pub fn screen_to_char_pos<T: TextContent>(
 
     let line_start_char = content.line_to_char(display_row);
 
-    if let Some(layout) = layout {
-        if let Some(byte_in_row) = layout.byte_at_x(display_row as u32, relative_x) {
-            // Use the row's buffer_row + buffer_byte_offset to translate the
-            // row-local byte offset to a buffer byte. Trivial layouts always
-            // have buffer_byte_offset=0 and buffer_row==display_row, so this
-            // collapses to the prior behavior; with soft wrap, multiple rows
-            // share a buffer line and the offset becomes load-bearing.
-            let row = layout
-                .lines
-                .iter()
-                .find(|l| l.display_row == display_row as u32);
-            let buffer_line = row.map(|r| r.buffer_row as usize).unwrap_or(display_row);
-            let buffer_byte_offset = row.map(|r| r.buffer_byte_offset).unwrap_or(0);
-            // Compute byte offset within the buffer line for the click; convert
-            // to a char offset via the trait's line() text.
-            let line_text = content.line(buffer_line.min(line_count.saturating_sub(1)));
-            let target_byte = buffer_byte_offset + byte_in_row;
-            let target_byte = target_byte.min(line_text.len());
-            let chars_into_line = line_text[..target_byte].chars().count();
-            return content
-                .line_to_char(buffer_line)
-                .saturating_add(chars_into_line)
-                .min(content.char_count());
-        }
+    if let Some(layout) = layout
+        && let Some(byte_in_row) = layout.byte_at_x(display_row as u32, relative_x)
+    {
+        // Use the row's buffer_row + buffer_byte_offset to translate the
+        // row-local byte offset to a buffer byte. Trivial layouts always
+        // have buffer_byte_offset=0 and buffer_row==display_row, so this
+        // collapses to the prior behavior; with soft wrap, multiple rows
+        // share a buffer line and the offset becomes load-bearing.
+        let row = layout
+            .lines
+            .iter()
+            .find(|l| l.display_row == display_row as u32);
+        let buffer_line = row.map(|r| r.buffer_row as usize).unwrap_or(display_row);
+        let buffer_byte_offset = row.map(|r| r.buffer_byte_offset).unwrap_or(0);
+        // Compute byte offset within the buffer line for the click; convert
+        // to a char offset via the trait's line() text.
+        let line_text = content.line(buffer_line.min(line_count.saturating_sub(1)));
+        let target_byte = buffer_byte_offset + byte_in_row;
+        let target_byte = target_byte.min(line_text.len());
+        let chars_into_line = line_text[..target_byte].chars().count();
+        return content
+            .line_to_char(buffer_line)
+            .saturating_add(chars_into_line)
+            .min(content.char_count());
     }
 
     let col = (relative_x / mono.px).max(0.0) as usize;
@@ -172,11 +172,7 @@ pub fn selection_text<T: TextContent>(sel: &SelectionState, content: &T) -> Opti
         crate::selection::SelectionMode::Block => block_slice(content, start, end),
         _ => content.slice_chars(start..end).into_owned(),
     };
-    if text.is_empty() {
-        None
-    } else {
-        Some(text)
-    }
+    if text.is_empty() { None } else { Some(text) }
 }
 
 /// Copy the primary selection's text to the given clipboard backend.
@@ -240,7 +236,7 @@ fn block_slice<T: TextContent>(content: &T, start: usize, end: usize) -> String 
 ///
 /// # Per-panel routing
 ///
-/// Bevy's picking backend routes [`Pointer<Scroll>`] events to whichever
+/// Bevy's picking backend routes [`PointerScroll`] events to whichever
 /// entity is currently under the cursor, so multi-panel layouts get
 /// per-panel scrolling for free — no need to compare mouse position against
 /// each panel's node bounds. Add [`InstancedTextInteractionPlugin`] (which
@@ -248,14 +244,14 @@ fn block_slice<T: TextContent>(content: &T, start: usize, end: usize) -> String 
 /// independently when hovered.
 ///
 /// Hosts that want different scroll behavior per panel can add their own
-/// [`Pointer<Scroll>`] observer alongside this one — both fire, and the
+/// [`PointerScroll`] observer alongside this one — both fire, and the
 /// host's observer can short-circuit by mutating the same
 /// [`ScrollPosition`] component.
 ///
 /// [`InstancedTextInteractionPlugin`]: crate::InstancedTextInteractionPlugin
 /// [`InstancedText<T>`]: bevy_instanced_text::InstancedText
 pub fn on_pointer_scroll<T: TextContent>(
-    trigger: On<Pointer<Scroll>>,
+    trigger: On<PointerScroll>,
     mut views: ScrollQuery<T>,
     keyboard: Res<ButtonInput<KeyCode>>,
 ) {
@@ -279,7 +275,7 @@ pub fn on_pointer_scroll<T: TextContent>(
         || keyboard.pressed(KeyCode::SuperRight);
     if scroll_cfg.mouse_wheel_zoom && ctrl_held && dy.abs() > 0.0 {
         let step = dy.signum();
-        // `TextFont.font_size` is Bevy 0.19's `FontSize` enum; resolve to px,
+        // `TextFont.font_size` is Bevy 0.20's `FontSize` enum; resolve to px,
         // adjust, and write back as an absolute pixel size.
         let current = bevy_instanced_text::font_size_px(font.font_size);
         font.font_size = bevy::text::FontSize::Px((current + step).clamp(6.0, 96.0));
@@ -345,7 +341,7 @@ pub fn on_pointer_scroll<T: TextContent>(
 /// hit data, which the picking backend reports in viewport-local coords.
 /// Writes through to `SelectionState`/`CursorState` when present.
 pub fn on_pointer_press<T: TextContent>(
-    trigger: On<Pointer<Press>>,
+    trigger: On<PointerPress>,
     mut views: PressQuery<T>,
     keyboard: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
@@ -461,7 +457,7 @@ pub fn on_pointer_press<T: TextContent>(
     drag_state.is_dragging = true;
     drag_state.drag_start_pos = Some(char_pos);
     drag_state.drag_start_scroll_offset = scroll.y;
-    drag_state.last_screen_pos = Some(trigger.event().pointer_location.position);
+    drag_state.last_screen_pos = Some(trigger.event().pointer.position);
     input_focus.set(entity, FocusCause::Pressed);
 }
 
@@ -493,10 +489,10 @@ impl Default for InteractionSettings {
 
 /// Drag observer: extend the selection while the primary button is held.
 ///
-/// Picking dispatches `Pointer<Drag>` to the entity that received the
+/// Picking dispatches `PointerDrag` to the entity that received the
 /// initial press, so this stays scoped to the view that started the drag
 /// even if the cursor moves out of its viewport.
-pub fn on_pointer_drag<T: TextContent>(trigger: On<Pointer<Drag>>, mut views: DragQuery<T>) {
+pub fn on_pointer_drag<T: TextContent>(trigger: On<PointerDrag>, mut views: DragQuery<T>) {
     if trigger.event().button != PointerButton::Primary {
         return;
     }
@@ -521,12 +517,12 @@ pub fn on_pointer_drag<T: TextContent>(trigger: On<Pointer<Drag>>, mut views: Dr
         return;
     }
 
-    let cursor_pos = trigger.event().pointer_location.position;
+    let cursor_pos = trigger.event().pointer.position;
 
-    if let Some(last_pos) = drag_state.last_screen_pos {
-        if (cursor_pos - last_pos).length() < 2.0 {
-            return;
-        }
+    if let Some(last_pos) = drag_state.last_screen_pos
+        && (cursor_pos - last_pos).length() < 2.0
+    {
+        return;
     }
 
     let inv_scale = computed.inverse_scale_factor();
@@ -574,7 +570,7 @@ pub fn on_pointer_drag<T: TextContent>(trigger: On<Pointer<Drag>>, mut views: Dr
 
 /// Release observer: clear the drag flag.
 pub fn on_pointer_release(
-    trigger: On<Pointer<Release>>,
+    trigger: On<PointerRelease>,
     mut views: Query<&mut TextViewDragState, With<DisplayLayout>>,
 ) {
     if trigger.event().button != PointerButton::Primary {

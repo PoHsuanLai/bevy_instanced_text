@@ -13,19 +13,19 @@ pub mod text;
 pub mod text_access;
 pub mod text_style;
 
-pub use bounds::{row_metrics, row_metrics_with_baseline, RowMetrics, RowMetricsParam};
+pub use bounds::{RowMetrics, RowMetricsParam, row_metrics, row_metrics_with_baseline};
 pub use cursor::{AnchorPoint, BufferAnchorParam};
 pub use font::{
-    font_size_px, resolve_line_height, FontSizePx, FontSynthesis, MonoCellWidth, MonoFontFaces,
+    FontSizePx, FontSynthesis, MonoCellWidth, MonoFontFaces, font_size_px, resolve_line_height,
 };
 pub use pipeline::DisplayLayout;
-pub use text_access::{visible_buffer_range, LayoutProduceSet};
+pub use text_access::{LayoutProduceSet, visible_buffer_range};
 
 pub use bevy::text::{TextBackgroundColor, TextColor};
 pub use glyph::{ShapedLine, TextDecoration, TextFormat};
 pub use overlay::{
-    for_each_row_in_buffer_span, CornerRadii, RectOverlay, RowPosition, RowVertical, TextOverlays,
-    TextUnderlays,
+    CornerRadii, RectOverlay, RowPosition, RowVertical, TextOverlays, TextUnderlays,
+    for_each_row_in_buffer_span,
 };
 pub use plugin::{
     InstancedTextPlugin, InstancedTextPlugins, TextContentPlugin, TextViewBatchEntity,
@@ -34,5 +34,5 @@ pub use plugin::{
 pub use render::{BatchTransform, GlyphBatchComponent, GlyphInstance};
 pub use text::{ContentMetrics, InstancedText, TextContent};
 pub use text_style::{
-    fg, span, styled_line, styled_lines, FormattedSpan, HiddenLines, LineStyles, TextBounds,
+    FormattedSpan, HiddenLines, LineStyles, TextBounds, fg, span, styled_line, styled_lines,
 };

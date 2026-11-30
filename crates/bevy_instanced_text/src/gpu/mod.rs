@@ -1,7 +1,7 @@
 //! GPU text rendering via instanced draw calls and a glyph atlas.
 //!
 //! 1. **Glyph Atlas** — shapes lines and rasterizes glyphs by driving Bevy
-//!    0.19's built-in `TextPipeline` + `FontAtlasSet` (parley). No direct
+//!    0.20's built-in `TextPipeline` + `FontAtlasSet` (parley). No direct
 //!    cosmic-text dependency.
 //! 2. **Instanced Rendering** — renders all visible glyphs in a single draw call.
 //!
@@ -15,8 +15,8 @@ mod pipeline;
 use bevy::prelude::*;
 
 pub use font_atlas::{
-    GlyphAtlas, GlyphAtlasPlugin, GlyphInfo, GlyphKey, PlacementInfo, ATLAS_SIZE,
-    DEFAULT_RASTER_SCALE, DEFAULT_SHAPE_CACHE_CAPACITY,
+    ATLAS_SIZE, DEFAULT_RASTER_SCALE, DEFAULT_SHAPE_CACHE_CAPACITY, GlyphAtlas, GlyphAtlasPlugin,
+    GlyphInfo, GlyphKey, PlacementInfo,
 };
 
 pub use pipeline::InstancedTextRenderPlugin;

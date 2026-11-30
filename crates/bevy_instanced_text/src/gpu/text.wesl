@@ -4,7 +4,7 @@
 // +Y down). The vertex shader composes the per-batch affine and
 // `view.clip_from_world` (UI ortho, physical px → NDC).
 
-#import bevy_render::view::View
+import bevy_render::view::View;
 
 @group(0) @binding(0) var<uniform> view: View;
 
