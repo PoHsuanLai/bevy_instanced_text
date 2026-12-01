@@ -7,7 +7,7 @@ use bevy_instanced_text::{
     SourceByte, TextContent, TextUnderlays,
 };
 
-use crate::color::TextSelectionColor;
+use crate::color::{TextSelectionColor, selection_color};
 use crate::interaction_states::SelectionHighlight;
 use crate::selection::SelectionMode;
 use crate::text_state::SelectionState;
@@ -26,21 +26,25 @@ type HighlightQuery<T> = (
     &'static TextSelectionColor,
     &'static MonoCellWidth,
     &'static mut TextUnderlays,
+    Option<&'static bevy::text::TextCursorStyle>,
 );
 
 type HighlightChanged = Or<(
     Changed<SelectionState>,
     Changed<DisplayLayout>,
     Changed<TextSelectionColor>,
+    Changed<bevy::text::TextCursorStyle>,
     Added<SelectionHighlight>,
 )>;
 
 /// Paint [`SelectionState`] ranges into [`TextUnderlays`] for entities marked
-/// with [`SelectionHighlight`].
+/// with [`SelectionHighlight`]. Bevy's [`TextCursorStyle`](bevy::text::TextCursorStyle)
+/// selection color wins over [`TextSelectionColor`] when present.
 pub fn render_selection_underlays<T: TextContent>(
     mut q: Query<HighlightQuery<T>, (With<SelectionHighlight>, HighlightChanged)>,
 ) {
-    for (buffer, sel, layout, sel_color, mono, mut underlays) in &mut q {
+    for (buffer, sel, layout, sel_color, mono, mut underlays, cursor_style) in &mut q {
+        let sel_color = selection_color(cursor_style, Some(sel_color));
         underlays.0.clear();
         let len = buffer.char_count();
         for selection in sel.selections.iter() {
@@ -143,7 +147,7 @@ pub fn render_selection_underlays<T: TextContent>(
                         display_row: line.display_row,
                         horizontal: RowSpanX::new(x0, x1),
                         vertical: RowVertical::GlyphBand,
-                        color: sel_color.0,
+                        color: sel_color,
                         corners: CornerRadii::ZERO,
                     });
                 }

@@ -1,10 +1,9 @@
 //! Selection and cursor collection types.
 
-use bevy::platform::sync::atomic::{AtomicU64, Ordering};
 use bevy::prelude::*;
 use bevy_instanced_text::TextContent;
 
-use crate::text_edit::{Anchor, AnchorSet, CharOffset, EditVersion, TextEdit};
+use crate::text_edit::{Anchor, AnchorSet, CharOffset, EditDelta, EditVersion};
 
 /// Default semantic-boundary characters: word breakers + brackets + quotes.
 pub const DEFAULT_SEMANTIC_ESCAPE_CHARS: &str = ",│`|:\"' ()[]{}<>\t";
@@ -33,10 +32,10 @@ pub struct Selection {
     pub head: Anchor,
     pub anchor: Anchor,
     pub mode: SelectionMode,
+    /// Assigned by the owning [`SelectionCollection`]; `SelectionId(0)` while the
+    /// selection is not in a collection.
     id: SelectionId,
 }
-
-static SELECTION_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 impl Selection {
     /// Create a collapsed cursor selection at `offset`.
@@ -46,7 +45,7 @@ impl Selection {
             head: Anchor::at(offset),
             anchor: Anchor::at(offset),
             mode: SelectionMode::Simple,
-            id: SelectionId(SELECTION_ID_COUNTER.fetch_add(1, Ordering::Relaxed)),
+            id: SelectionId(0),
         }
     }
 
@@ -65,7 +64,7 @@ impl Selection {
             head: Anchor::at(head),
             anchor: Anchor::at_right(anchor),
             mode,
-            id: SelectionId(SELECTION_ID_COUNTER.fetch_add(1, Ordering::Relaxed)),
+            id: SelectionId(0),
         }
     }
 
@@ -75,7 +74,7 @@ impl Selection {
             head,
             anchor,
             mode: SelectionMode::Simple,
-            id: SelectionId(SELECTION_ID_COUNTER.fetch_add(1, Ordering::Relaxed)),
+            id: SelectionId(0),
         }
     }
 
@@ -201,7 +200,7 @@ impl Selection {
         self.mode = SelectionMode::Line;
     }
 
-    pub fn adjust(&mut self, edit: &TextEdit) {
+    pub fn adjust(&mut self, edit: &EditDelta) {
         self.head.offset = AnchorSet::adjust_offset(self.head.offset, self.head.bias, edit);
         self.anchor.offset = AnchorSet::adjust_offset(self.anchor.offset, self.anchor.bias, edit);
     }
@@ -325,8 +324,10 @@ impl Ord for Selection {
 #[reflect(Default, Debug, PartialEq)]
 pub struct SelectionCollection {
     selections: Vec<Selection>,
-    pending_edits: Vec<TextEdit>,
+    pending_edits: Vec<EditDelta>,
     version: EditVersion,
+    /// Last selection id handed out (ids are unique within this collection).
+    last_id: u64,
 }
 
 impl Default for SelectionCollection {
@@ -337,32 +338,47 @@ impl Default for SelectionCollection {
 
 impl SelectionCollection {
     pub fn new() -> Self {
-        Self {
-            selections: vec![Selection::cursor(CharOffset::ZERO)],
-            pending_edits: Vec::new(),
-            version: EditVersion::ZERO,
-        }
+        Self::with_cursor(CharOffset::ZERO)
     }
 
     pub fn with_cursor(offset: impl Into<CharOffset>) -> Self {
-        Self {
-            selections: vec![Selection::cursor(offset)],
-            pending_edits: Vec::new(),
-            version: EditVersion::ZERO,
-        }
+        Self::from_selection(Selection::cursor(offset))
     }
 
     pub fn with_selection(head: impl Into<CharOffset>, anchor: impl Into<CharOffset>) -> Self {
-        Self {
-            selections: vec![Selection::new(head, anchor)],
+        Self::from_selection(Selection::new(head, anchor))
+    }
+
+    fn from_selection(selection: Selection) -> Self {
+        let mut col = Self {
+            selections: Vec::new(),
             pending_edits: Vec::new(),
             version: EditVersion::ZERO,
-        }
+            last_id: 0,
+        };
+        let selection = col.adopt(selection);
+        col.selections.push(selection);
+        col
+    }
+
+    /// Stamp `selection` with the next id from this collection.
+    fn adopt(&mut self, mut selection: Selection) -> Selection {
+        self.last_id += 1;
+        selection.id = SelectionId(self.last_id);
+        selection
+    }
+
+    /// Replace the primary selection with `selection`, keeping the primary's id.
+    pub fn replace_primary(&mut self, mut selection: Selection) {
+        selection.id = self.selections[0].id;
+        self.selections[0] = selection;
+        self.version.0 += 1;
     }
 
     fn ensure_non_empty(&mut self) {
         if self.selections.is_empty() {
-            self.selections.push(Selection::cursor(CharOffset::ZERO));
+            let selection = self.adopt(Selection::cursor(CharOffset::ZERO));
+            self.selections.push(selection);
         }
     }
 
@@ -430,6 +446,7 @@ impl SelectionCollection {
 
     pub fn add_selection(&mut self, selection: Selection) -> usize {
         let added_range = selection.range();
+        let selection = self.adopt(selection);
         self.selections.push(selection);
         self.sort_and_merge();
         self.version.0 += 1;
@@ -452,13 +469,15 @@ impl SelectionCollection {
 
     pub fn set_cursor(&mut self, offset: impl Into<CharOffset>) {
         self.selections.clear();
-        self.selections.push(Selection::cursor(offset));
+        let selection = self.adopt(Selection::cursor(offset));
+        self.selections.push(selection);
         self.version.0 += 1;
     }
 
     pub fn set_selection(&mut self, head: impl Into<CharOffset>, anchor: impl Into<CharOffset>) {
         self.selections.clear();
-        self.selections.push(Selection::new(head, anchor));
+        let selection = self.adopt(Selection::new(head, anchor));
+        self.selections.push(selection);
         self.version.0 += 1;
     }
 
@@ -503,7 +522,7 @@ impl SelectionCollection {
         self.version.0 += 1;
     }
 
-    pub fn record_edit(&mut self, edit: TextEdit) {
+    pub fn record_edit(&mut self, edit: EditDelta) {
         self.pending_edits.push(edit);
         self.version.0 += 1;
     }
@@ -535,7 +554,9 @@ impl SelectionCollection {
         for selection in self.selections.drain(..) {
             if let Some(last) = merged.last_mut() {
                 if last.can_merge(&selection) {
+                    let id = last.id;
                     *last = last.merge(&selection);
+                    last.id = id;
                 } else {
                     merged.push(selection);
                 }
@@ -587,7 +608,7 @@ mod tests {
     #[test]
     fn cursor_stays_collapsed_after_insert_at_cursor() {
         let mut sel = Selection::cursor(5usize);
-        sel.adjust(&TextEdit::insert(5usize, 3));
+        sel.adjust(&EditDelta::insert(5usize, 3));
         assert!(sel.is_cursor());
         assert!(!sel.has_selection());
     }
@@ -651,6 +672,20 @@ mod tests {
 
         col.move_all(|_| CharOffset(10), true);
         assert_eq!(col.len(), 1);
+    }
+
+    #[test]
+    fn selection_ids_are_per_collection_not_global() {
+        let mut a = SelectionCollection::with_cursor(0usize);
+        let b = SelectionCollection::with_cursor(0usize);
+        assert_eq!(a.primary().id(), b.primary().id());
+        a.add_cursor(10usize);
+        let ids: Vec<SelectionId> = a.iter().map(Selection::id).collect();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
+        let primary_id = a.primary().id();
+        a.replace_primary(Selection::cursor(3usize));
+        assert_eq!(a.primary().id(), primary_id);
     }
 
     #[test]

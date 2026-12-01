@@ -1129,6 +1129,7 @@ name = "bevy_instanced_text_interaction"
 version = "0.2.0"
 dependencies = [
  "bevy",
+ "bevy_clipboard",
  "bevy_instanced_text",
  "serde",
  "thiserror 2.0.18",

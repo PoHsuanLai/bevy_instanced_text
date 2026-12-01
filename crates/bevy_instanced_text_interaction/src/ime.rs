@@ -1,0 +1,187 @@
+//! IME support mirroring Bevy's `ImeSystems`.
+//!
+//! * [`toggle_window_ime`] enables `Window::ime_enabled` while a
+//!   [`TextEditable`] view is focused.
+//! * [`handle_ime_events`] turns [`Ime`] messages into [`TextEdit`] commands
+//!   (`ImeSetCompose` / `ImeCommit`) queued on the focused view, which
+//!   [`apply_text_edit_queue`](crate::edit::apply_text_edit_queue) then applies
+//!   (committed text goes through the same path as typed text; preedit text is
+//!   stored in [`ImePreedit`](crate::edit::ImePreedit) and excluded from the content).
+//! * [`on_focus_lost`] cancels composition and collapses the selection.
+//!
+//! Both systems run in `PreUpdate` after `InputSystems` and
+//! `InputFocusSystems::Dispatch`; see [`TextInteractionSystems`](crate::TextInteractionSystems).
+
+use bevy::input_focus::{FocusLost, InputFocus};
+use bevy::prelude::*;
+use bevy::text::{PreeditCursor, TextEdit, TextReadWriteMode};
+use bevy::window::{Ime, PrimaryWindow};
+
+use crate::edit::{TextEditQueue, TextEditable};
+
+/// Enable the primary window's IME while an editable view is focused.
+///
+/// Only turns IME *off* again if this system turned it on, so it does not fight
+/// other text inputs (such as Bevy's own `EditableText`) that manage the flag.
+pub fn toggle_window_ime(
+    input_focus: Res<InputFocus>,
+    views: Query<Option<&TextReadWriteMode>, With<TextEditable>>,
+    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    mut enabled_by_us: Local<bool>,
+) {
+    let want = input_focus
+        .get()
+        .and_then(|e| views.get(e).ok())
+        .is_some_and(|mode| mode.copied().unwrap_or_default() == TextReadWriteMode::Editable);
+    let Ok(mut window) = windows.single_mut() else {
+        return;
+    };
+    if want {
+        if !window.ime_enabled {
+            window.ime_enabled = true;
+        }
+        *enabled_by_us = true;
+    } else if *enabled_by_us {
+        if window.ime_enabled {
+            window.ime_enabled = false;
+        }
+        *enabled_by_us = false;
+    }
+}
+
+/// Convert [`Ime`] messages into queued edits on the focused editable view.
+pub fn handle_ime_events(
+    mut ime: MessageReader<Ime>,
+    input_focus: Res<InputFocus>,
+    mut views: Query<(&mut TextEditQueue, Option<&TextReadWriteMode>), With<TextEditable>>,
+) {
+    let target = input_focus.get().and_then(|e| views.get_mut(e).ok());
+    let Some((mut queue, mode)) = target else {
+        // Drain so stale events are not replayed when focus arrives later.
+        ime.read().for_each(drop);
+        return;
+    };
+    if mode.copied().unwrap_or_default() != TextReadWriteMode::Editable {
+        ime.read().for_each(drop);
+        return;
+    }
+    for event in ime.read() {
+        match event {
+            Ime::Preedit { value, cursor, .. } => queue.queue_edit(TextEdit::ImeSetCompose {
+                value: value.as_str().into(),
+                cursor: cursor.map(|(anchor, focus)| PreeditCursor { anchor, focus }),
+            }),
+            Ime::Commit { value, .. } => queue.queue_edit(TextEdit::ImeCommit {
+                value: value.as_str().into(),
+            }),
+            // Defensively drop any stale composition around enable/disable.
+            Ime::Enabled { .. } | Ime::Disabled { .. } => {
+                queue.queue_edit(TextEdit::clear_ime_compose());
+            }
+        }
+    }
+}
+
+/// Cancel composition and collapse the selection when a view loses focus.
+pub fn on_focus_lost(
+    trigger: On<FocusLost>,
+    mut views: Query<&mut TextEditQueue, With<TextEditable>>,
+) {
+    if let Ok(mut queue) = views.get_mut(trigger.entity) {
+        queue.queue_edit(TextEdit::clear_ime_compose());
+        queue.queue_edit(TextEdit::CollapseSelection);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::edit::ImePreedit;
+
+    fn app() -> (App, Entity, Entity) {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<InputFocus>()
+            .add_message::<Ime>()
+            .add_systems(Update, (toggle_window_ime, handle_ime_events).chain());
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        let view = app.world_mut().spawn(TextEditable::default()).id();
+        (app, window, view)
+    }
+
+    #[test]
+    fn window_ime_follows_focus_without_clobbering_foreign_state() {
+        let (mut app, window, view) = app();
+        app.update();
+        assert!(!app.world().get::<Window>(window).unwrap().ime_enabled);
+
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(view, bevy::input_focus::FocusCause::Pressed);
+        app.update();
+        assert!(app.world().get::<Window>(window).unwrap().ime_enabled);
+
+        app.world_mut().resource_mut::<InputFocus>().clear();
+        app.update();
+        assert!(!app.world().get::<Window>(window).unwrap().ime_enabled);
+
+        // Something else enabled IME: we must leave it alone.
+        app.world_mut()
+            .get_mut::<Window>(window)
+            .unwrap()
+            .ime_enabled = true;
+        app.update();
+        assert!(app.world().get::<Window>(window).unwrap().ime_enabled);
+    }
+
+    #[test]
+    fn ime_messages_become_queued_edits_for_the_focused_view_only() {
+        let (mut app, window, view) = app();
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(view, bevy::input_focus::FocusCause::Pressed);
+        app.world_mut().write_message(Ime::Preedit {
+            window,
+            value: "ni".into(),
+            cursor: Some((0, 2)),
+        });
+        app.world_mut().write_message(Ime::Commit {
+            window,
+            value: "你".into(),
+        });
+        app.update();
+        let queue = app.world().get::<TextEditQueue>(view).unwrap();
+        assert_eq!(
+            queue.pending(),
+            &[
+                TextEdit::ImeSetCompose {
+                    value: "ni".into(),
+                    cursor: Some(PreeditCursor {
+                        anchor: 0,
+                        focus: 2
+                    }),
+                },
+                TextEdit::ImeCommit {
+                    value: "你".into()
+                },
+            ]
+        );
+        assert!(app.world().get::<ImePreedit>(view).is_some());
+
+        // No focus: events are drained, nothing queued.
+        app.world_mut()
+            .get_mut::<TextEditQueue>(view)
+            .unwrap()
+            .clear();
+        app.world_mut().resource_mut::<InputFocus>().clear();
+        app.world_mut().write_message(Ime::Commit {
+            window,
+            value: "x".into(),
+        });
+        app.update();
+        assert!(app.world().get::<TextEditQueue>(view).unwrap().is_empty());
+    }
+}

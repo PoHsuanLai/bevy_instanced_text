@@ -4,6 +4,9 @@
 //! instanced draw call, and `InstancedTextInteractionPlugin::<String>` provides
 //! `PointerScroll` wheel scrolling plus opt-in drag selection (`SelectionHighlight`)
 //! and `Cmd/Ctrl+C` clipboard copy.
+//!
+//! `DefaultPlugins` supplies the input-focus and picking plugins the interaction plugin
+//! relies on (it no longer adds them itself).
 
 use bevy::prelude::*;
 use bevy::text::TextFont;

@@ -13,9 +13,13 @@ categories = ["game-development"]
 default = []
 # Enables OS-integrated clipboard access (`arboard` on desktop) via `bevy_clipboard`.
 # Without this feature, `bevy::clipboard::Clipboard` uses an in-process fallback buffer.
-system_clipboard = ["bevy/system_clipboard"]
-# Enables Wayland data-control protocol support alongside `system_clipboard`.
-wayland = ["bevy/wayland"]
+system_clipboard = ["bevy/system_clipboard", "bevy_clipboard/system_clipboard"]
+# Enables the Wayland data-control protocol in `bevy_clipboard` (only meaningful
+# together with `system_clipboard`). Does NOT pull in `bevy_winit`; enable
+# `bevy/wayland` in your application for windowing support.
+wayland = ["bevy_clipboard/wayland"]
+# Derives `serde::{Serialize, Deserialize}` for the settings types.
+serialize = ["dep:serde"]
 
 [dependencies]
 bevy_instanced_text = { path = "../bevy_instanced_text", version = "0.2.0" }
@@ -24,12 +28,14 @@ bevy = { version = "0.20", default-features = false, features = [
     "bevy_clipboard",
     "bevy_color",
     "bevy_input_focus",
-    "bevy_picking",
     "bevy_text",
     "bevy_ui",
+    "bevy_window",
+    "ui_picking",
 ] }
+bevy_clipboard = { version = "0.20", default-features = false }
 
-serde = { version = "1.0", features = ["derive"] }
+serde = { version = "1.0", features = ["derive"], optional = true }
 thiserror = "2"
 
 [dev-dependencies]

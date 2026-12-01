@@ -1,14 +1,15 @@
 //! Anchor-based position tracking and validated edit operations.
+//!
+//! [`EditDelta`] describes a position change (insert / delete / replace) used to
+//! shift anchors and selections. It is unrelated to Bevy's [`bevy::text::TextEdit`]
+//! command enum; see [`crate::edit`] for the bridge between the two.
 
 use core::fmt;
 use core::hash::{Hash, Hasher};
 use core::ops::{Add, Sub};
 
-use bevy::platform::sync::atomic::{AtomicU64, Ordering};
 use bevy::prelude::*;
 use thiserror::Error;
-
-static ANCHOR_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Zero-based Unicode scalar (`char`) offset within a [`TextContent`](bevy_instanced_text::TextContent).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Reflect)]
@@ -106,6 +107,8 @@ impl Ord for AnchorBias {
 #[derive(Clone, Copy, Debug, Eq, Reflect)]
 #[reflect(Debug)]
 pub struct Anchor {
+    /// Assigned by the owning [`AnchorSet`] on [`AnchorSet::insert`];
+    /// `AnchorId(0)` for anchors not (yet) stored in a set.
     pub id: AnchorId,
     pub offset: CharOffset,
     pub bias: AnchorBias,
@@ -127,9 +130,10 @@ impl Hash for Anchor {
 }
 
 impl Anchor {
+    /// Create an anchor that is not yet owned by an [`AnchorSet`] (`id == AnchorId(0)`).
     pub fn new(offset: impl Into<CharOffset>, bias: AnchorBias) -> Self {
         Self {
-            id: AnchorId(ANCHOR_ID_COUNTER.fetch_add(1, Ordering::Relaxed)),
+            id: AnchorId(0),
             offset: offset.into(),
             bias,
             version: EditVersion::ZERO,
@@ -165,7 +169,7 @@ impl Ord for Anchor {
     }
 }
 
-/// Validation failure returned by [`TextEdit::try_delete`] / [`TextEdit::try_replace`].
+/// Validation failure returned by [`EditDelta::try_delete`] / [`EditDelta::try_replace`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum InvalidTextEditError {
     #[error("edit start {start} exceeds old_end {old_end}")]
@@ -175,7 +179,7 @@ pub enum InvalidTextEditError {
     },
 }
 
-/// Semantic kind of a [`TextEdit`].
+/// Semantic kind of an [`EditDelta`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextEditKind {
     Insert,
@@ -188,13 +192,13 @@ pub enum TextEditKind {
 /// for adjusting [`Anchor`] and [`Selection`](crate::selection::Selection) offsets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
 #[reflect(Debug, PartialEq)]
-pub struct TextEdit {
+pub struct EditDelta {
     start: CharOffset,
     old_end: CharOffset,
     new_end: CharOffset,
 }
 
-impl TextEdit {
+impl EditDelta {
     /// Pure insertion of `length` chars at `position`.
     pub fn insert(position: impl Into<CharOffset>, length: usize) -> Self {
         let pos = position.into();
@@ -308,8 +312,10 @@ impl TextEdit {
 #[reflect(Default, Debug)]
 pub struct AnchorSet {
     anchors: Vec<Anchor>,
-    pending_edits: Vec<TextEdit>,
+    pending_edits: Vec<EditDelta>,
     version: EditVersion,
+    /// Last id handed out (ids are unique within this set).
+    last_id: u64,
 }
 
 impl AnchorSet {
@@ -317,9 +323,12 @@ impl AnchorSet {
         Self::default()
     }
 
+    /// Store `anchor`, assigning it a fresh id unique within this set. Returns the id.
     pub fn insert(&mut self, mut anchor: Anchor) -> AnchorId {
         anchor.version = self.version;
-        let id = anchor.id;
+        self.last_id += 1;
+        let id = AnchorId(self.last_id);
+        anchor.id = id;
 
         let pos = self
             .anchors
@@ -332,8 +341,9 @@ impl AnchorSet {
     }
 
     pub fn anchor_at(&mut self, offset: impl Into<CharOffset>, bias: AnchorBias) -> Anchor {
-        let anchor = Anchor::new(offset, bias);
-        self.insert(anchor);
+        let mut anchor = Anchor::new(offset, bias);
+        anchor.id = self.insert(anchor);
+        anchor.version = self.version;
         anchor
     }
 
@@ -352,15 +362,23 @@ impl AnchorSet {
 
     pub fn resolve(&self, anchor: &Anchor) -> CharOffset {
         let mut offset = anchor.offset;
+        // Only edits recorded after the anchor's version apply to it, exactly as
+        // in `apply_pending_edits`.
+        let base_version = self
+            .version
+            .0
+            .saturating_sub(self.pending_edits.len() as u64);
 
-        for edit in &self.pending_edits {
-            offset = Self::adjust_offset(offset, anchor.bias, edit);
+        for (i, edit) in self.pending_edits.iter().enumerate() {
+            if anchor.version.0 <= base_version + i as u64 {
+                offset = Self::adjust_offset(offset, anchor.bias, edit);
+            }
         }
 
         offset
     }
 
-    pub fn record_edit(&mut self, edit: TextEdit) {
+    pub fn record_edit(&mut self, edit: EditDelta) {
         self.pending_edits.push(edit);
         self.version.0 += 1;
     }
@@ -390,7 +408,7 @@ impl AnchorSet {
     pub fn adjust_offset(
         offset: impl Into<CharOffset>,
         bias: AnchorBias,
-        edit: &TextEdit,
+        edit: &EditDelta,
     ) -> CharOffset {
         let offset = offset.into();
         if offset < edit.start {
@@ -451,7 +469,7 @@ mod tests {
 
     #[test]
     fn adjust_offset_handles_replacement_old_end() {
-        let edit = TextEdit::replace(1usize, 4usize, 6); // old [1..4) -> new [1..7)
+        let edit = EditDelta::replace(1usize, 4usize, 6); // old [1..4) -> new [1..7)
         assert_eq!(
             AnchorSet::adjust_offset(0usize, AnchorBias::Left, &edit),
             CharOffset(0)
@@ -471,10 +489,33 @@ mod tests {
     }
 
     #[test]
+    fn anchor_ids_are_per_set_and_unique_within_a_set() {
+        let mut a = AnchorSet::new();
+        let mut b = AnchorSet::new();
+        let a1 = a.anchor_at(1usize, AnchorBias::Left).id;
+        let a2 = a.anchor_at(2usize, AnchorBias::Left).id;
+        let b1 = b.anchor_at(1usize, AnchorBias::Left).id;
+        assert_ne!(a1, a2);
+        assert_eq!(a1, b1);
+        assert_eq!(Anchor::at(0usize).id, AnchorId(0));
+    }
+
+    #[test]
+    fn resolve_skips_edits_older_than_the_anchor_version() {
+        let mut set = AnchorSet::new();
+        set.record_edit(EditDelta::insert(0usize, 3));
+        // Inserted after the edit was recorded: the edit must not shift it.
+        let fresh = set.anchor_at(5usize, AnchorBias::Left);
+        assert_eq!(set.resolve(&fresh), CharOffset(5));
+        let old = Anchor::at(5usize);
+        assert_eq!(set.resolve(&old), CharOffset(8));
+    }
+
+    #[test]
     fn apply_pending_edits_does_not_double_adjust_newly_inserted_anchors() {
         let mut set = AnchorSet::new();
         let old_id = set.anchor_at(5usize, AnchorBias::Left).id;
-        set.record_edit(TextEdit::insert(0usize, 3));
+        set.record_edit(EditDelta::insert(0usize, 3));
         let new_id = set.anchor_at(8usize, AnchorBias::Left).id;
         set.apply_pending_edits();
 
@@ -485,7 +526,7 @@ mod tests {
     #[test]
     fn try_delete_rejects_inverted_range() {
         assert_eq!(
-            TextEdit::try_delete(5usize, 2usize).unwrap_err(),
+            EditDelta::try_delete(5usize, 2usize).unwrap_err(),
             InvalidTextEditError::InvertedRange {
                 start: CharOffset(5),
                 old_end: CharOffset(2),

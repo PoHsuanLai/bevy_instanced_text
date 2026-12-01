@@ -1,13 +1,19 @@
 //! Cursor appearance, typed blink state machine, and caret overlay helpers.
+//!
+//! Key repeat is not configured here: like Bevy's own text input, keyboard
+//! handling relies on OS auto-repeat (`KeyboardInput::repeat` events). When an
+//! entity also carries Bevy's `TextCursorStyle`, its colors take precedence over
+//! [`TextCursorColor`](crate::TextCursorColor) /
+//! [`TextSelectionColor`](crate::TextSelectionColor); see [`caret_color`](crate::caret_color).
 
 use core::time::Duration;
 
 use bevy::prelude::*;
 use bevy_instanced_text::{CornerRadii, DisplayRow, RowRect, RowSpanX, RowVertical};
-use serde::{Deserialize, Serialize};
 
 /// Per-entity cursor appearance configuration.
-#[derive(Clone, Copy, Debug, Component, Serialize, Deserialize, Reflect)]
+#[derive(Clone, Copy, Debug, Component, Reflect)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize, serde::Deserialize))]
 #[reflect(Component, Default, Debug)]
 pub struct CursorSettings {
     pub style: CursorStyle,
@@ -22,7 +28,8 @@ pub struct CursorSettings {
 }
 
 /// Visual geometry of a rendered caret.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize, serde::Deserialize))]
 #[reflect(Default, Debug, PartialEq)]
 pub enum CursorStyle {
     #[default]

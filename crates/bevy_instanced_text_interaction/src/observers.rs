@@ -6,9 +6,9 @@
 //! steal `InputFocus` or start phantom drags. `on_pointer_scroll` applies to any
 //! laid-out [`InstancedText<T>`] without [`ScrollDisabled`].
 
-use bevy::input::ButtonState;
-use bevy::input::keyboard::{KeyCode, KeyboardInput};
+use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input::mouse::MouseScrollPixelsPerLine;
+use bevy::input::{ButtonInput, ButtonState};
 use bevy::input_focus::{FocusCause, FocusedInput, InputFocus};
 use bevy::picking::events::{
     PointerCancel, PointerDrag, PointerDragEnd, PointerPress, PointerRelease, PointerScroll,
@@ -23,7 +23,9 @@ use bevy_instanced_text::{
     resolve_line_height_with,
 };
 
+use crate::bindings::TextInteractionBindings;
 use crate::clipboard::{CopySelectionError, copy_selection};
+use crate::edit::TextEditable;
 use crate::hit_test::{HitTestMetrics, local_pos_to_char_offset};
 use crate::interaction_states::{
     ClickKind, DragPhase, MultiClickSettings, PointerDragState, ScrollDisabled, SelectableText,
@@ -106,11 +108,17 @@ type DragQuery<'w, 's, T> = Query<
     (With<DisplayLayout>, With<SelectableText>),
 >;
 
+/// Views whose keyboard handling is only "copy". [`TextEditable`] views get the
+/// full keyboard mapping from `on_focused_text_edit_keyboard` instead.
 type CopyQuery<'w, 's, T> = Query<
     'w,
     's,
     (&'static SelectionState, &'static InstancedText<T>),
-    (With<DisplayLayout>, With<SelectableText>),
+    (
+        With<DisplayLayout>,
+        With<SelectableText>,
+        Without<TextEditable>,
+    ),
 >;
 
 /// Pointer scroll observer clamping against virtualized [`DisplayLayout`] and
@@ -118,7 +126,8 @@ type CopyQuery<'w, 's, T> = Query<
 pub fn on_pointer_scroll<T: TextContent>(
     mut trigger: On<PointerScroll>,
     mut views: ScrollQuery<T>,
-    keyboard: Res<ButtonInput<KeyCode>>,
+    keyboard: Res<ButtonInput<Key>>,
+    bindings: Res<TextInteractionBindings>,
     pixels_per_line: Option<Res<MouseScrollPixelsPerLine>>,
     rem_size: Option<Res<RemSize>>,
 ) {
@@ -131,7 +140,7 @@ pub fn on_pointer_scroll<T: TextContent>(
 
     let ppl = pixels_per_line.as_deref().copied().unwrap_or_default();
     let px_event = trigger.event().to_pixels(&ppl);
-    let shift_held = keyboard.pressed(KeyCode::ShiftLeft) || keyboard.pressed(KeyCode::ShiftRight);
+    let shift_held = bindings.horizontal_scroll_pressed(&keyboard);
     let (dx, dy) = if shift_held && px_event.x == 0.0 && px_event.y.abs() > 0.0 {
         (px_event.y, 0.0)
     } else {
@@ -180,7 +189,8 @@ pub fn on_pointer_scroll<T: TextContent>(
 pub fn on_pointer_press<T: TextContent>(
     mut trigger: On<PointerPress>,
     mut views: PressQuery<T>,
-    keyboard: Res<ButtonInput<KeyCode>>,
+    keyboard: Res<ButtonInput<Key>>,
+    bindings: Res<TextInteractionBindings>,
     time: Res<Time>,
     mut input_focus: ResMut<InputFocus>,
     rem_size: Option<Res<RemSize>>,
@@ -201,11 +211,7 @@ pub fn on_pointer_press<T: TextContent>(
     };
     trigger.propagate(false);
 
-    let ctrl_or_cmd_held = keyboard.pressed(KeyCode::ControlLeft)
-        || keyboard.pressed(KeyCode::ControlRight)
-        || keyboard.pressed(KeyCode::SuperLeft)
-        || keyboard.pressed(KeyCode::SuperRight);
-    if ctrl_or_cmd_held {
+    if bindings.command_pressed(&keyboard) {
         input_focus.set(entity, FocusCause::Pressed);
         return;
     }
@@ -218,7 +224,7 @@ pub fn on_pointer_press<T: TextContent>(
         geom.hit_metrics(rem),
     );
 
-    let alt_held = keyboard.pressed(KeyCode::AltLeft) || keyboard.pressed(KeyCode::AltRight);
+    let alt_held = bindings.block_select_pressed(&keyboard);
     let multi_click = settings.copied().unwrap_or_default();
     let click_kind = drag_state
         .clicks
@@ -240,13 +246,13 @@ pub fn on_pointer_press<T: TextContent>(
                 let mut s = Selection::cursor(char_pos);
                 s.expand_semantic(&**geom.buffer, DEFAULT_SEMANTIC_ESCAPE_CHARS);
                 sel.selections.clear_secondary();
-                *sel.selections.primary_mut() = s;
+                sel.selections.replace_primary(s);
             }
             SelectionMode::Line => {
                 let mut s = Selection::cursor(char_pos);
                 s.expand_to_lines(&**geom.buffer);
                 sel.selections.clear_secondary();
-                *sel.selections.primary_mut() = s;
+                sel.selections.replace_primary(s);
             }
             SelectionMode::Simple | SelectionMode::Block => {
                 sel.selections.set_cursor(char_pos);
@@ -344,7 +350,7 @@ pub fn on_pointer_drag<T: TextContent>(
                 SelectionMode::Simple | SelectionMode::Block => {}
             }
             sel.selections.clear_secondary();
-            *sel.selections.primary_mut() = s;
+            sel.selections.replace_primary(s);
         }
     }
     if let Some(mut cursor) = cursor {
@@ -392,11 +398,13 @@ pub fn on_pointer_cancel(
     end_drag_on_entity(trigger.event().entity, &mut views);
 }
 
-/// Focused-keyboard observer: copy the active selection on `Cmd/Ctrl+C`.
+/// Focused-keyboard observer: copy the active selection on the bound copy shortcut
+/// ([`TextInteractionBindings::copy`] with a command modifier).
 pub fn on_copy_shortcut<T: TextContent>(
     trigger: On<FocusedInput<KeyboardInput>>,
     views: CopyQuery<T>,
-    keyboard: Res<ButtonInput<KeyCode>>,
+    keyboard: Res<ButtonInput<Key>>,
+    bindings: Res<TextInteractionBindings>,
     mut clipboard: ResMut<bevy::clipboard::Clipboard>,
 ) {
     let entity = trigger.event().focused_entity;
@@ -405,14 +413,12 @@ pub fn on_copy_shortcut<T: TextContent>(
     };
 
     let event = &trigger.event().input;
-    if event.state != ButtonState::Pressed || event.key_code != KeyCode::KeyC {
-        return;
-    }
-    let ctrl = keyboard.pressed(KeyCode::SuperLeft)
-        || keyboard.pressed(KeyCode::SuperRight)
-        || keyboard.pressed(KeyCode::ControlLeft)
-        || keyboard.pressed(KeyCode::ControlRight);
-    if !ctrl {
+    // OS auto-repeat events arrive as `Pressed` with `repeat == true` and are
+    // accepted like the first press.
+    if event.state != ButtonState::Pressed
+        || !bindings.copy.matches(event)
+        || !bindings.command_pressed(&keyboard)
+    {
         return;
     }
 

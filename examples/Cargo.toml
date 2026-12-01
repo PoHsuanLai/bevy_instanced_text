@@ -18,11 +18,13 @@ bevy = { version = "0.20", default-features = false, features = [
     "bevy_mesh",
     "bevy_camera",
     "bevy_input_focus",
-    "bevy_picking",
     "bevy_ui",
     "bevy_window",
     "bevy_winit",
+    "x11",
+    "wayland",
     "bevy_log",
+    "ui_picking",
     "multi_threaded",
 ] }
 
