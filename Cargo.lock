@@ -1148,6 +1148,7 @@ dependencies = [
 name = "bevy_instanced_text_widgets"
 version = "0.2.0"
 dependencies = [
+ "accesskit",
  "bevy",
  "bevy_clipboard",
  "bevy_instanced_text_core",

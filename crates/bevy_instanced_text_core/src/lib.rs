@@ -44,8 +44,9 @@ pub use clipboard::{CopySelectionError, copy_selection, selection_text};
 pub use color::{TextCursorColor, TextSelectionColor, caret_color, selection_color};
 pub use cursor::{CursorBlink, CursorSettings, CursorStyle, caret_overlay};
 pub use edit::{
-    ContentMutator, EditOutcome, EditableContent, ImePreedit, ReplaceChars, TextEditQueue,
-    TextEditSystems, TextEditable, TextEditingPlugin, apply_text_edit, apply_text_edit_queue,
+    ContentMutator, EditConstraints, EditOutcome, EditableContent, ImePreedit, ReplaceChars,
+    TextEditChange, TextEditFilter, TextEditQueue, TextEditSystems, TextEditable,
+    TextEditingPlugin, apply_text_edit, apply_text_edit_queue,
 };
 pub use selection::{
     DEFAULT_SEMANTIC_ESCAPE_CHARS, Selection, SelectionCollection, SelectionId, SelectionMode,
@@ -76,8 +77,8 @@ pub mod prelude {
         CursorState, CursorStyle, DEFAULT_SEMANTIC_ESCAPE_CHARS, EditDelta, EditVersion,
         EditableContent, ImePreedit, InvalidTextEditError, SelectableText, Selection,
         SelectionCollection, SelectionHighlight, SelectionId, SelectionMode, SelectionState,
-        TextCursorColor, TextEditKind, TextEditQueue, TextEditSystems, TextEditable,
-        TextEditingPlugin, TextSelectionColor, caret_color, caret_overlay, copy_selection,
-        selection_color, selection_text,
+        TextCursorColor, TextEditFilter, TextEditKind, TextEditQueue, TextEditSystems,
+        TextEditable, TextEditingPlugin, TextSelectionColor, caret_color, caret_overlay,
+        copy_selection, selection_color, selection_text,
     };
 }
