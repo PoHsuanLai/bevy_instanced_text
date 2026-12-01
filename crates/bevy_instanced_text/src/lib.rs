@@ -5,6 +5,9 @@
 //! then issues instanced GPU draw calls per text view. The crate is pure
 //! rendering infrastructure — it owns no cursor, selection, or input handling.
 //!
+//! Requires Bevy's `TextPlugin` (included in `DefaultPlugins`) to be added before
+//! [`GlyphAtlasPlugin`]. The GPU renderer is behind the default `render` feature.
+//!
 //! ## Concepts
 //!
 //! A text view entity is a standard Bevy UI `Node` carrying an [`InstancedText<T>`].
@@ -90,7 +93,9 @@ pub use view::*;
 
 pub mod prelude {
     //! Common types for spawning and rendering text views.
-    pub use crate::gpu::{GlyphAtlasPlugin, InstancedTextRenderPlugin};
+    #[cfg(feature = "render")]
+    pub use crate::gpu::InstancedTextRenderPlugin;
+    pub use crate::gpu::{GlyphAtlasPlugin, GlyphAtlasSystems};
     pub use crate::view::{
         AnchorPoint, AnchorPrecision, BatchOf, BoldSynthesis, BufferAnchorParam, BufferLine,
         ContentMetrics, CornerRadii, DisplayLayout, DisplayRow, FontSynthesis, FormattedSpan,

@@ -438,6 +438,7 @@ mod tests {
             MinimalPlugins,
             bevy::asset::AssetPlugin::default(),
             bevy::image::ImagePlugin::default(),
+            bevy::text::TextPlugin,
             bevy::input::InputPlugin,
             bevy::input_focus::InputFocusPlugin,
             bevy::input_focus::InputDispatchPlugin,

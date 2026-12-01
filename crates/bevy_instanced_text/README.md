@@ -63,6 +63,18 @@ Use `DisplayLayout::buffer_to_display`, `x_at_byte`, and `RowMetricsParam` / `Bu
 
 `InstancedTextPlugins` bundles `GlyphAtlasPlugin` + `InstancedTextRenderPlugin` + `InstancedTextPlugin`. Add constituents individually for fine-grained control. Add one `TextContentPlugin::<T>` per `T: TextContent` you spawn — `InstancedTextPlugin` already registers it for `String`.
 
+`GlyphAtlasPlugin` does not own Bevy's text resources (`TextPipeline`, `FontAtlasSet`, `FontCx`, ...): it requires Bevy's `TextPlugin` (part of `DefaultPlugins`) to be added first and panics with a clear message otherwise. It also creates `SolidQuadTexture` at plugin build time, so `ImagePlugin` must precede it too.
+
+The glyph raster scale follows the `ComputedUiRenderTargetInfo` scale factor of the text views (the maximum among them, since the atlas is shared) rather than the primary window. All atlas maintenance systems live in the public `GlyphAtlasSystems` set, ordered after Bevy's font loading and before `TextLayoutSystems`.
+
+`RowMetrics::pick_row_from_normalized` / `pick_column_from_normalized` take a plain normalized node-space `Vec2` (e.g. `HitData::position.truncate()`), so the core crate has no `bevy_picking` dependency. `RowMetricsParam::get_or_panic` was removed; use `try_get` / `get`.
+
+## Cargo features
+
+| Feature | Default | Effect |
+|---|---|---|
+| `render` | yes | Enables `InstancedTextRenderPlugin`, the shader, and the render-world pipeline (`bevy_render`, `bevy_core_pipeline`, `bevy_ui_render`, `bevy_mesh`). Disable for a headless layout/shaping-only core (`default-features = false`); `InstancedTextPlugins` then omits the render plugin. |
+
 ## Bevy compatibility
 
 | `bevy_instanced_text` | Bevy |

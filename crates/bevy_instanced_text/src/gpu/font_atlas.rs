@@ -11,12 +11,12 @@ use bevy::math::FloatOrd;
 use bevy::platform::collections::HashMap;
 use bevy::platform::sync::Arc;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::text::{
     ComputedTextBlock, FontAtlasSet, FontCx, FontHinting, FontSource, GenericFontFamily, Justify,
     LayoutCx, LetterSpacing, LineBreak, LineHeight, RemSize, ScaleCx, TextBounds, TextError,
     TextFont, TextLayoutInfo, TextPipeline,
 };
+use bevy::ui::ComputedUiRenderTargetInfo;
 use core::hash::{Hash, Hasher};
 use core::num::NonZeroUsize;
 use std::collections::VecDeque;
@@ -25,7 +25,7 @@ use thiserror::Error;
 /// Edge length in pixels of the solid-white fallback quad texture.
 pub const SOLID_TEXTURE_SIZE: u32 = 4;
 
-/// Fallback supersampling factor when no primary window is available (e.g. headless tests).
+/// Initial raster scale before any text view reports a render-target scale factor.
 pub const DEFAULT_RASTER_SCALE: f32 = 2.0;
 
 /// Default FIFO capacity on the shaped-line cache.
@@ -103,18 +103,17 @@ pub struct SolidQuadTexture {
 impl SolidQuadTexture {
     /// Allocate the 4×4 white fallback image in `images`.
     pub fn new(images: &mut Assets<Image>) -> Self {
-        let pixels = vec![255u8; (SOLID_TEXTURE_SIZE * SOLID_TEXTURE_SIZE * 4) as usize];
-        let image = Image::new(
-            Extent3d {
-                width: SOLID_TEXTURE_SIZE,
-                height: SOLID_TEXTURE_SIZE,
-                depth_or_array_layers: 1,
-            },
-            TextureDimension::D2,
-            pixels,
-            TextureFormat::Rgba8UnormSrgb,
-            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
-        );
+        // Start from `Image::default()` (a 1x1 white `Rgba8UnormSrgb` 2D image) and
+        // resize it in place; this avoids naming wgpu types, which are only
+        // re-exported by `bevy_render`.
+        let mut image = Image::default();
+        image.texture_descriptor.size.width = SOLID_TEXTURE_SIZE;
+        image.texture_descriptor.size.height = SOLID_TEXTURE_SIZE;
+        image.data = Some(vec![
+            255u8;
+            (SOLID_TEXTURE_SIZE * SOLID_TEXTURE_SIZE * 4) as usize
+        ]);
+        image.asset_usage = RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
         let texture = images.add(image);
 
         // Sample the interior so bilinear filtering never bleeds an edge texel.
@@ -365,80 +364,83 @@ impl GlyphAtlas {
     }
 }
 
+/// System set containing every [`GlyphAtlas`] maintenance system (raster-scale
+/// sync, shape-cache invalidation on font asset changes).
+///
+/// Ordered after Bevy's `load_font_assets_into_font_collection`, the
+/// `ComputedUiRenderTargetInfo` propagation and asset events, and before
+/// [`TextLayoutSystems`](crate::view::TextLayoutSystems), so layout always sees
+/// an up-to-date atlas. Order systems that depend on the atlas scale after it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct GlyphAtlasSystems;
+
 /// Initializes [`GlyphAtlas`], [`ShapingScratch`], and [`SolidQuadTexture`],
-/// keeps raster scale synced to the primary window, invalidates cached shapes
-/// on font asset changes, and ensures Bevy's text resources exist when
-/// `TextPlugin` is absent.
+/// keeps the raster scale synced to the UI render targets' scale factors, and
+/// invalidates cached shapes on font asset changes.
+///
+/// Like Bevy's own text-consuming plugins this does not own the text resources
+/// (`TextPipeline`, `FontAtlasSet`, `FontCx`, ...): it requires
+/// [`TextPlugin`](bevy::text::TextPlugin) (and thus `AssetPlugin` /
+/// `ImagePlugin`, as in `DefaultPlugins`) to be added **before** it.
+///
+/// # Panics
+///
+/// Panics if `TextPlugin` has not been added.
 pub struct GlyphAtlasPlugin;
 
 impl Plugin for GlyphAtlasPlugin {
     fn build(&self, app: &mut App) {
-        // Initialize Bevy's text resources idempotently in `build()` so headless
-        // tests driving `App::update()` without `TextPlugin` satisfy `BevyTextParams`
-        // and `AssetEvent<Font>`. Avoid `init_asset::<Font>()` here so adding
-        // `TextPlugin` / `AssetPlugin` afterward will not register duplicate asset systems.
-        app.init_resource::<TextPipeline>()
-            .init_resource::<FontAtlasSet>()
-            .init_resource::<FontCx>()
-            .init_resource::<LayoutCx>()
-            .init_resource::<ScaleCx>()
-            .init_resource::<RemSize>()
-            .init_resource::<GlyphAtlas>()
+        assert!(
+            app.is_plugin_added::<bevy::text::TextPlugin>(),
+            "GlyphAtlasPlugin requires `bevy::text::TextPlugin` (included in `DefaultPlugins`); \
+             add it before `GlyphAtlasPlugin` / `InstancedTextPlugins`"
+        );
+
+        let solid = {
+            let mut images = app.world_mut().get_resource_mut::<Assets<Image>>().expect(
+                "GlyphAtlasPlugin requires `Assets<Image>` (add `ImagePlugin` / `DefaultPlugins`)",
+            );
+            SolidQuadTexture::new(&mut images)
+        };
+
+        app.init_resource::<GlyphAtlas>()
             .init_resource::<ShapingScratch>()
-            .add_message::<AssetEvent<Font>>();
-
-        if !app.world().contains_resource::<Assets<Font>>() {
-            app.init_resource::<Assets<Font>>();
-        }
-        if !app.world().contains_resource::<Assets<Image>>() {
-            app.init_resource::<Assets<Image>>();
-        }
-
-        app.add_systems(Startup, init_solid_quad_texture)
-            .add_systems(PreUpdate, sync_atlas_scale)
+            .insert_resource(solid)
+            .configure_sets(
+                PostUpdate,
+                GlyphAtlasSystems
+                    .after(bevy::asset::AssetEventSystems)
+                    .after(bevy::app::PropagateSet::<ComputedUiRenderTargetInfo>::default())
+                    .after(bevy::text::load_font_assets_into_font_collection)
+                    .before(crate::view::TextLayoutSystems),
+            )
             .add_systems(
                 PostUpdate,
-                invalidate_shape_cache_on_font_change
-                    .after(bevy::asset::AssetEventSystems)
-                    .before(crate::view::TextLayoutSystems),
+                (sync_atlas_scale, invalidate_shape_cache_on_font_change).in_set(GlyphAtlasSystems),
             );
     }
-
-    fn finish(&self, app: &mut App) {
-        if !app.is_plugin_added::<bevy::text::TextPlugin>() {
-            // When running headlessly with `Assets<Font>` but without `TextPlugin`,
-            // still populate `Font::alias` / `FontCx` and prune `SourceCache`.
-            if app.world().contains_resource::<Assets<Font>>() {
-                app.add_systems(
-                    PostUpdate,
-                    bevy::text::load_font_assets_into_font_collection
-                        .after(bevy::app::PropagateSet::<TextFont>::default()),
-                )
-                .add_systems(Last, trim_font_source_cache);
-            }
-        }
-    }
 }
 
-fn trim_font_source_cache(mut font_cx: ResMut<FontCx>) {
-    font_cx.source_cache.prune(2, false);
-}
-
-fn init_solid_quad_texture(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-    commands.insert_resource(SolidQuadTexture::new(&mut images));
-}
-
-/// Compare the primary window's `scale_factor` to the atlas's cached scale
-/// and invalidate cached shapes on mismatch.
+/// Raster scale for the shared atlas: the largest scale factor among the UI
+/// render targets of all text views. The atlas (and its shape cache) is a single
+/// shared resource, so one scale must serve every view; taking the maximum keeps
+/// glyphs sharp on the densest target (lower-density targets just downsample).
+/// Derived from `ComputedUiRenderTargetInfo`, the same per-node source layout
+/// uses, rather than reading `Window` / `PrimaryWindow`. With no text views the
+/// scale is left untouched.
 fn sync_atlas_scale(
     mut atlas: ResMut<GlyphAtlas>,
-    primary_window: Option<Single<&bevy::window::Window, With<bevy::window::PrimaryWindow>>>,
+    targets: Query<&ComputedUiRenderTargetInfo, With<crate::view::DisplayLayout>>,
 ) {
-    let Some(window) = primary_window else {
+    let Some(scale) = targets
+        .iter()
+        .map(ComputedUiRenderTargetInfo::scale_factor)
+        .max_by(f32::total_cmp)
+    else {
         return;
     };
-    if let Err(err) = atlas.set_raster_scale(window.scale_factor()) {
-        warn!("ignoring invalid primary window scale factor: {err}");
+    if let Err(err) = atlas.set_raster_scale(scale) {
+        warn!("ignoring invalid UI render target scale factor: {err}");
     }
 }
 
@@ -928,6 +930,45 @@ mod tests {
             atlas.set_raster_scale(f32::NAN),
             Err(InvalidRasterScaleError::NonPositiveOrNonFinite { .. })
         ));
+    }
+
+    #[test]
+    #[should_panic(expected = "requires `bevy::text::TextPlugin`")]
+    fn plugin_panics_without_text_plugin() {
+        let mut app = bevy::prelude::App::new();
+        app.add_plugins(super::GlyphAtlasPlugin);
+    }
+
+    #[test]
+    fn atlas_scale_follows_max_render_target_scale() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::ui::ComputedUiRenderTargetInfo;
+
+        let mut world = bevy::prelude::World::new();
+        world.insert_resource(super::GlyphAtlas::new());
+        // Fields are `pub(crate)` in bevy_ui; set the scale through reflection.
+        let info = |scale_factor: f32| {
+            use bevy::reflect::{PartialReflect, structs::Struct};
+            let mut info = ComputedUiRenderTargetInfo::default();
+            info.field_mut("scale_factor")
+                .unwrap()
+                .apply(scale_factor.as_partial_reflect());
+            info
+        };
+        world.spawn((crate::view::DisplayLayout::default(), info(1.0)));
+        world.spawn((crate::view::DisplayLayout::default(), info(3.0)));
+        world.run_system_once(super::sync_atlas_scale).unwrap();
+        assert_eq!(world.resource::<super::GlyphAtlas>().raster_scale(), 3.0);
+    }
+
+    #[test]
+    fn solid_quad_texture_is_white_square() {
+        let mut images = bevy::prelude::Assets::<bevy::prelude::Image>::default();
+        let solid = super::SolidQuadTexture::new(&mut images);
+        let image = images.get(&solid.texture).unwrap();
+        assert_eq!(image.width(), super::SOLID_TEXTURE_SIZE);
+        assert_eq!(image.height(), super::SOLID_TEXTURE_SIZE);
+        assert!(image.data.as_ref().unwrap().iter().all(|&b| b == 255));
     }
 
     #[test]

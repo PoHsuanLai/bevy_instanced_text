@@ -352,7 +352,11 @@ fn on_sidebar_press(
     let Some(metrics) = row_metrics.get(entity) else {
         return;
     };
-    if let Some(row) = metrics.pick_row_from_hit(&trigger.event().hit)
+    if let Some(row) = trigger
+        .event()
+        .hit
+        .position
+        .and_then(|p| metrics.pick_row_from_normalized(p.truncate()))
         && row.as_usize() < OBJECTS.len()
     {
         selected.0 = row.as_usize();

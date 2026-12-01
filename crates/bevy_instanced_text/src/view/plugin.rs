@@ -26,10 +26,9 @@ use super::render::{
 use super::text::InstancedText;
 use super::text::{ContentMetrics, TextContent};
 use super::text_style::TextWrap;
-use crate::gpu::{
-    AtlasGeneration, BevyTextParams, GlyphAtlas, GlyphAtlasPlugin, InstancedTextRenderPlugin,
-    SolidQuadTexture,
-};
+#[cfg(feature = "render")]
+use crate::gpu::InstancedTextRenderPlugin;
+use crate::gpu::{AtlasGeneration, BevyTextParams, GlyphAtlas, GlyphAtlasPlugin, SolidQuadTexture};
 pub use bevy::text::TextColor;
 
 /// System set for syncing text view GPU batches. Order downstream `.after(TextViewRenderSystems)`.
@@ -128,7 +127,6 @@ impl Plugin for InstancedTextPlugin {
         app.add_systems(
             PostUpdate,
             sync_text_views
-                .run_if(resource_exists::<SolidQuadTexture>)
                 .in_set(TextViewRenderSystems)
                 .after(TextLayoutSystems)
                 .after(UiSystems::PostLayout)
@@ -138,15 +136,18 @@ impl Plugin for InstancedTextPlugin {
     }
 }
 
-/// Full bundle: [`GlyphAtlasPlugin`] + [`InstancedTextRenderPlugin`] + [`InstancedTextPlugin`].
+/// Full bundle: [`GlyphAtlasPlugin`] + `InstancedTextRenderPlugin` (only with the
+/// `render` feature, on by default) + [`InstancedTextPlugin`].
+///
+/// Requires Bevy's `TextPlugin` (part of `DefaultPlugins`) to be added first.
 pub struct InstancedTextPlugins;
 
 impl PluginGroup for InstancedTextPlugins {
     fn build(self) -> PluginGroupBuilder {
-        PluginGroupBuilder::start::<Self>()
-            .add(GlyphAtlasPlugin)
-            .add(InstancedTextRenderPlugin)
-            .add(InstancedTextPlugin)
+        let group = PluginGroupBuilder::start::<Self>().add(GlyphAtlasPlugin);
+        #[cfg(feature = "render")]
+        let group = group.add(InstancedTextRenderPlugin);
+        group.add(InstancedTextPlugin)
     }
 }
 

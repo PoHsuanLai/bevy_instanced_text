@@ -192,14 +192,13 @@ impl TextContent for String {
 /// for labels, plug in a rope for editors, or a grid for terminals.
 ///
 /// Spawning this component automatically inserts the required Bevy UI and
-/// renderer components (`Node`, `Pickable`, `TextFont`, `TextColor`,
+/// renderer components (`Node`, `TextFont`, `TextColor`,
 /// `TextLayout`, `LineHeight`, `MonoCellWidth`, `ContentMetrics`,
 /// `TextUnderlays`, `TextOverlays`). [`DisplayLayout`](super::display_layout::DisplayLayout)
 /// is inserted on the first [`produce_layouts`](super::layout_produce::produce_layouts) pass.
 #[derive(Component)]
 #[require(
     Node,
-    Pickable,
     TextFont,
     TextColor,
     TextLayout,

@@ -204,18 +204,16 @@ impl RowMetrics {
         Some(DisplayRow((rel / self.line_height) as u32))
     }
 
-    /// Display row containing a Bevy picking [`HitData`](bevy::picking::backend::HitData) position.
-    pub fn pick_row_from_hit(&self, hit: &bevy::picking::backend::HitData) -> Option<DisplayRow> {
-        let norm = hit.position?;
-        let local_y = (norm.y + 0.5) * self.viewport_height;
-        self.pick_row(local_y)
+    /// Display row containing a normalized node-space position (`-0.5..0.5` on
+    /// each axis, as in a picking hit's `position`).
+    pub fn pick_row_from_normalized(&self, normalized: Vec2) -> Option<DisplayRow> {
+        self.pick_row((normalized.y + 0.5) * self.viewport_height)
     }
 
-    /// Monospace column containing a Bevy picking [`HitData`](bevy::picking::backend::HitData) position.
-    pub fn pick_column_from_hit(&self, hit: &bevy::picking::backend::HitData) -> Option<u32> {
-        let norm = hit.position?;
-        let local_x = (norm.x + 0.5) * self.viewport_width;
-        self.pick_column(local_x)
+    /// Monospace column containing a normalized node-space position (`-0.5..0.5`
+    /// on each axis, as in a picking hit's `position`).
+    pub fn pick_column_from_normalized(&self, normalized: Vec2) -> Option<u32> {
+        self.pick_column((normalized.x + 0.5) * self.viewport_width)
     }
 
     /// Monospace column containing node-local X coordinate `local_x`.
@@ -296,12 +294,6 @@ impl RowMetricsParam<'_, '_> {
         self.try_get(entity).ok()
     }
 
-    /// [`try_get`](Self::try_get) that panics with the underlying [`ViewMetricsError`].
-    pub fn get_or_panic(&self, entity: Entity) -> RowMetrics {
-        self.try_get(entity)
-            .unwrap_or_else(|err| panic!("RowMetricsParam: {err}"))
-    }
-
     /// `(entity, RowMetrics)` for every text view in the world.
     pub fn iter(&self) -> impl Iterator<Item = (Entity, RowMetrics)> + '_ {
         let rem = self.rem_size();
@@ -375,20 +367,14 @@ mod tests {
     }
 
     #[test]
-    fn pick_row_from_hit_matches_pick_row() {
-        use bevy::math::Vec3;
-        use bevy::picking::backend::HitData;
-        use bevy::prelude::Entity;
+    fn pick_row_from_normalized_matches_pick_row() {
         let metrics = make_metrics();
         for norm_y in [-0.4f32, -0.1, 0.0, 0.25, 0.49] {
-            let hit = HitData::new(
-                Entity::PLACEHOLDER,
-                0.0,
-                Some(Vec3::new(0.0, norm_y, 0.0)),
-                None,
-            );
             let local_y = (norm_y + 0.5) * 600.0;
-            assert_eq!(metrics.pick_row_from_hit(&hit), metrics.pick_row(local_y));
+            assert_eq!(
+                metrics.pick_row_from_normalized(Vec2::new(0.0, norm_y)),
+                metrics.pick_row(local_y)
+            );
         }
     }
 
@@ -478,7 +464,8 @@ mod tests {
             .id();
 
         let result = world
-            .run_system_once(move |metrics: RowMetricsParam| metrics.get_or_panic(entity))
+            .run_system_once(move |metrics: RowMetricsParam| metrics.try_get(entity))
+            .unwrap()
             .unwrap();
 
         for row in [0u32, 1, 7, 42] {
