@@ -1,6 +1,6 @@
 # bevy_instanced_text_core
 
-Model, layout, CPU glyph atlas and editing model for [`bevy_instanced_text`](https://crates.io/crates/bevy_instanced_text). It mirrors Bevy's `bevy_text`: no `bevy_render`, no `bevy_input`, no `bevy_window`.
+Model, layout, CPU glyph atlas and editing model for [`bevy_instanced_text`](https://crates.io/crates/bevy_instanced_text). No `bevy_render`, no `bevy_input`, no `bevy_window`.
 
 - `InstancedText<T>`, `DisplayLayout`, styling, soft wrap, overlays/underlays.
 - `GlyphAtlasPlugin` and the CPU glyph atlas (shaping via Bevy's `TextPipeline`).

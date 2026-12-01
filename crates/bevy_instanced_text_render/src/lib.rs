@@ -1,6 +1,6 @@
 //! GPU instanced-quad renderer for `bevy_instanced_text`.
 //!
-//! The counterpart of Bevy's `bevy_ui_render`: it reads the
+//! Reads the
 //! [`DisplayLayout`](bevy_instanced_text_core::DisplayLayout) produced by
 //! `bevy_instanced_text_core`, builds instanced glyph / decoration batches
 //! ([`batch`]), keeps one batch entity per layer in sync with the view's UI

@@ -48,7 +48,7 @@ pub enum TextInteractionSystems {
 ///
 /// # Requirements
 ///
-/// Like `bevy_ui_widgets`, this plugin does not add Bevy's input infrastructure.
+/// This plugin does not add Bevy's input infrastructure.
 /// `DefaultPlugins` provides all of it; with a custom plugin set make sure the
 /// app contains `InputPlugin`, `InputFocusPlugin`, `InputDispatchPlugin` and a
 /// picking setup that fires UI pointer events (`DefaultPickingPlugins` with Bevy's

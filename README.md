@@ -1,15 +1,15 @@
 # bevy_instanced_text
 
-GPU-instanced text rendering for the [Bevy](https://bevyengine.org) game engine, plus the editing model and input layer (selection, clipboard, caret, picking, IME) that sit on top. The workspace is split by layer, mirroring how Bevy splits `bevy_text`, `bevy_ui_render` and `bevy_ui_widgets`.
+GPU-instanced text rendering for the [Bevy](https://bevyengine.org) game engine, plus the editing model and input layer (selection, clipboard, caret, picking, IME) that sit on top.
 
 It is designed to mirror Bevy UI's `Text` API as closely as possible, so moving a label, log panel, or text-heavy widget over is mostly a one-line swap. You keep spawning a `Node`, you keep using Bevy's own `TextFont` / `TextColor` / `TextLayout` components — only the content component changes. The engine then shapes and draws the whole view in **one instanced GPU draw call** instead of one quad per glyph, which is what makes it scale to editor- and terminal-sized content.
 
 | Crate | What it is |
 |---|---|
-| **[`bevy_instanced_text`](crates/bevy_instanced_text)** | Umbrella (like `bevy`): re-exports the crates below behind the `render` and `widgets` features (both default). Start here. |
-| **[`bevy_instanced_text_core`](crates/bevy_instanced_text_core)** | Like `bevy_text`: model, layout, CPU glyph atlas, editing model (`SelectionState`, `TextEditQueue`, clipboard copy). No render, no input. |
-| **[`bevy_instanced_text_render`](crates/bevy_instanced_text_render)** | Like `bevy_ui_render`: instanced batch building, the GPU pipeline and selection underlays. |
-| **[`bevy_instanced_text_widgets`](crates/bevy_instanced_text_widgets)** | Like `bevy_ui_widgets`: keyboard, pointer selection, IME and focus handling. Content-agnostic, no rope dependency. |
+| **[`bevy_instanced_text`](crates/bevy_instanced_text)** | Umbrella: re-exports the crates below behind the `render` and `widgets` features (both default). Start here. |
+| **[`bevy_instanced_text_core`](crates/bevy_instanced_text_core)** | Model, layout, CPU glyph atlas, editing model (`SelectionState`, `TextEditQueue`, clipboard copy). No render, no input. |
+| **[`bevy_instanced_text_render`](crates/bevy_instanced_text_render)** | Instanced batch building, the GPU pipeline and selection underlays. |
+| **[`bevy_instanced_text_widgets`](crates/bevy_instanced_text_widgets)** | Keyboard, pointer selection, IME and focus handling. Content-agnostic, no rope dependency. |
 
 Downstream crates — rope-backed editor primitives, the full code editor, the terminal widget — live in [bevscode](https://github.com/PoHsuanLai/bevscode).
 
@@ -143,7 +143,7 @@ Glyphs render as GPU instances through a `Camera2d`. A single `Camera2d` covers 
 
 For interactive text selection and clipboard copy (via Bevy's `bevy::clipboard::Clipboard`), add `InstancedTextWidgetsPlugin::<T>::default()`, enable the `system_clipboard` feature for OS clipboard access, and tag interactive views with `SelectableText` (or `SelectionHighlight` to automatically render selection backgrounds). Plain `InstancedText<T>` nodes support wheel scrolling without stealing keyboard focus on click.
 
-`InstancedTextWidgetsPlugin` (formerly `InstancedTextInteractionPlugin`, kept as a deprecated alias) follows `bevy_ui_widgets`: it does not add Bevy's `InputFocusPlugin`, `InputDispatchPlugin` or picking plugins (`DefaultPlugins` provides them; with a custom set, add them and enable Bevy's `ui_picking` feature). Modifier keys and the copy/cut/paste/select-all shortcuts are configurable through the `TextInteractionBindings` resource. Editing and IME interoperate with Bevy's own text input: tag a view with `TextEditable`, use `InstancedTextWidgetsPlugin::<T>::editable()` for content types implementing `EditableContent` (implemented for `String`), and drive it with `bevy::text::TextEdit` commands via `TextEditQueue::queue_edit` (focused keyboard input and `Ime` events are mapped for you; auto-repeat comes from the OS). Bevy's `TextCursorStyle` and `TextReadWriteMode` are honored when present. The `wayland` feature only forwards `bevy_clipboard/wayland`, and serde derives on the settings types are behind the `serialize` feature.
+`InstancedTextWidgetsPlugin` (formerly `InstancedTextInteractionPlugin`, kept as a deprecated alias) does not add Bevy's `InputFocusPlugin`, `InputDispatchPlugin` or picking plugins (`DefaultPlugins` provides them; with a custom set, add them and enable Bevy's `ui_picking` feature). Modifier keys and the copy/cut/paste/select-all shortcuts are configurable through the `TextInteractionBindings` resource. Editing and IME interoperate with Bevy's own text input: tag a view with `TextEditable`, use `InstancedTextWidgetsPlugin::<T>::editable()` for content types implementing `EditableContent` (implemented for `String`), and drive it with `bevy::text::TextEdit` commands via `TextEditQueue::queue_edit` (focused keyboard input and `Ime` events are mapped for you; auto-repeat comes from the OS). Bevy's `TextCursorStyle` and `TextReadWriteMode` are honored when present. The `wayland` feature only forwards `bevy_clipboard/wayland`, and serde derives on the settings types are behind the `serialize` feature.
 
 ## When to reach for this
 

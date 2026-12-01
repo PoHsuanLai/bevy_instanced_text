@@ -4,13 +4,11 @@
 //! (`TextPipeline` / `FontAtlasSet`, backed by [parley](https://docs.rs/parley)),
 //! then issues instanced GPU draw calls per text view.
 //!
-//! This is the umbrella crate, split by layer like Bevy's own text stack:
-//!
-//! | Crate | Bevy analogue | Contents | Feature |
-//! |---|---|---|---|
-//! | [`core`] (`bevy_instanced_text_core`) | `bevy_text` | model, layout, CPU atlas, editing model, clipboard | always |
-//! | `render` (`bevy_instanced_text_render`) | `bevy_ui_render` | batches, GPU pipeline, selection underlays | `render` (default) |
-//! | `widgets` (`bevy_instanced_text_widgets`) | `bevy_ui_widgets` | keyboard, pointer, IME, focus | `widgets` (default) |
+//! | Module | Contents | Feature |
+//! |---|---|---|
+//! | [`core`] (`bevy_instanced_text_core`) | model, layout, CPU atlas, editing model, clipboard | always |
+//! | `render` (`bevy_instanced_text_render`) | batches, GPU pipeline, selection underlays | `render` (default) |
+//! | `widgets` (`bevy_instanced_text_widgets`) | keyboard, pointer, IME, focus | `widgets` (default) |
 //!
 //! The core is re-exported at the root, so `bevy_instanced_text::InstancedText`
 //! and friends keep working. Requires Bevy's `TextPlugin` (included in

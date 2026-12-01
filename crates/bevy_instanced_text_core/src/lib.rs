@@ -1,7 +1,6 @@
 //! Model, layout, CPU glyph atlas and editing model for `bevy_instanced_text`.
 //!
-//! This crate mirrors Bevy's `bevy_text`: it owns everything that does not
-//! touch the GPU or the input stack.
+//! Everything here works without the GPU or the input stack.
 //!
 //! - **Layout** ([`view`]): the generic [`InstancedText<T>`] content component,
 //!   per-line styling, soft wrap, and the [`DisplayLayout`] snapshot produced

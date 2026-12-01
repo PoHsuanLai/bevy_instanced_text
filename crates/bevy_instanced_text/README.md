@@ -7,7 +7,7 @@
 
 GPU-instanced text rendering for Bevy. Spawn an `InstancedText<T>` on a Bevy UI `Node` and the plugin renders it via one instanced draw call per view.
 
-This is the umbrella crate. It re-exports `bevy_instanced_text_core` (model, layout, CPU atlas, editing model; like `bevy_text`) at the root, `bevy_instanced_text_render` as `render` and `bevy_instanced_text_widgets` (keyboard, pointer, IME; like `bevy_ui_widgets`) as `widgets`.
+This is the umbrella crate. It re-exports `bevy_instanced_text_core` (model, layout, CPU atlas, editing model) at the root, `bevy_instanced_text_render` as `render` and `bevy_instanced_text_widgets` (keyboard, pointer, IME) as `widgets`.
 
 ## Quick start
 

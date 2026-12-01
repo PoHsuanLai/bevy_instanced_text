@@ -1,21 +1,12 @@
 //! Input handling for `bevy_instanced_text` views: keyboard, pointer selection,
 //! IME and focus.
 //!
-//! # Why input lives outside the core crate
-//!
-//! This crate is the counterpart of Bevy's `bevy_ui_widgets`, and exists for the
-//! same reason Bevy keeps text input out of `bevy_text`: the model, layout and
-//! editing commands (`bevy_instanced_text_core`) must stay usable without a
-//! window, a keyboard or a picking backend (headless tools, servers, tests,
-//! alternative input stacks). Everything that listens to `bevy_input`,
-//! `bevy_input_focus`, `bevy_picking` or `bevy_window` therefore lives here, and
-//! talks to the core only through its public model: it turns key presses, pointer
+//! It talks to `bevy_instanced_text_core` only through its public model: it turns key presses, pointer
 //! events and IME messages into [`TextEdit`](bevy::text::TextEdit) commands on a
 //! [`TextEditQueue`](bevy_instanced_text_core::TextEditQueue) and into
 //! [`SelectionState`](bevy_instanced_text_core::SelectionState) changes.
 //!
-//! The plugin follows `bevy_ui_widgets`: it does not add Bevy's input / focus /
-//! picking plugins itself; `DefaultPlugins` supplies them (see
+//! The plugin does not add Bevy's input / focus / picking plugins itself; `DefaultPlugins` supplies them (see
 //! [`InstancedTextWidgetsPlugin`] for the exact requirements). Key repeat is
 //! left to the OS, like Bevy's own text input. Hit-testing helpers take plain
 //! `Vec2` positions, so they work with any picking source.
