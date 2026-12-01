@@ -1,7 +1,7 @@
 //! Text View Demo — standalone `InstancedTextPlugins` + `SelectionHighlight`.
 //!
 //! Demonstrates that `InstancedTextPlugins` renders multi-style text in one
-//! instanced draw call, and `InstancedTextInteractionPlugin::<String>` provides
+//! instanced draw call, and `InstancedTextWidgetsPlugin::<String>` provides
 //! `PointerScroll` wheel scrolling plus opt-in drag selection (`SelectionHighlight`)
 //! and `Cmd/Ctrl+C` clipboard copy.
 //!
@@ -11,7 +11,6 @@
 use bevy::prelude::*;
 use bevy::text::TextFont;
 use bevy_instanced_text::prelude::*;
-use bevy_instanced_text_interaction::{InstancedTextInteractionPlugin, SelectionHighlight};
 
 fn main() {
     let mut app = App::new();
@@ -32,7 +31,7 @@ fn main() {
     );
 
     app.add_plugins(InstancedTextPlugins)
-        .add_plugins(InstancedTextInteractionPlugin::<String>::default())
+        .add_plugins(InstancedTextWidgetsPlugin::<String>::default())
         .add_systems(Startup, (setup_camera, setup_text_view))
         .run();
 }

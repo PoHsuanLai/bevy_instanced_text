@@ -1,0 +1,38 @@
+[package]
+name = "bevy_instanced_text_core"
+version = "0.2.0"
+edition = "2024"
+authors = ["PoHsuanLai"]
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+description = "Model, layout, CPU glyph atlas and editing model for bevy_instanced_text. No rendering, no input: mirrors bevy_text."
+repository = "https://github.com/PoHsuanLai/bevy_instanced_text"
+keywords = ["bevy", "text", "layout", "editing", "engine"]
+categories = ["game-development"]
+
+[features]
+default = []
+# Derives `serde::{Serialize, Deserialize}` for the settings types.
+serialize = ["dep:serde"]
+# OS-integrated clipboard (`arboard` on desktop) via `bevy_clipboard`; otherwise an
+# in-process fallback buffer is used.
+system_clipboard = ["bevy/system_clipboard"]
+
+[dependencies]
+bevy = { version = "0.20", default-features = false, features = [
+    "bevy_asset",
+    "bevy_clipboard",
+    "bevy_color",
+    "bevy_camera",
+    "bevy_log",
+    "bevy_text",
+    "bevy_ui",
+] }
+# Same parley as bevy_text 0.20, used to read exact cluster byte offsets from
+# ComputedTextBlock::buffer() (&parley::Layout) — bevy_text doesn't re-export parley.
+parley = { version = "0.11", default-features = false, features = ["std"] }
+
+serde = { version = "1.0", features = ["derive"], optional = true }
+thiserror = "2"
+bitflags = "2"
+bytemuck = { version = "1.14", features = ["derive"] }

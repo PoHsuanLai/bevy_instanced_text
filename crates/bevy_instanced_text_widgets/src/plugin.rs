@@ -1,0 +1,175 @@
+//! Pointer + keyboard + IME interaction plugin for text-view entities.
+
+use core::marker::PhantomData;
+
+use bevy::input::InputSystems;
+use bevy::input_focus::{InputFocus, InputFocusSystems};
+use bevy::prelude::*;
+use bevy_instanced_text_core::{
+    EditableContent, ReplaceChars, SelectableText, TextContent, TextEditSystems, TextEditingPlugin,
+};
+
+use crate::bindings::TextInteractionBindings;
+use crate::ime::{handle_ime_events, on_focus_lost, toggle_window_ime};
+use crate::interaction_states::{
+    ClickKind, ClickTracker, DragPhase, LastPress, MultiClickSettings, PointerDragState,
+    ScrollDisabled,
+};
+use crate::keyboard::on_focused_text_edit_keyboard;
+use crate::observers::{
+    on_copy_shortcut, on_pointer_cancel, on_pointer_drag, on_pointer_drag_end, on_pointer_press,
+    on_pointer_release, on_pointer_scroll,
+};
+
+/// System sets of this crate, ordered like Bevy's own text input.
+///
+/// Pointer and keyboard handling are observers: they run immediately when
+/// picking / `InputFocusSystems::Dispatch` trigger their events, so they need no
+/// set. The systems below are scheduled as follows:
+///
+/// * `PreUpdate`: [`ImeToggle`](Self::ImeToggle) then [`ImeEvents`](Self::ImeEvents),
+///   both after `InputSystems` and `InputFocusSystems::Dispatch`.
+/// * `PostUpdate`: the core crate's
+///   [`TextEditSystems::ApplyEdits`] is additionally ordered after
+///   `InputFocusSystems::FocusChangeEvents`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TextInteractionSystems {
+    /// Enables / disables `Window::ime_enabled` based on focus.
+    ImeToggle,
+    /// Converts `Ime` messages into queued `TextEdit` commands.
+    ImeEvents,
+}
+
+/// Picking, keyboard, clipboard and IME interaction for text-view entities of
+/// content type `T`. Pair with the core plugins (`GlyphAtlasPlugin`,
+/// `InstancedTextPlugin`) and, for drawing, `bevy_instanced_text_render`'s
+/// `InstancedTextRenderPlugin` (which also paints selection highlights for
+/// `String`; add its `SelectionRenderPlugin::<T>` for other content types).
+///
+/// # Requirements
+///
+/// Like `bevy_ui_widgets`, this plugin does not add Bevy's input infrastructure.
+/// `DefaultPlugins` provides all of it; with a custom plugin set make sure the
+/// app contains `InputPlugin`, `InputFocusPlugin`, `InputDispatchPlugin` and a
+/// picking setup that fires UI pointer events (`DefaultPickingPlugins` with Bevy's
+/// `ui_picking` feature). The plugin panics in `finish` when
+/// [`InputFocus`] is missing. `ClipboardPlugin`
+/// is added automatically if absent (as `bevy_text` does).
+///
+/// # Mutation
+///
+/// [`default`](Default::default) builds a read-only plugin (selection, caret,
+/// copy, cursor movement). Use [`editable`](Self::editable) for content types
+/// implementing [`EditableContent`] to also apply destructive `TextEdit`
+/// commands.
+///
+/// The plugin is unique per content type: adding it twice for the same `T` is
+/// rejected by Bevy.
+pub struct InstancedTextWidgetsPlugin<T: TextContent> {
+    mutator: Option<ReplaceChars<T>>,
+    _marker: PhantomData<T>,
+}
+
+impl<T: TextContent> Default for InstancedTextWidgetsPlugin<T> {
+    fn default() -> Self {
+        Self {
+            mutator: None,
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<T: EditableContent> InstancedTextWidgetsPlugin<T> {
+    /// Like [`default`](Default::default) but lets queued `TextEdit` commands
+    /// (typing, deleting, paste, IME commit) mutate the content.
+    pub fn editable() -> Self {
+        Self {
+            mutator: Some(T::replace_chars),
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<T: TextContent> Plugin for InstancedTextWidgetsPlugin<T> {
+    fn build(&self, app: &mut App) {
+        if !app.is_plugin_added::<SharedInteractionPlugin>() {
+            app.add_plugins(SharedInteractionPlugin);
+        }
+
+        // The editing model (queue application, clipboard, reflected types).
+        // Skipped if the app already added it, e.g. to customize it.
+        if !app.is_plugin_added::<TextEditingPlugin<T>>() {
+            app.add_plugins(TextEditingPlugin::<T>::with_mutator(self.mutator));
+        }
+
+        app.add_observer(on_pointer_press::<T>);
+        app.add_observer(on_pointer_drag::<T>);
+        app.add_observer(on_pointer_scroll::<T>);
+        app.add_observer(on_copy_shortcut::<T>);
+    }
+
+    fn finish(&self, app: &mut App) {
+        assert!(
+            app.world().contains_resource::<InputFocus>(),
+            "InstancedTextWidgetsPlugin requires InputFocusPlugin (part of DefaultPlugins); \
+             add `bevy::input_focus::InputFocusPlugin` and `InputDispatchPlugin`."
+        );
+    }
+}
+
+/// Content-type independent half of the plugin, added once.
+struct SharedInteractionPlugin;
+
+impl Plugin for SharedInteractionPlugin {
+    fn build(&self, app: &mut App) {
+        // Idempotent; keeps `handle_ime_events` valid in apps without `WindowPlugin`.
+        app.add_message::<bevy::window::Ime>();
+
+        // Pointer state every selectable view carries.
+        app.register_required_components::<SelectableText, PointerDragState>();
+        app.register_required_components::<SelectableText, MultiClickSettings>();
+
+        app.init_resource::<TextInteractionBindings>();
+
+        app.register_type::<ScrollDisabled>()
+            .register_type::<PointerDragState>()
+            .register_type::<DragPhase>()
+            .register_type::<ClickTracker>()
+            .register_type::<ClickKind>()
+            .register_type::<LastPress>()
+            .register_type::<MultiClickSettings>();
+
+        app.add_observer(on_pointer_release)
+            .add_observer(on_pointer_drag_end)
+            .add_observer(on_pointer_cancel)
+            .add_observer(on_focused_text_edit_keyboard)
+            .add_observer(on_focus_lost);
+
+        app.configure_sets(
+            PreUpdate,
+            (
+                TextInteractionSystems::ImeToggle,
+                TextInteractionSystems::ImeEvents,
+            )
+                .chain()
+                .after(InputSystems)
+                .after(InputFocusSystems::Dispatch),
+        )
+        .add_systems(
+            PreUpdate,
+            (
+                toggle_window_ime.in_set(TextInteractionSystems::ImeToggle),
+                handle_ime_events.in_set(TextInteractionSystems::ImeEvents),
+            ),
+        );
+
+        app.configure_sets(
+            PostUpdate,
+            TextEditSystems::ApplyEdits.after(InputFocusSystems::FocusChangeEvents),
+        );
+    }
+}
+
+/// Former name of [`InstancedTextWidgetsPlugin`].
+#[deprecated(since = "0.2.0", note = "renamed to `InstancedTextWidgetsPlugin`")]
+pub type InstancedTextInteractionPlugin<T> = InstancedTextWidgetsPlugin<T>;

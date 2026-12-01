@@ -1118,21 +1118,40 @@ name = "bevy_instanced_text"
 version = "0.2.0"
 dependencies = [
  "bevy",
+ "bevy_instanced_text_core",
+ "bevy_instanced_text_render",
+ "bevy_instanced_text_widgets",
+]
+
+[[package]]
+name = "bevy_instanced_text_core"
+version = "0.2.0"
+dependencies = [
+ "bevy",
  "bitflags 2.11.1",
  "bytemuck",
  "parley",
+ "serde",
  "thiserror 2.0.18",
 ]
 
 [[package]]
-name = "bevy_instanced_text_interaction"
+name = "bevy_instanced_text_render"
+version = "0.2.0"
+dependencies = [
+ "bevy",
+ "bevy_instanced_text_core",
+ "bytemuck",
+]
+
+[[package]]
+name = "bevy_instanced_text_widgets"
 version = "0.2.0"
 dependencies = [
  "bevy",
  "bevy_clipboard",
- "bevy_instanced_text",
+ "bevy_instanced_text_core",
  "serde",
- "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -2655,7 +2674,6 @@ version = "0.0.0"
 dependencies = [
  "bevy",
  "bevy_instanced_text",
- "bevy_instanced_text_interaction",
 ]
 
 [[package]]

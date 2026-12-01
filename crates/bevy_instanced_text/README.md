@@ -5,7 +5,9 @@
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/PoHsuanLai/bevy_instanced_text)
 [![Bevy](https://img.shields.io/badge/Bevy-0.20-blue)](https://bevyengine.org)
 
-GPU-instanced text rendering for Bevy. Spawn an `InstancedText<T>` on a Bevy UI `Node` and the plugin renders it via one instanced draw call per view. No input model, no UI framework coupling.
+GPU-instanced text rendering for Bevy. Spawn an `InstancedText<T>` on a Bevy UI `Node` and the plugin renders it via one instanced draw call per view.
+
+This is the umbrella crate. It re-exports `bevy_instanced_text_core` (model, layout, CPU atlas, editing model; like `bevy_text`) at the root, `bevy_instanced_text_render` as `render` and `bevy_instanced_text_widgets` (keyboard, pointer, IME; like `bevy_ui_widgets`) as `widgets`.
 
 ## Quick start
 
@@ -61,7 +63,7 @@ Use `DisplayLayout::buffer_to_display`, `x_at_byte`, and `RowMetricsParam` / `Bu
 
 ## Plugins
 
-`InstancedTextPlugins` bundles `GlyphAtlasPlugin` + `InstancedTextRenderPlugin` + `InstancedTextPlugin`. Add constituents individually for fine-grained control. Add one `TextContentPlugin::<T>` per `T: TextContent` you spawn — `InstancedTextPlugin` already registers it for `String`.
+`InstancedTextPlugins` bundles `GlyphAtlasPlugin` + `InstancedTextPlugin` + `InstancedTextRenderPlugin` (with the `render` feature). Input plugins are generic over the content type and added explicitly: `InstancedTextWidgetsPlugin::<String>::default()`. Add constituents individually for fine-grained control. Add one `TextContentPlugin::<T>` per `T: TextContent` you spawn — `InstancedTextPlugin` already registers it for `String`.
 
 `GlyphAtlasPlugin` does not own Bevy's text resources (`TextPipeline`, `FontAtlasSet`, `FontCx`, ...): it requires Bevy's `TextPlugin` (part of `DefaultPlugins`) to be added first and panics with a clear message otherwise. It also creates `SolidQuadTexture` at plugin build time, so `ImagePlugin` must precede it too.
 
@@ -73,7 +75,11 @@ The glyph raster scale follows the `ComputedUiRenderTargetInfo` scale factor of 
 
 | Feature | Default | Effect |
 |---|---|---|
-| `render` | yes | Enables `InstancedTextRenderPlugin`, the shader, and the render-world pipeline (`bevy_render`, `bevy_core_pipeline`, `bevy_ui_render`, `bevy_mesh`). Disable for a headless layout/shaping-only core (`default-features = false`); `InstancedTextPlugins` then omits the render plugin. |
+| `render` | yes | `bevy_instanced_text_render`: `InstancedTextRenderPlugin`, the shader and the render-world pipeline (`bevy_render`, `bevy_core_pipeline`, `bevy_ui_render`, `bevy_mesh`). Disable for a headless layout/shaping-only build. |
+| `widgets` | yes | `bevy_instanced_text_widgets`: `InstancedTextWidgetsPlugin<T>`, keyboard, pointer, IME, focus. |
+| `system_clipboard` | no | OS clipboard via `arboard` (implies `widgets`). |
+| `wayland` | no | Wayland data-control clipboard protocol (implies `widgets`). |
+| `serialize` | no | `serde` derives for the settings types. |
 
 ## Bevy compatibility
 

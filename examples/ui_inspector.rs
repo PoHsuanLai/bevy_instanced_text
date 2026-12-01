@@ -9,9 +9,6 @@
 
 use bevy::prelude::*;
 use bevy_instanced_text::prelude::*;
-use bevy_instanced_text_interaction::{
-    CharOffset, InstancedTextInteractionPlugin, SelectionHighlight, SelectionState,
-};
 
 fn main() {
     App::new()
@@ -24,7 +21,7 @@ fn main() {
             ..default()
         }))
         .add_plugins(InstancedTextPlugins)
-        .add_plugins(InstancedTextInteractionPlugin::<String>::default())
+        .add_plugins(InstancedTextWidgetsPlugin::<String>::default())
         .init_resource::<SelectedObject>()
         .init_resource::<InspectorLog>()
         .add_systems(Startup, setup_camera)

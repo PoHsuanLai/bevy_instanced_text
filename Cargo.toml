@@ -2,7 +2,9 @@
 resolver = "2"
 members = [
     "crates/bevy_instanced_text",
-    "crates/bevy_instanced_text_interaction",
+    "crates/bevy_instanced_text_core",
+    "crates/bevy_instanced_text_render",
+    "crates/bevy_instanced_text_widgets",
     "examples",
 ]
 

@@ -2,11 +2,24 @@
 //!
 //! Shapes lines and rasterizes glyphs by driving Bevy's built-in text pipeline
 //! (`TextPipeline` / `FontAtlasSet`, backed by [parley](https://docs.rs/parley)),
-//! then issues instanced GPU draw calls per text view. The crate is pure
-//! rendering infrastructure — it owns no cursor, selection, or input handling.
+//! then issues instanced GPU draw calls per text view.
 //!
-//! Requires Bevy's `TextPlugin` (included in `DefaultPlugins`) to be added before
-//! [`GlyphAtlasPlugin`]. The GPU renderer is behind the default `render` feature.
+//! This is the umbrella crate, split by layer like Bevy's own text stack:
+//!
+//! | Crate | Bevy analogue | Contents | Feature |
+//! |---|---|---|---|
+//! | [`core`] (`bevy_instanced_text_core`) | `bevy_text` | model, layout, CPU atlas, editing model, clipboard | always |
+//! | `render` (`bevy_instanced_text_render`) | `bevy_ui_render` | batches, GPU pipeline, selection underlays | `render` (default) |
+//! | `widgets` (`bevy_instanced_text_widgets`) | `bevy_ui_widgets` | keyboard, pointer, IME, focus | `widgets` (default) |
+//!
+//! The core is re-exported at the root, so `bevy_instanced_text::InstancedText`
+//! and friends keep working. Requires Bevy's `TextPlugin` (included in
+//! `DefaultPlugins`) to be added before [`GlyphAtlasPlugin`].
+//!
+//! [`InstancedTextPlugins`] adds the core and (with `render`) the renderer.
+//! Input plugins are generic over the content type and are added explicitly:
+//! `app.add_plugins(InstancedTextWidgetsPlugin::<String>::default())`
+//! (or `::editable()` for editable content).
 //!
 //! ## Concepts
 //!
@@ -85,26 +98,71 @@
 //!     .run();
 //! ```
 
-pub mod gpu;
-pub mod view;
+pub use bevy_instanced_text_core::*;
 
-pub use gpu::*;
-pub use view::*;
+/// The model / layout / CPU-atlas / editing layer (`bevy_instanced_text_core`).
+pub mod core {
+    pub use bevy_instanced_text_core::*;
+}
+
+/// The GPU renderer (`bevy_instanced_text_render`).
+#[cfg(feature = "render")]
+pub mod render {
+    pub use bevy_instanced_text_render::*;
+}
+
+/// Keyboard, pointer, IME and focus handling (`bevy_instanced_text_widgets`).
+#[cfg(feature = "widgets")]
+pub mod widgets {
+    pub use bevy_instanced_text_widgets::*;
+}
+
+#[cfg(feature = "render")]
+pub use bevy_instanced_text_render::{
+    BatchOf, InstancedTextRenderPlugin, SelectionRenderPlugin, SelectionRenderSystems,
+    TextViewBatches, TextViewRenderSystems,
+};
+#[cfg(feature = "widgets")]
+#[allow(deprecated)]
+pub use bevy_instanced_text_widgets::InstancedTextInteractionPlugin;
+#[cfg(feature = "widgets")]
+pub use bevy_instanced_text_widgets::{
+    ClickKind, ClickTracker, DragPhase, HitTestMetrics, InstancedTextWidgetsPlugin, LastPress,
+    Modifier, MultiClickSettings, PointerDragState, ScrollDisabled, Shortcut,
+    TextInteractionBindings, TextInteractionSystems, local_pos_to_char_offset,
+};
+
+use bevy::app::{PluginGroup, PluginGroupBuilder};
+
+/// [`GlyphAtlasPlugin`] + [`InstancedTextPlugin`] and, with the `render`
+/// feature (on by default), [`InstancedTextRenderPlugin`].
+///
+/// Requires Bevy's `TextPlugin` (part of `DefaultPlugins`) to be added first.
+/// Widgets are not included because they are generic over the content type; add
+/// `InstancedTextWidgetsPlugin::<T>` yourself.
+pub struct InstancedTextPlugins;
+
+impl PluginGroup for InstancedTextPlugins {
+    fn build(self) -> PluginGroupBuilder {
+        let group = PluginGroupBuilder::start::<Self>()
+            .add(GlyphAtlasPlugin)
+            .add(InstancedTextPlugin);
+        #[cfg(feature = "render")]
+        let group = group.add(InstancedTextRenderPlugin);
+        group
+    }
+}
 
 pub mod prelude {
-    //! Common types for spawning and rendering text views.
+    //! Common types for spawning, rendering and interacting with text views.
+    pub use bevy_instanced_text_core::prelude::*;
     #[cfg(feature = "render")]
-    pub use crate::gpu::InstancedTextRenderPlugin;
-    pub use crate::gpu::{GlyphAtlasPlugin, GlyphAtlasSystems};
-    pub use crate::view::{
-        AnchorPoint, AnchorPrecision, BatchOf, BoldSynthesis, BufferAnchorParam, BufferLine,
-        ContentMetrics, CornerRadii, DisplayLayout, DisplayRow, FontSynthesis, FormattedSpan,
-        HiddenLines, InstancedText, InstancedTextPlugin, InstancedTextPlugins, ItalicSynthesis,
-        LayoutRow, LayoutTuning, LineColumn, LineStyles, MonoCellWidth, MonoFontFaces, RowByte,
-        RowMetrics, RowMetricsParam, RowRect, RowSpanX, RowVertical, SourceByte, StyledLinesError,
-        StyledRun, TextColor, TextContent, TextContentPlugin, TextDecoration, TextLayoutSystems,
-        TextOverlays, TextStyle, TextUnderlays, TextViewBatches, TextViewRenderSystems, TextWrap,
-        ViewMetricsError, resolve_line_height, resolve_line_height_with, row_metrics,
-        row_metrics_with_baseline, styled_line, styled_lines,
+    pub use bevy_instanced_text_render::{
+        BatchOf, InstancedTextRenderPlugin, SelectionRenderPlugin, TextViewBatches,
+        TextViewRenderSystems,
     };
+    #[cfg(feature = "widgets")]
+    pub use bevy_instanced_text_widgets::prelude::*;
+
+    pub use crate::InstancedTextPlugins;
 }

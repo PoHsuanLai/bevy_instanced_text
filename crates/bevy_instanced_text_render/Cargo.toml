@@ -1,0 +1,29 @@
+[package]
+name = "bevy_instanced_text_render"
+version = "0.2.0"
+edition = "2024"
+authors = ["PoHsuanLai"]
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+description = "GPU instanced-quad renderer for bevy_instanced_text: batch building, render-world pipeline and selection underlays. Mirrors bevy_ui_render."
+repository = "https://github.com/PoHsuanLai/bevy_instanced_text"
+keywords = ["bevy", "text", "rendering", "gpu", "instancing"]
+categories = ["game-development", "rendering"]
+
+[dependencies]
+bevy_instanced_text_core = { path = "../bevy_instanced_text_core", version = "0.2.0" }
+
+bevy = { version = "0.20", default-features = false, features = [
+    "bevy_asset",
+    "bevy_camera",
+    "bevy_color",
+    "bevy_core_pipeline",
+    "bevy_log",
+    "bevy_mesh",
+    "bevy_render",
+    "bevy_text",
+    "bevy_ui",
+    "bevy_ui_render",
+] }
+
+bytemuck = { version = "1.14", features = ["derive"] }
