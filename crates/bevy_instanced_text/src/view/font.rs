@@ -12,54 +12,70 @@ use bevy::text::{FontSize, RemSize};
 /// Default baseline-offset ratio (~32% of font size) matching typographic layout defaults.
 pub const DEFAULT_BASELINE_OFFSET_RATIO: f32 = 0.32;
 
-/// Faux bold/italic synthesis settings for when a dedicated font face isn't provided.
-///
-/// `bold_stroke_px`: x-offset used to double-draw glyphs for faux bold (~0.6 px).
-/// `italic_skew`: shear slope for faux italic (~0.21 ≈ 12°).
+/// Faux-bold synthesis strategy when no bold font face is loaded.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
-#[reflect(Default, Debug)]
-pub struct FontSynthesis {
-    pub weight: bool,
-    pub style: bool,
-    pub bold_stroke_px: f32,
-    pub italic_skew: f32,
+#[reflect(Default, Debug, PartialEq)]
+pub enum BoldSynthesis {
+    Disabled,
+    /// Double-draw glyphs offset horizontally by `offset_px` pixels (~0.6 px).
+    FauxStroke {
+        offset_px: f32,
+    },
 }
 
-impl Default for FontSynthesis {
+impl Default for BoldSynthesis {
     fn default() -> Self {
-        Self {
-            weight: true,
-            style: true,
-            bold_stroke_px: 0.6,
-            italic_skew: 0.21,
-        }
+        Self::FauxStroke { offset_px: 0.6 }
     }
 }
 
-/// Bold and italic face handles for a monospace font family, plus synthesis
-/// fallback settings.
-#[derive(Component, Clone, Debug, Default, Reflect)]
-#[reflect(Component, Default, Debug)]
+/// Faux-italic synthesis strategy when no italic font face is loaded.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Default, Debug, PartialEq)]
+pub enum ItalicSynthesis {
+    Disabled,
+    /// Shear glyphs horizontally by `skew` (~0.21 ≈ 12°).
+    Skew(f32),
+}
+
+impl Default for ItalicSynthesis {
+    fn default() -> Self {
+        Self::Skew(0.21)
+    }
+}
+
+/// Faux bold/italic synthesis settings for when a dedicated font face isn't provided.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+#[reflect(Default, Debug, PartialEq)]
+pub struct FontSynthesis {
+    pub bold: BoldSynthesis,
+    pub italic: ItalicSynthesis,
+}
+
+/// Optional component supplying bold and italic face handles for a monospace
+/// font family, plus synthesis fallback settings.
+#[derive(Component, Clone, Debug, Default, PartialEq, Reflect)]
+#[reflect(Component, Default, Debug, PartialEq)]
 pub struct MonoFontFaces {
-    pub font_bold: Option<Handle<Font>>,
-    pub font_italic: Option<Handle<Font>>,
-    pub font_bold_italic: Option<Handle<Font>>,
-    pub font_synthesis: FontSynthesis,
+    pub bold: Option<Handle<Font>>,
+    pub italic: Option<Handle<Font>>,
+    pub bold_italic: Option<Handle<Font>>,
+    pub synthesis: FontSynthesis,
 }
 
 impl MonoFontFaces {
     pub fn with_bold(mut self, handle: Handle<Font>) -> Self {
-        self.font_bold = Some(handle);
+        self.bold = Some(handle);
         self
     }
 
     pub fn with_italic(mut self, handle: Handle<Font>) -> Self {
-        self.font_italic = Some(handle);
+        self.italic = Some(handle);
         self
     }
 
     pub fn with_bold_italic(mut self, handle: Handle<Font>) -> Self {
-        self.font_bold_italic = Some(handle);
+        self.bold_italic = Some(handle);
         self
     }
 }
@@ -68,8 +84,8 @@ impl MonoFontFaces {
 ///
 /// Used up-front for viewport culling, cursor placement, and wrap budgets.
 /// Defaults to `14.0 * 0.6 = 8.4` logical px.
-#[derive(Component, Clone, Copy, Debug, Reflect)]
-#[reflect(Component, Default, Debug)]
+#[derive(Component, Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Component, Default, Debug, PartialEq)]
 pub struct MonoCellWidth {
     pub px: f32,
 }
@@ -117,6 +133,7 @@ pub fn resolve_line_height_with(
 
 /// Newtype wrapper enabling [`resolve_line_height`] to accept both a raw `f32`
 /// and Bevy 0.20's [`FontSize`] enum.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FontSizePx(pub f32);
 
 impl From<f32> for FontSizePx {
@@ -149,21 +166,21 @@ pub fn font_size_px_with(font_size: FontSize, viewport_size: Vec2, rem_size: Rem
 /// Shared by `RowMetrics::row_glyph_band_with_height` and `render.rs`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RowBandMetrics {
-    pub baseline_y_off: f32,
+    pub baseline_y_offset: f32,
     pub cap_to_descender: f32,
-    pub band_top_y_off: f32,
+    pub band_top_y_offset: f32,
 }
 
 #[inline]
 pub(crate) fn row_band_metrics(line_height: f32, baseline_offset: f32) -> RowBandMetrics {
-    let baseline_y_off = line_height * 0.5 + baseline_offset;
-    let cap_to_descender = baseline_y_off + baseline_offset * 0.6;
+    let baseline_y_offset = line_height * 0.5 + baseline_offset;
+    let cap_to_descender = baseline_y_offset + baseline_offset * 0.6;
     let text_band_above_baseline = cap_to_descender * 0.25;
-    let center_y_off = baseline_y_off - text_band_above_baseline;
-    let band_top_y_off = center_y_off - cap_to_descender * 0.5;
+    let center_y_offset = baseline_y_offset - text_band_above_baseline;
+    let band_top_y_offset = center_y_offset - cap_to_descender * 0.5;
     RowBandMetrics {
-        baseline_y_off,
+        baseline_y_offset,
         cap_to_descender,
-        band_top_y_off,
+        band_top_y_offset,
     }
 }

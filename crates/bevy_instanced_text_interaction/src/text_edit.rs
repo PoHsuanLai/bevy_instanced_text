@@ -1,141 +1,315 @@
-//! Anchor-based position tracking types
+//! Anchor-based position tracking and validated edit operations.
+
+use core::fmt;
+use core::hash::{Hash, Hasher};
+use core::ops::{Add, Sub};
 
 use bevy::platform::sync::atomic::{AtomicU64, Ordering};
+use bevy::prelude::*;
+use thiserror::Error;
 
 static ANCHOR_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Zero-based Unicode scalar (`char`) offset within a [`TextContent`](bevy_instanced_text::TextContent).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Reflect)]
+#[reflect(Default, Debug, PartialEq)]
+#[repr(transparent)]
+pub struct CharOffset(pub usize);
+
+impl CharOffset {
+    pub const ZERO: Self = Self(0);
+
+    pub const fn new(offset: usize) -> Self {
+        Self(offset)
+    }
+
+    pub const fn as_usize(self) -> usize {
+        self.0
+    }
+}
+
+impl From<usize> for CharOffset {
+    fn from(value: usize) -> Self {
+        Self(value)
+    }
+}
+
+impl From<CharOffset> for usize {
+    fn from(value: CharOffset) -> Self {
+        value.0
+    }
+}
+
+impl Add<usize> for CharOffset {
+    type Output = Self;
+    fn add(self, rhs: usize) -> Self {
+        Self(self.0 + rhs)
+    }
+}
+
+impl Sub<usize> for CharOffset {
+    type Output = Self;
+    fn sub(self, rhs: usize) -> Self {
+        Self(self.0 - rhs)
+    }
+}
+
+impl fmt::Display for CharOffset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// Unique identifier for an [`Anchor`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Reflect)]
+#[reflect(Debug, PartialEq)]
+#[repr(transparent)]
+pub struct AnchorId(pub u64);
+
+/// Monotonic buffer edit revision for lazy anchor adjustment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Reflect)]
+#[reflect(Default, Debug, PartialEq)]
+#[repr(transparent)]
+pub struct EditVersion(pub u64);
+
+impl EditVersion {
+    pub const ZERO: Self = Self(0);
+}
+
 /// Determines how an anchor behaves when text is inserted exactly at its position.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Reflect)]
+#[reflect(Default, Debug, PartialEq)]
 pub enum AnchorBias {
     #[default]
     Left,
     Right,
 }
 
+impl PartialOrd for AnchorBias {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for AnchorBias {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        match (self, other) {
+            (AnchorBias::Left, AnchorBias::Right) => core::cmp::Ordering::Less,
+            (AnchorBias::Right, AnchorBias::Left) => core::cmp::Ordering::Greater,
+            _ => core::cmp::Ordering::Equal,
+        }
+    }
+}
+
 /// Edit-resilient position: adjusts automatically when text is inserted or
-/// deleted around it. Use for cursors, selection bounds, LSP diagnostic marks,
-/// or any position that must survive edits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// deleted around it. Value equality compares `(offset, bias)`.
+#[derive(Clone, Copy, Debug, Eq, Reflect)]
+#[reflect(Debug)]
 pub struct Anchor {
-    pub id: u64,
-    pub offset: usize,
+    pub id: AnchorId,
+    pub offset: CharOffset,
     pub bias: AnchorBias,
     /// Buffer version when last updated; stale if edits occurred since.
-    pub version: u64,
+    pub version: EditVersion,
+}
+
+impl PartialEq for Anchor {
+    fn eq(&self, other: &Self) -> bool {
+        self.offset == other.offset && self.bias == other.bias
+    }
+}
+
+impl Hash for Anchor {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.offset.hash(state);
+        self.bias.hash(state);
+    }
 }
 
 impl Anchor {
-    pub fn new(offset: usize, bias: AnchorBias) -> Self {
+    pub fn new(offset: impl Into<CharOffset>, bias: AnchorBias) -> Self {
         Self {
-            id: ANCHOR_ID_COUNTER.fetch_add(1, Ordering::Relaxed),
-            offset,
+            id: AnchorId(ANCHOR_ID_COUNTER.fetch_add(1, Ordering::Relaxed)),
+            offset: offset.into(),
             bias,
-            version: 0,
+            version: EditVersion::ZERO,
         }
     }
 
-    pub fn at(offset: usize) -> Self {
+    pub fn at(offset: impl Into<CharOffset>) -> Self {
         Self::new(offset, AnchorBias::Left)
     }
 
-    pub fn at_right(offset: usize) -> Self {
+    pub fn at_right(offset: impl Into<CharOffset>) -> Self {
         Self::new(offset, AnchorBias::Right)
     }
 }
 
 impl Default for Anchor {
     fn default() -> Self {
-        Self::at(0)
+        Self::at(CharOffset::ZERO)
     }
 }
 
 impl PartialOrd for Anchor {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 
 impl Ord for Anchor {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
         self.offset
             .cmp(&other.offset)
             .then_with(|| self.bias.cmp(&other.bias))
     }
 }
 
-impl PartialOrd for AnchorBias {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
+/// Validation failure returned by [`TextEdit::try_delete`] / [`TextEdit::try_replace`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum InvalidTextEditError {
+    #[error("edit start {start} exceeds old_end {old_end}")]
+    InvertedRange {
+        start: CharOffset,
+        old_end: CharOffset,
+    },
 }
 
-impl Ord for AnchorBias {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        // Left bias comes before Right bias at the same position
-        match (self, other) {
-            (AnchorBias::Left, AnchorBias::Right) => std::cmp::Ordering::Less,
-            (AnchorBias::Right, AnchorBias::Left) => std::cmp::Ordering::Greater,
-            _ => std::cmp::Ordering::Equal,
-        }
-    }
+/// Semantic kind of a [`TextEdit`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextEditKind {
+    Insert,
+    Delete,
+    Replace,
+    NoOp,
 }
 
-/// A text edit operation for anchor adjustment.
-#[derive(Clone, Debug)]
+/// A validated text edit operation (`start <= old_end` and `start <= new_end`)
+/// for adjusting [`Anchor`] and [`Selection`](crate::selection::Selection) offsets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
+#[reflect(Debug, PartialEq)]
 pub struct TextEdit {
-    /// Character offset where the edit begins
-    pub start: usize,
-    /// Character offset of the old end (> start for deletions)
-    pub old_end: usize,
-    /// Character offset of the new end (> start for insertions)
-    pub new_end: usize,
+    start: CharOffset,
+    old_end: CharOffset,
+    new_end: CharOffset,
 }
 
 impl TextEdit {
-    pub fn insert(position: usize, length: usize) -> Self {
+    /// Pure insertion of `length` chars at `position`.
+    pub fn insert(position: impl Into<CharOffset>, length: usize) -> Self {
+        let pos = position.into();
         Self {
-            start: position,
-            old_end: position,
-            new_end: position + length,
+            start: pos,
+            old_end: pos,
+            new_end: CharOffset(pos.0.saturating_add(length)),
         }
     }
 
-    pub fn delete(start: usize, end: usize) -> Self {
-        Self {
+    /// Validated deletion of `[start, end)`.
+    pub fn try_delete(
+        start: impl Into<CharOffset>,
+        end: impl Into<CharOffset>,
+    ) -> Result<Self, InvalidTextEditError> {
+        let start = start.into();
+        let end = end.into();
+        if start > end {
+            return Err(InvalidTextEditError::InvertedRange {
+                start,
+                old_end: end,
+            });
+        }
+        Ok(Self {
             start,
             old_end: end,
+            new_end: start,
+        })
+    }
+
+    /// Deletion of `[start, end)` (panics in debug if `start > end`, clamps to `start`).
+    pub fn delete(start: impl Into<CharOffset>, end: impl Into<CharOffset>) -> Self {
+        let start = start.into();
+        let end = end.into();
+        Self {
+            start,
+            old_end: end.max(start),
             new_end: start,
         }
     }
 
-    pub fn replace(start: usize, old_end: usize, new_length: usize) -> Self {
+    /// Validated replacement of `[start, old_end)` with `new_length` chars.
+    pub fn try_replace(
+        start: impl Into<CharOffset>,
+        old_end: impl Into<CharOffset>,
+        new_length: usize,
+    ) -> Result<Self, InvalidTextEditError> {
+        let start = start.into();
+        let old_end = old_end.into();
+        if start > old_end {
+            return Err(InvalidTextEditError::InvertedRange { start, old_end });
+        }
+        Ok(Self {
+            start,
+            old_end,
+            new_end: CharOffset(start.0.saturating_add(new_length)),
+        })
+    }
+
+    /// Replacement of `[start, old_end)` with `new_length` chars.
+    pub fn replace(
+        start: impl Into<CharOffset>,
+        old_end: impl Into<CharOffset>,
+        new_length: usize,
+    ) -> Self {
+        let start = start.into();
+        let old_end = old_end.into().max(start);
         Self {
             start,
             old_end,
-            new_end: start + new_length,
+            new_end: CharOffset(start.0.saturating_add(new_length)),
         }
     }
 
+    pub const fn start(&self) -> CharOffset {
+        self.start
+    }
+
+    pub const fn old_end(&self) -> CharOffset {
+        self.old_end
+    }
+
+    pub const fn new_end(&self) -> CharOffset {
+        self.new_end
+    }
+
     pub fn delta(&self) -> isize {
-        self.new_end as isize - self.old_end as isize
+        self.new_end.0 as isize - self.old_end.0 as isize
+    }
+
+    pub fn kind(&self) -> TextEditKind {
+        match (self.old_end > self.start, self.new_end > self.start) {
+            (false, true) => TextEditKind::Insert,
+            (true, false) => TextEditKind::Delete,
+            (true, true) => TextEditKind::Replace,
+            (false, false) => TextEditKind::NoOp,
+        }
     }
 
     pub fn is_insertion(&self) -> bool {
-        self.start == self.old_end && self.new_end > self.start
+        self.kind() == TextEditKind::Insert
     }
 
     pub fn is_deletion(&self) -> bool {
-        self.old_end > self.start && self.new_end == self.start
+        self.kind() == TextEditKind::Delete
     }
 }
 
 /// Tracks anchors and batch-updates them when text edits occur.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Reflect)]
+#[reflect(Default, Debug)]
 pub struct AnchorSet {
-    /// Sorted by offset for efficient range queries
     anchors: Vec<Anchor>,
     pending_edits: Vec<TextEdit>,
-    version: u64,
+    version: EditVersion,
 }
 
 impl AnchorSet {
@@ -143,7 +317,7 @@ impl AnchorSet {
         Self::default()
     }
 
-    pub fn insert(&mut self, mut anchor: Anchor) -> u64 {
+    pub fn insert(&mut self, mut anchor: Anchor) -> AnchorId {
         anchor.version = self.version;
         let id = anchor.id;
 
@@ -157,29 +331,26 @@ impl AnchorSet {
         id
     }
 
-    pub fn anchor_at(&mut self, offset: usize, bias: AnchorBias) -> Anchor {
+    pub fn anchor_at(&mut self, offset: impl Into<CharOffset>, bias: AnchorBias) -> Anchor {
         let anchor = Anchor::new(offset, bias);
         self.insert(anchor);
         anchor
     }
 
-    pub fn remove(&mut self, id: u64) -> Option<Anchor> {
-        if let Some(pos) = self.anchors.iter().position(|a| a.id == id) {
-            Some(self.anchors.remove(pos))
-        } else {
-            None
-        }
+    pub fn remove(&mut self, id: AnchorId) -> Option<Anchor> {
+        let pos = self.anchors.iter().position(|a| a.id == id)?;
+        Some(self.anchors.remove(pos))
     }
 
-    pub fn get(&self, id: u64) -> Option<&Anchor> {
+    pub fn get(&self, id: AnchorId) -> Option<&Anchor> {
         self.anchors.iter().find(|a| a.id == id)
     }
 
-    pub fn get_mut(&mut self, id: u64) -> Option<&mut Anchor> {
+    pub fn get_mut(&mut self, id: AnchorId) -> Option<&mut Anchor> {
         self.anchors.iter_mut().find(|a| a.id == id)
     }
 
-    pub fn resolve(&self, anchor: &Anchor) -> usize {
+    pub fn resolve(&self, anchor: &Anchor) -> CharOffset {
         let mut offset = anchor.offset;
 
         for edit in &self.pending_edits {
@@ -191,7 +362,7 @@ impl AnchorSet {
 
     pub fn record_edit(&mut self, edit: TextEdit) {
         self.pending_edits.push(edit);
-        self.version += 1;
+        self.version.0 += 1;
     }
 
     pub fn apply_pending_edits(&mut self) {
@@ -199,10 +370,13 @@ impl AnchorSet {
             return;
         }
 
-        let base_version = self.version - self.pending_edits.len() as u64;
+        let base_version = self
+            .version
+            .0
+            .saturating_sub(self.pending_edits.len() as u64);
         for anchor in &mut self.anchors {
             for (i, edit) in self.pending_edits.iter().enumerate() {
-                if anchor.version <= base_version + i as u64 {
+                if anchor.version.0 <= base_version + i as u64 {
                     anchor.offset = Self::adjust_offset(anchor.offset, anchor.bias, edit);
                 }
             }
@@ -210,11 +384,15 @@ impl AnchorSet {
         }
 
         self.pending_edits.clear();
-
-        self.anchors.sort_by_key(|a| (a.offset, a.bias));
+        self.anchors.sort();
     }
 
-    pub fn adjust_offset(offset: usize, bias: AnchorBias, edit: &TextEdit) -> usize {
+    pub fn adjust_offset(
+        offset: impl Into<CharOffset>,
+        bias: AnchorBias,
+        edit: &TextEdit,
+    ) -> CharOffset {
+        let offset = offset.into();
         if offset < edit.start {
             offset
         } else if offset == edit.start && edit.is_insertion() {
@@ -223,14 +401,12 @@ impl AnchorSet {
                 AnchorBias::Right => edit.new_end,
             }
         } else if offset > edit.old_end || (offset == edit.old_end && edit.old_end > edit.start) {
-            let delta = edit.delta();
-            if delta < 0 {
-                offset.saturating_sub((-delta) as usize)
+            if edit.new_end.0 >= edit.old_end.0 {
+                CharOffset(offset.0.saturating_add(edit.new_end.0 - edit.old_end.0))
             } else {
-                offset + delta as usize
+                CharOffset(offset.0.saturating_sub(edit.old_end.0 - edit.new_end.0))
             }
         } else {
-            // Anchor falls strictly inside the deleted/replaced span; collapse to edit start.
             edit.start
         }
     }
@@ -252,13 +428,19 @@ impl AnchorSet {
         self.anchors.iter()
     }
 
-    pub fn anchors_in_range(&self, start: usize, end: usize) -> impl Iterator<Item = &Anchor> {
+    pub fn anchors_in_range(
+        &self,
+        start: impl Into<CharOffset>,
+        end: impl Into<CharOffset>,
+    ) -> impl Iterator<Item = &Anchor> {
+        let start = start.into();
+        let end = end.into();
         self.anchors
             .iter()
             .filter(move |a| a.offset >= start && a.offset <= end)
     }
 
-    pub fn version(&self) -> u64 {
+    pub fn version(&self) -> EditVersion {
         self.version
     }
 }
@@ -269,22 +451,45 @@ mod tests {
 
     #[test]
     fn adjust_offset_handles_replacement_old_end() {
-        let edit = TextEdit::replace(1, 4, 6); // old [1..4) -> new [1..7)
-        assert_eq!(AnchorSet::adjust_offset(0, AnchorBias::Left, &edit), 0);
-        assert_eq!(AnchorSet::adjust_offset(2, AnchorBias::Left, &edit), 1);
-        assert_eq!(AnchorSet::adjust_offset(4, AnchorBias::Left, &edit), 7);
-        assert_eq!(AnchorSet::adjust_offset(6, AnchorBias::Left, &edit), 9);
+        let edit = TextEdit::replace(1usize, 4usize, 6); // old [1..4) -> new [1..7)
+        assert_eq!(
+            AnchorSet::adjust_offset(0usize, AnchorBias::Left, &edit),
+            CharOffset(0)
+        );
+        assert_eq!(
+            AnchorSet::adjust_offset(2usize, AnchorBias::Left, &edit),
+            CharOffset(1)
+        );
+        assert_eq!(
+            AnchorSet::adjust_offset(4usize, AnchorBias::Left, &edit),
+            CharOffset(7)
+        );
+        assert_eq!(
+            AnchorSet::adjust_offset(6usize, AnchorBias::Left, &edit),
+            CharOffset(9)
+        );
     }
 
     #[test]
     fn apply_pending_edits_does_not_double_adjust_newly_inserted_anchors() {
         let mut set = AnchorSet::new();
-        let old_id = set.anchor_at(5, AnchorBias::Left).id;
-        set.record_edit(TextEdit::insert(0, 3));
-        let new_id = set.anchor_at(8, AnchorBias::Left).id;
+        let old_id = set.anchor_at(5usize, AnchorBias::Left).id;
+        set.record_edit(TextEdit::insert(0usize, 3));
+        let new_id = set.anchor_at(8usize, AnchorBias::Left).id;
         set.apply_pending_edits();
 
-        assert_eq!(set.get(old_id).unwrap().offset, 8);
-        assert_eq!(set.get(new_id).unwrap().offset, 8);
+        assert_eq!(set.get(old_id).unwrap().offset, CharOffset(8));
+        assert_eq!(set.get(new_id).unwrap().offset, CharOffset(8));
+    }
+
+    #[test]
+    fn try_delete_rejects_inverted_range() {
+        assert_eq!(
+            TextEdit::try_delete(5usize, 2usize).unwrap_err(),
+            InvalidTextEditError::InvertedRange {
+                start: CharOffset(5),
+                old_end: CharOffset(2),
+            }
+        );
     }
 }

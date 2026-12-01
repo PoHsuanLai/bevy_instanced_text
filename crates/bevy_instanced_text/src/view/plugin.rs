@@ -1,169 +1,78 @@
-//! Text view plugin — registers layout production and GPU batch rendering for
-//! `InstancedText<T>` entities.
-//!
-//! [`InstancedTextPlugin`] sets up the core rendering infrastructure.
-//! [`TextContentPlugin<T>`] registers `produce_layouts::<T>` for a specific
-//! content type — add one per `T` you use. [`InstancedTextPlugins`] bundles
-//! everything including `String` content support.
+//! Text view plugin — registers measurement, layout production, and GPU
+//! batch synchronization for [`InstancedText<T>`](super::text::InstancedText) entities.
 
-use std::marker::PhantomData;
+use core::marker::PhantomData;
 
 use bevy::app::{PluginGroup, PluginGroupBuilder};
 use bevy::camera::visibility::VisibilitySystems;
 use bevy::math::Affine2;
 use bevy::prelude::*;
-use bevy::text::{RemSize, TextLayout};
+use bevy::text::TextLayout;
 use bevy::ui::{
-    CalculatedClip, ComputedNode, ComputedUiRenderTargetInfo, ComputedUiTargetCamera, ContentSize,
-    Measure, MeasureArgs, NodeMeasure, ScrollPosition, UiSystems, ui_transform::UiGlobalTransform,
+    CalculatedClip, ComputedNode, ComputedUiRenderTargetInfo, ComputedUiTargetCamera,
+    ScrollPosition, UiSystems, ui_transform::UiGlobalTransform,
 };
 
-use super::font::{MonoCellWidth, MonoFontFaces, font_size_px_with, resolve_line_height_with};
-use super::measurement::LayoutTuning;
-use super::overlay::{TextOverlays, TextUnderlays};
-use super::pipeline::DisplayLayout;
-use super::render::{BatchTransform, GlyphBatchComponent, render_layout};
-use super::text::{ContentMetrics, InstancedText, TextContent};
-use super::text_access::{LayoutProduceSet, produce_layouts};
-use super::text_style::{HiddenLines, TextBounds};
+use super::display_layout::DisplayLayout;
+use super::font::{MonoCellWidth, MonoFontFaces, font_size_px_with};
+use super::layout_produce::{TextLayoutSystems, produce_layouts};
+use super::measurement::{LayoutTuning, measure_text_buffer};
+use super::overlay::{RowRect, RowSpanX, RowVertical, TextOverlays, TextUnderlays};
+use super::render::{
+    BatchDrawData, BatchTier, FontFaces, GlyphBatch, PreparedBatch, TextBatchContext,
+    build_layout_glyph_batches, build_overlay_batches,
+};
+#[cfg(test)]
+use super::text::InstancedText;
+use super::text::{ContentMetrics, TextContent};
+use super::text_style::TextWrap;
 use crate::gpu::{
-    BevyTextParams, GlyphAtlas, GlyphAtlasPlugin, InstancedTextRenderPlugin, atlas_ready,
+    AtlasGeneration, BevyTextParams, GlyphAtlas, GlyphAtlasPlugin, InstancedTextRenderPlugin,
+    SolidQuadTexture,
 };
-pub use bevy::text::{TextBackgroundColor, TextColor};
+pub use bevy::text::TextColor;
 
-/// Contains `update_text_views`. Order downstream `.after(TextViewRenderSet)`.
+/// System set for syncing text view GPU batches. Order downstream `.after(TextViewRenderSystems)`.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub struct TextViewRenderSet;
+pub struct TextViewRenderSystems;
 
-/// Taffy `Measure` reporting an `InstancedText`'s intrinsic size so flex
-/// containers can size `width: auto` / `height: auto` nodes cleanly.
-#[derive(Clone)]
-struct InstancedTextMeasure {
-    intrinsic_height: f32,
-    max_content_width: f32,
-    min_content_width: f32,
-    line_height: f32,
-    cell_px: f32,
-    indent_px: f32,
-    wrap_width: Option<f32>,
-    wrap_enabled: bool,
-    visible_lines: usize,
-    /// Per-visible-line display width in monospace cells (tabs expanded to 4),
-    /// populated when wrapping is enabled and line count is modest.
-    line_cells: Option<std::sync::Arc<Vec<u32>>>,
-    total_cells: usize,
-}
-
-impl Measure for InstancedTextMeasure {
-    fn measure(&mut self, args: MeasureArgs<'_>) -> Vec2 {
-        use bevy::ui::AvailableSpace;
-        let width = args
-            .known_width
-            .unwrap_or_else(|| match args.available_width {
-                AvailableSpace::Definite(w) => w.min(self.max_content_width),
-                AvailableSpace::MinContent => self.min_content_width,
-                AvailableSpace::MaxContent => self.max_content_width,
-            });
-        let height = args.known_height.unwrap_or_else(|| {
-            if !self.wrap_enabled || self.line_height <= 0.0 {
-                return self.intrinsic_height;
-            }
-            let budget_px = args
-                .known_width
-                .or(self.wrap_width)
-                .or(match args.available_width {
-                    AvailableSpace::Definite(w) => Some(w),
-                    _ => None,
-                });
-            let Some(budget_px) = budget_px.filter(|w| w.is_finite() && *w > 0.0) else {
-                return self.intrinsic_height;
-            };
-            let cell_px = self.cell_px.max(1.0);
-            let cols = (budget_px / cell_px).max(1.0) as usize;
-            let indent_cols = (self.indent_px / cell_px).max(0.0).floor() as usize;
-            let cont_cols = cols.saturating_sub(indent_cols).max(1);
-            let total_rows: usize = match &self.line_cells {
-                Some(lines) => lines
-                    .iter()
-                    .map(|&c| {
-                        let c = c as usize;
-                        if c <= cols {
-                            1
-                        } else {
-                            1 + (c - cols).div_ceil(cont_cols)
-                        }
-                    })
-                    .sum(),
-                None => self.total_cells.div_ceil(cols).max(self.visible_lines),
-            };
-            self.line_height * total_rows.max(1) as f32
-        });
-        Vec2::new(width, height)
-    }
-}
-
-fn line_display_cells(trimmed: &str) -> usize {
-    trimmed.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum()
-}
-
-fn intrinsic_widths<T: TextContent>(
-    buffer: &T,
-    cell_px: f32,
-    hidden: Option<&HiddenLines>,
-    collect_line_cells: bool,
-) -> (f32, f32, usize, Option<Vec<u32>>, usize) {
-    let mut max_chars = 0usize;
-    let mut min_chars = 0usize;
-    let mut visible_lines = 0usize;
-    let mut total_cells = 0usize;
-    let mut line_cells = if collect_line_cells {
-        Some(Vec::new())
-    } else {
-        None
-    };
-
-    let mut measure_line = |idx: usize, trimmed: &str| {
-        if hidden.is_some_and(|h| !h.is_visible(idx)) {
-            return;
-        }
-        visible_lines += 1;
-        let cells = line_display_cells(trimmed);
-        total_cells += cells;
-        max_chars = max_chars.max(cells);
-        if let Some(ref mut list) = line_cells {
-            list.push(cells as u32);
-        }
-        for word in trimmed.split([' ', '\t']) {
-            min_chars = min_chars.max(word.chars().count());
-        }
-    };
-
-    match buffer.as_contiguous_str() {
-        Some(body) => {
-            for (idx, trimmed) in body.split('\n').enumerate() {
-                measure_line(idx, trimmed);
-            }
-        }
-        None => {
-            for i in 0..buffer.line_count() {
-                let line = buffer.line(i);
-                measure_line(i, line.strip_suffix('\n').unwrap_or(&line));
-            }
-        }
-    }
-    (
-        max_chars as f32 * cell_px,
-        min_chars as f32 * cell_px,
-        visible_lines.max(1),
-        line_cells,
-        total_cells,
-    )
-}
-
-/// Links a text view to its batch rendering entities. Managed by `update_text_views`.
+/// Relationship placed on spawned batch entities pointing back to their owning text view.
 #[derive(Component, Reflect)]
+#[relationship(relationship_target = TextViewBatches)]
 #[reflect(Component)]
-pub struct TextViewBatchEntity(pub Vec<Entity>);
+pub struct BatchOf(#[entities] pub Entity);
+
+/// Target relationship component automatically maintained on a text view entity
+/// listing all active batch entities spawned for it. Despawning the text view
+/// automatically despawns all linked batch entities.
+#[derive(Component, Reflect)]
+#[relationship_target(relationship = BatchOf, linked_spawn)]
+#[reflect(Component)]
+pub struct TextViewBatches(#[entities] Vec<Entity>);
+
+impl TextViewBatches {
+    pub fn entities(&self) -> &[Entity] {
+        &self.0
+    }
+}
+
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Reflect)]
+#[reflect(Component, Debug, PartialEq)]
+enum ManagedBatchLayer {
+    UserUnderlay,
+    LayoutText,
+    UserOverlay,
+}
+
+impl ManagedBatchLayer {
+    const fn base_sub_order(self) -> f32 {
+        match self {
+            ManagedBatchLayer::UserUnderlay => 0.000,
+            ManagedBatchLayer::LayoutText => 0.010,
+            ManagedBatchLayer::UserOverlay => 0.020,
+        }
+    }
+}
 
 /// Registers `measure_text_buffer::<T>` and `produce_layouts::<T>` for a
 /// specific [`TextContent`] type.
@@ -182,8 +91,7 @@ impl<T: TextContent> Plugin for TextContentPlugin<T> {
             (
                 measure_text_buffer::<T>.in_set(UiSystems::Content),
                 produce_layouts::<T>
-                    .run_if(atlas_ready)
-                    .in_set(LayoutProduceSet)
+                    .in_set(TextLayoutSystems)
                     .after(UiSystems::Layout)
                     .after(bevy::text::load_font_assets_into_font_collection),
             ),
@@ -191,117 +99,7 @@ impl<T: TextContent> Plugin for TextContentPlugin<T> {
     }
 }
 
-#[derive(bevy::ecs::query::QueryData)]
-#[query_data(mutable)]
-struct MeasureRow<T: TextContent> {
-    entity: Entity,
-    content_size: &'static mut ContentSize,
-    buffer: &'static InstancedText<T>,
-    line_height: &'static bevy::text::LineHeight,
-    font: &'static TextFont,
-    mono: &'static MonoCellWidth,
-    bounds: Option<&'static super::text_style::TextBounds>,
-    text_layout: Option<&'static TextLayout>,
-    hidden: Option<&'static HiddenLines>,
-    target_info: Option<&'static ComputedUiRenderTargetInfo>,
-}
-
-type MeasureChanged<T> = Or<(
-    Changed<InstancedText<T>>,
-    Changed<bevy::text::LineHeight>,
-    Changed<TextFont>,
-    Changed<MonoCellWidth>,
-    Changed<super::text_style::TextBounds>,
-    Changed<TextLayout>,
-    Changed<HiddenLines>,
-    Changed<ComputedUiRenderTargetInfo>,
-    Added<ContentSize>,
-)>;
-
-type MeasureQuerySet<'w, 's, T> = ParamSet<
-    'w,
-    's,
-    (
-        Query<'static, 'static, MeasureRow<T>, MeasureChanged<T>>,
-        Query<'static, 'static, MeasureRow<T>>,
-    ),
->;
-
-fn measure_text_buffer<T: TextContent>(
-    mut queries: MeasureQuerySet<T>,
-    mut removed_bounds: RemovedComponents<super::text_style::TextBounds>,
-    mut removed_layout: RemovedComponents<TextLayout>,
-    mut removed_hidden: RemovedComponents<HiddenLines>,
-    rem_size: Option<Res<RemSize>>,
-) {
-    let rem = rem_size.as_deref().copied().unwrap_or_default();
-    let rem_changed = rem_size.as_ref().is_some_and(|r| r.is_changed());
-
-    let apply = |mut row: MeasureRowItem<'_, '_, T>| {
-        let viewport_logical = row
-            .target_info
-            .map(|i| i.logical_size())
-            .unwrap_or(Vec2::new(1280.0, 720.0));
-        let lh =
-            resolve_line_height_with(*row.line_height, row.font.font_size, viewport_logical, rem);
-        let bounds = row.bounds.copied().unwrap_or_default();
-        let wrap_enabled = row
-            .text_layout
-            .is_none_or(|tl| !matches!(tl.linebreak, bevy::text::LineBreak::NoWrap));
-        let collect_cells = wrap_enabled && row.buffer.line_count() <= 8192;
-        let (max_content_width, min_content_width, visible_lines, line_cells, total_cells) =
-            intrinsic_widths(&**row.buffer, row.mono.px, row.hidden, collect_cells);
-        row.content_size
-            .set(NodeMeasure::Custom(Box::new(InstancedTextMeasure {
-                intrinsic_height: lh * visible_lines as f32,
-                max_content_width,
-                min_content_width,
-                line_height: lh,
-                cell_px: row.mono.px,
-                indent_px: bounds.indent_px,
-                wrap_width: bounds.width,
-                wrap_enabled,
-                visible_lines,
-                line_cells: line_cells.map(std::sync::Arc::new),
-                total_cells,
-            })));
-    };
-
-    if rem_changed {
-        removed_bounds.clear();
-        removed_layout.clear();
-        removed_hidden.clear();
-        for row in queries.p1().iter_mut() {
-            apply(row);
-        }
-        return;
-    }
-
-    let mut dirty_removed: Vec<Entity> = removed_bounds
-        .read()
-        .chain(removed_layout.read())
-        .chain(removed_hidden.read())
-        .collect();
-    dirty_removed.sort_unstable();
-    dirty_removed.dedup();
-
-    let mut applied = bevy::platform::collections::HashSet::<Entity>::default();
-    for row in queries.p0().iter_mut() {
-        applied.insert(row.entity);
-        apply(row);
-    }
-    let mut all_q = queries.p1();
-    for entity in dirty_removed {
-        if applied.contains(&entity) {
-            continue;
-        }
-        if let Ok(row) = all_q.get_mut(entity) {
-            apply(row);
-        }
-    }
-}
-
-/// Registers the core instanced text rendering systems and `TextContentPlugin<String>`.
+/// Registers core instanced text rendering systems and `TextContentPlugin<String>`.
 #[derive(Default)]
 pub struct InstancedTextPlugin;
 
@@ -310,10 +108,15 @@ impl Plugin for InstancedTextPlugin {
         app.register_type::<LayoutTuning>()
             .register_type::<MonoFontFaces>()
             .register_type::<MonoCellWidth>()
-            .register_type::<super::overlay::RectOverlay>()
-            .register_type::<super::overlay::RowVertical>()
-            .register_type::<TextBounds>()
-            .register_type::<TextViewBatchEntity>()
+            .register_type::<RowRect>()
+            .register_type::<RowSpanX>()
+            .register_type::<RowVertical>()
+            .register_type::<TextWrap>()
+            .register_type::<BatchOf>()
+            .register_type::<TextViewBatches>()
+            .register_type::<ManagedBatchLayer>()
+            .register_type::<BatchDrawData>()
+            .register_type::<BatchTier>()
             .register_type::<TextUnderlays>()
             .register_type::<TextOverlays>()
             .register_type::<ContentMetrics>();
@@ -324,10 +127,10 @@ impl Plugin for InstancedTextPlugin {
 
         app.add_systems(
             PostUpdate,
-            update_text_views
-                .run_if(atlas_ready)
-                .in_set(TextViewRenderSet)
-                .after(LayoutProduceSet)
+            sync_text_views
+                .run_if(resource_exists::<SolidQuadTexture>)
+                .in_set(TextViewRenderSystems)
+                .after(TextLayoutSystems)
                 .after(UiSystems::PostLayout)
                 .after(UiSystems::Stack)
                 .after(VisibilitySystems::VisibilityPropagate),
@@ -335,8 +138,7 @@ impl Plugin for InstancedTextPlugin {
     }
 }
 
-/// Full bundle: [`GlyphAtlasPlugin`] + [`InstancedTextRenderPlugin`]
-/// + [`InstancedTextPlugin`].
+/// Full bundle: [`GlyphAtlasPlugin`] + [`InstancedTextRenderPlugin`] + [`InstancedTextPlugin`].
 pub struct InstancedTextPlugins;
 
 impl PluginGroup for InstancedTextPlugins {
@@ -348,9 +150,8 @@ impl PluginGroup for InstancedTextPlugins {
     }
 }
 
-/// The per-text-view columns `update_text_views` reads.
 #[derive(bevy::ecs::query::QueryData)]
-pub struct TextViewRow {
+pub(crate) struct TextViewQuery {
     entity: Entity,
     scroll: Ref<'static, ScrollPosition>,
     computed: Ref<'static, ComputedNode>,
@@ -360,46 +161,52 @@ pub struct TextViewRow {
     clip: Option<Ref<'static, CalculatedClip>>,
     target_cam: Option<Ref<'static, ComputedUiTargetCamera>>,
     font: Ref<'static, TextFont>,
-    faces_cfg: Ref<'static, MonoFontFaces>,
+    faces_cfg: Option<Ref<'static, MonoFontFaces>>,
     text_layout: Option<Ref<'static, TextLayout>>,
     layout: Ref<'static, DisplayLayout>,
     underlays: Ref<'static, TextUnderlays>,
     overlays: Ref<'static, TextOverlays>,
-    batch_entity: Option<&'static TextViewBatchEntity>,
+    batches: Option<&'static TextViewBatches>,
     inherited_vis: Ref<'static, InheritedVisibility>,
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
-pub struct BatchCleanup<'w, 's> {
-    entities: &'w bevy::ecs::entity::Entities,
-    prev_batch_q: Query<'w, 's, &'static TextViewBatchEntity, Without<DisplayLayout>>,
+pub(crate) struct BatchSyncState<'w, 's> {
+    prev_batches_q: Query<'w, 's, &'static TextViewBatches, Without<DisplayLayout>>,
+    batch_layer_q: Query<'w, 's, (Entity, &'static ManagedBatchLayer, &'static BatchDrawData)>,
     removed_layouts: RemovedComponents<'w, 's, DisplayLayout>,
     removed_clips: RemovedComponents<'w, 's, CalculatedClip>,
+    removed_faces: RemovedComponents<'w, 's, MonoFontFaces>,
 }
 
-pub fn update_text_views(
+/// Synchronize main-world batch entities for every text view with a [`DisplayLayout`].
+///
+/// Updates layers incrementally:
+/// - Transform/clip/camera changes update [`BatchDrawData`] on existing batch entities without rebuilding vertex instances.
+/// - [`TextOverlays`] / [`TextUnderlays`] changes only rebuild their respective layer.
+/// - Layout/font/style changes rebuild text glyph batches (and positional overlays).
+pub(crate) fn sync_text_views(
     mut commands: Commands,
-    text_views: Query<TextViewRow, With<DisplayLayout>>,
-    mut cleanup: BatchCleanup,
+    text_views: Query<TextViewQuery, With<DisplayLayout>>,
+    sync_state: BatchSyncState,
+    solid: Res<SolidQuadTexture>,
     mut atlas: ResMut<GlyphAtlas>,
     mut text_params: BevyTextParams,
-    mut last_atlas_gen: Local<u64>,
+    mut last_atlas_gen: Local<AtlasGeneration>,
 ) {
-    let _span = bevy::prelude::info_span!("update_text_views").entered();
+    let _span = bevy::prelude::info_span!("sync_text_views").entered();
+    let mut sync_state = sync_state;
 
-    for removed in cleanup.removed_layouts.read() {
+    for removed in sync_state.removed_layouts.read() {
         if text_views.contains(removed) {
             continue;
         }
-        if let Ok(batch_list) = cleanup.prev_batch_q.get(removed) {
-            for &batch_e in &batch_list.0 {
+        if let Ok(batches) = sync_state.prev_batches_q.get(removed) {
+            for &batch_e in batches.entities() {
                 if let Ok(mut ec) = commands.get_entity(batch_e) {
                     ec.despawn();
                 }
             }
-        }
-        if let Ok(mut ec) = commands.get_entity(removed) {
-            ec.remove::<TextViewBatchEntity>();
         }
     }
 
@@ -407,54 +214,47 @@ pub fn update_text_views(
         *last_atlas_gen != atlas.generation || text_params.rem_size.is_changed();
     *last_atlas_gen = atlas.generation;
 
-    let mut removed_clip_entities: Vec<Entity> = cleanup.removed_clips.read().collect();
+    let mut removed_clip_entities: Vec<Entity> = sync_state.removed_clips.read().collect();
     removed_clip_entities.sort_unstable();
     removed_clip_entities.dedup();
 
-    let mut env = text_params.as_env();
+    let mut removed_face_entities: Vec<Entity> = sync_state.removed_faces.read().collect();
+    removed_face_entities.sort_unstable();
+    removed_face_entities.dedup();
+
+    let mut env = text_params.borrow_env();
 
     for row in text_views.iter() {
         let clip_removed = removed_clip_entities.binary_search(&row.entity).is_ok();
-        let any_changed = atlas_invalidated
-            || clip_removed
-            || row.batch_entity.is_none()
+        let faces_removed = removed_face_entities.binary_search(&row.entity).is_ok();
+
+        let text_geometry_dirty = atlas_invalidated
+            || faces_removed
+            || row.batches.is_none()
             || row.layout.is_changed()
-            || row.underlays.is_changed()
-            || row.overlays.is_changed()
+            || row.computed.is_changed()
+            || row.font.is_changed()
+            || row.faces_cfg.as_ref().is_some_and(|f| f.is_changed())
+            || row.scroll.is_changed()
+            || row.text_layout.as_ref().is_some_and(|t| t.is_changed())
+            || row.target_info.as_ref().is_some_and(|t| t.is_changed());
+
+        let underlays_dirty = text_geometry_dirty || row.underlays.is_changed();
+        let overlays_dirty = text_geometry_dirty || row.overlays.is_changed();
+        let draw_data_dirty = clip_removed
             || row.ui_transform.is_changed()
             || row.inherited_vis.is_changed()
             || row.computed.is_changed()
             || row.stack_index.is_changed()
-            || row.font.is_changed()
-            || row.faces_cfg.is_changed()
-            || row.scroll.is_changed()
             || row.clip.as_ref().is_some_and(|c| c.is_changed())
-            || row.target_cam.as_ref().is_some_and(|c| c.is_changed())
-            || row.text_layout.as_ref().is_some_and(|t| t.is_changed())
-            || row.target_info.as_ref().is_some_and(|t| t.is_changed());
+            || row.target_cam.as_ref().is_some_and(|c| c.is_changed());
 
-        if !any_changed {
+        if !underlays_dirty && !text_geometry_dirty && !overlays_dirty && !draw_data_dirty {
             continue;
         }
 
         let tv_entity = row.entity;
-        let justify = row
-            .text_layout
-            .as_ref()
-            .map(|t| t.justify)
-            .unwrap_or_default();
-        let faces = super::render::FontFaces {
-            regular: row.font.font.clone(),
-            bold: row.faces_cfg.font_bold.clone(),
-            italic: row.faces_cfg.font_italic.clone(),
-            bold_italic: row.faces_cfg.font_bold_italic.clone(),
-            synthesis: row.faces_cfg.font_synthesis,
-        };
-
         let inv = row.computed.inverse_scale_factor();
-        let inset = row.computed.content_inset();
-        let content_start_x = inset.min_inset.x * inv;
-        let content_end_inset_x = inset.max_inset.x * inv;
         let scale = 1.0 / inv;
         let size_phys = row.computed.size();
         let ui_affine: Affine2 = **row.ui_transform;
@@ -462,137 +262,315 @@ pub fn update_text_views(
             * Affine2::from_translation(-0.5 * size_phys)
             * Affine2::from_scale(Vec2::splat(scale));
 
-        let viewport_logical = row
-            .target_info
-            .as_ref()
-            .map(|i| i.logical_size())
-            .unwrap_or_else(|| size_phys * inv);
-        let font_px = font_size_px_with(row.font.font_size, viewport_logical, env.rem_size);
-
-        let base_batch_transform = BatchTransform {
-            affine: [
-                composed.matrix2.x_axis.x,
-                composed.matrix2.y_axis.x,
-                composed.translation.x,
-                composed.matrix2.x_axis.y,
-                composed.matrix2.y_axis.y,
-                composed.translation.y,
-            ],
+        let base_draw_data = BatchDrawData {
+            affine: composed,
             clip: resolve_calculated_clip(row.clip.as_deref()),
             stack_index: row.stack_index.0,
             target_camera: row.target_cam.as_ref().and_then(|c| c.get()),
             sub_order: 0.0,
         };
+        // Batches are linked via `BatchOf`, not `ChildOf`, so Bevy's visibility
+        // propagation treats them as roots. Mirror the view's resolved visibility
+        // explicitly: `Visibility::Inherited` on a root would resolve to visible.
+        let target_visibility = BatchVisibility::from_view(row.inherited_vis.get());
 
-        let render_output = {
-            let _render_span = bevy::prelude::info_span!("render_layout").entered();
-            render_layout(
-                &row.layout,
-                &row.underlays.0,
-                &row.overlays.0,
-                &row.computed,
-                &mut atlas,
-                &mut env,
-                super::render::RenderContext {
-                    content_start_x,
-                    content_end_inset_x,
-                    horizontal_scroll_offset: row.scroll.x,
-                    font_size: font_px,
-                    faces,
-                    justify,
-                },
-            )
+        let existing_for_layer = |target_layer: ManagedBatchLayer| -> Vec<(Entity, BatchDrawData)> {
+            let Some(batches) = row.batches else {
+                return Vec::new();
+            };
+            batches
+                .entities()
+                .iter()
+                .filter_map(|&e| {
+                    sync_state
+                        .batch_layer_q
+                        .get(e)
+                        .ok()
+                        .filter(|(_, layer, _)| **layer == target_layer)
+                        .map(|(entity, _, draw_data)| (entity, *draw_data))
+                })
+                .collect()
         };
-        let batches = render_output.batches;
-        let prev_batches = row.batch_entity.map(|b| b.0.as_slice()).unwrap_or(&[]);
 
-        if batches.is_empty() {
-            for &batch_e in prev_batches {
-                if let Ok(mut ec) = commands.get_entity(batch_e) {
-                    ec.insert((Visibility::Hidden, InheritedVisibility::HIDDEN));
+        if !underlays_dirty && !text_geometry_dirty && !overlays_dirty {
+            // Pure transform/clip/visibility update — patch `BatchDrawData` in place.
+            if let Some(batches) = row.batches {
+                for &batch_e in batches.entities() {
+                    if let Ok((_, _, existing_dd)) = sync_state.batch_layer_q.get(batch_e) {
+                        commands.entity(batch_e).insert((
+                            BatchDrawData {
+                                sub_order: existing_dd.sub_order,
+                                ..base_draw_data
+                            },
+                            target_visibility.visibility,
+                            target_visibility.inherited,
+                        ));
+                    }
                 }
-            }
-            if row.batch_entity.is_none() {
-                commands
-                    .entity(tv_entity)
-                    .insert(TextViewBatchEntity(Vec::new()));
             }
             continue;
         }
 
-        const SUB_ORDER_STEP: f32 = 0.0001;
-        let target_inherited = if row.inherited_vis.get() {
-            InheritedVisibility::VISIBLE
-        } else {
-            InheritedVisibility::HIDDEN
-        };
+        let inset = row.computed.content_inset();
+        let content_start_x = inset.min_inset.x * inv;
+        let content_end_inset_x = inset.max_inset.x * inv;
 
-        let mut new_batch_entities = Vec::with_capacity(batches.len());
-        let batch_count = batches.len();
-        for (i, group) in batches.into_iter().enumerate() {
-            let batch_comp = GlyphBatchComponent {
-                instances: group.instances,
-                atlas_texture: group.texture,
-            };
-            let batch_transform = BatchTransform {
-                sub_order: i as f32 * SUB_ORDER_STEP,
-                ..base_batch_transform
-            };
+        if underlays_dirty {
+            let prepared = build_overlay_batches(
+                BatchTier::Below,
+                &row.underlays.0,
+                &row.layout,
+                &row.computed,
+                content_start_x,
+                content_end_inset_x,
+                row.scroll.x,
+                &solid,
+                env.font_atlas_set,
+            );
+            sync_layer_batches(
+                &mut commands,
+                tv_entity,
+                ManagedBatchLayer::UserUnderlay,
+                &existing_for_layer(ManagedBatchLayer::UserUnderlay),
+                prepared,
+                base_draw_data,
+                target_visibility,
+            );
+        } else if draw_data_dirty {
+            update_layer_draw_data(
+                &mut commands,
+                &existing_for_layer(ManagedBatchLayer::UserUnderlay),
+                base_draw_data,
+                target_visibility,
+            );
+        }
 
-            if let Some(&existing) = prev_batches
-                .get(i)
-                .filter(|&&e| cleanup.entities.contains(e))
-            {
-                commands.entity(existing).insert((
-                    batch_comp,
-                    batch_transform,
-                    Visibility::Inherited,
-                    target_inherited,
-                ));
-                new_batch_entities.push(existing);
+        if text_geometry_dirty {
+            let justify = row
+                .text_layout
+                .as_ref()
+                .map(|t| t.justify)
+                .unwrap_or_default();
+            let faces = match row.faces_cfg.as_deref() {
+                Some(cfg) => FontFaces {
+                    regular: row.font.font.clone(),
+                    bold: cfg.bold.clone(),
+                    italic: cfg.italic.clone(),
+                    bold_italic: cfg.bold_italic.clone(),
+                    synthesis: cfg.synthesis,
+                },
+                None => FontFaces::single(match &row.font.font {
+                    bevy::text::FontSource::Handle(h) => Some(h.clone()),
+                    _ => None,
+                }),
+            };
+            let faces = if matches!(row.font.font, bevy::text::FontSource::Handle(_)) {
+                faces
             } else {
-                let spawned = commands
-                    .spawn((
-                        batch_comp,
-                        batch_transform,
-                        Name::new("TextViewBatch"),
-                        Visibility::Inherited,
-                        target_inherited,
-                        ChildOf(tv_entity),
-                    ))
-                    .id();
-                new_batch_entities.push(spawned);
-            }
+                FontFaces {
+                    regular: row.font.font.clone(),
+                    ..faces
+                }
+            };
+            let viewport_logical = row
+                .target_info
+                .as_ref()
+                .map(|i| i.logical_size())
+                .unwrap_or_else(|| size_phys * inv);
+            let font_px = font_size_px_with(row.font.font_size, viewport_logical, env.rem_size);
+            let prepared = {
+                let _render_span =
+                    bevy::prelude::info_span!("build_layout_glyph_batches").entered();
+                build_layout_glyph_batches(
+                    &row.layout,
+                    &row.computed,
+                    &solid,
+                    &mut atlas,
+                    &mut env,
+                    &TextBatchContext {
+                        content_start_x,
+                        content_end_inset_x,
+                        horizontal_scroll_offset: row.scroll.x,
+                        font_size: font_px,
+                        faces,
+                        justify,
+                    },
+                )
+            };
+            sync_layer_batches(
+                &mut commands,
+                tv_entity,
+                ManagedBatchLayer::LayoutText,
+                &existing_for_layer(ManagedBatchLayer::LayoutText),
+                prepared,
+                base_draw_data,
+                target_visibility,
+            );
+        } else if draw_data_dirty {
+            update_layer_draw_data(
+                &mut commands,
+                &existing_for_layer(ManagedBatchLayer::LayoutText),
+                base_draw_data,
+                target_visibility,
+            );
         }
 
-        for &extra_e in prev_batches.iter().skip(batch_count) {
-            if let Ok(mut ec) = commands.get_entity(extra_e) {
-                ec.despawn();
-            }
-        }
-
-        if prev_batches != new_batch_entities.as_slice() {
-            commands
-                .entity(tv_entity)
-                .insert(TextViewBatchEntity(new_batch_entities));
+        if overlays_dirty {
+            let prepared = build_overlay_batches(
+                BatchTier::Above,
+                &row.overlays.0,
+                &row.layout,
+                &row.computed,
+                content_start_x,
+                content_end_inset_x,
+                row.scroll.x,
+                &solid,
+                env.font_atlas_set,
+            );
+            sync_layer_batches(
+                &mut commands,
+                tv_entity,
+                ManagedBatchLayer::UserOverlay,
+                &existing_for_layer(ManagedBatchLayer::UserOverlay),
+                prepared,
+                base_draw_data,
+                target_visibility,
+            );
+        } else if draw_data_dirty {
+            update_layer_draw_data(
+                &mut commands,
+                &existing_for_layer(ManagedBatchLayer::UserOverlay),
+                base_draw_data,
+                target_visibility,
+            );
         }
     }
 }
 
-/// Convert Bevy 0.20's `CalculatedClip` into a single viewport-local AABB `Rect`
-/// in physical pixels.
+/// Visibility components written onto every managed batch of a text view.
+#[derive(Clone, Copy)]
+struct BatchVisibility {
+    visibility: Visibility,
+    inherited: InheritedVisibility,
+}
+
+impl BatchVisibility {
+    fn from_view(visible: bool) -> Self {
+        if visible {
+            Self {
+                visibility: Visibility::Visible,
+                inherited: InheritedVisibility::VISIBLE,
+            }
+        } else {
+            Self {
+                visibility: Visibility::Hidden,
+                inherited: InheritedVisibility::HIDDEN,
+            }
+        }
+    }
+}
+
+fn update_layer_draw_data(
+    commands: &mut Commands,
+    existing: &[(Entity, BatchDrawData)],
+    base_draw_data: BatchDrawData,
+    target_visibility: BatchVisibility,
+) {
+    for &(entity, existing_dd) in existing {
+        commands.entity(entity).insert((
+            BatchDrawData {
+                sub_order: existing_dd.sub_order,
+                ..base_draw_data
+            },
+            target_visibility.visibility,
+            target_visibility.inherited,
+        ));
+    }
+}
+
+fn sync_layer_batches(
+    commands: &mut Commands,
+    tv_entity: Entity,
+    layer: ManagedBatchLayer,
+    existing: &[(Entity, BatchDrawData)],
+    prepared: Vec<PreparedBatch>,
+    base_draw_data: BatchDrawData,
+    target_visibility: BatchVisibility,
+) {
+    const SUB_ORDER_STEP: f32 = 0.0001;
+    let base_sub = layer.base_sub_order();
+    let count = prepared.len();
+
+    for (i, batch) in prepared.into_iter().enumerate() {
+        let batch_comp = GlyphBatch {
+            instances: batch.instances,
+            atlas_texture: batch.texture,
+        };
+        let draw_data = BatchDrawData {
+            sub_order: base_sub + i as f32 * SUB_ORDER_STEP,
+            ..base_draw_data
+        };
+
+        if let Some(&(existing_e, _)) = existing.get(i) {
+            commands.entity(existing_e).insert((
+                batch_comp,
+                draw_data,
+                target_visibility.visibility,
+                target_visibility.inherited,
+            ));
+        } else {
+            commands.spawn((
+                batch_comp,
+                draw_data,
+                layer,
+                Name::new("TextViewBatch"),
+                target_visibility.visibility,
+                target_visibility.inherited,
+                BatchOf(tv_entity),
+            ));
+        }
+    }
+
+    for &(extra_e, _) in existing.iter().skip(count) {
+        if let Ok(mut ec) = commands.get_entity(extra_e) {
+            ec.despawn();
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ClipResult {
+    Unclipped,
+    Rect(Rect),
+    FullyClipped,
+}
+
+impl ClipResult {
+    fn into_clip_rect(self) -> Option<Rect> {
+        match self {
+            ClipResult::Unclipped => None,
+            ClipResult::Rect(r) => Some(r),
+            // Empty marker rect (`min > max`) discarded in `fragment`.
+            ClipResult::FullyClipped => Some(Rect {
+                min: Vec2::ONE,
+                max: Vec2::ZERO,
+            }),
+        }
+    }
+}
+
+/// Convert Bevy 0.20's `CalculatedClip` into a viewport-local AABB `Rect` in
+/// physical pixels.
 fn resolve_calculated_clip(clip: Option<&CalculatedClip>) -> Option<Rect> {
-    let clip = clip?;
-    let fully_clipped = || Rect {
-        min: Vec2::ONE,
-        max: Vec2::ZERO,
+    let Some(clip) = clip else {
+        return ClipResult::Unclipped.into_clip_rect();
     };
     let rects = match clip {
-        CalculatedClip::FullyClipped => return Some(fully_clipped()),
+        CalculatedClip::FullyClipped => return ClipResult::FullyClipped.into_clip_rect(),
         CalculatedClip::Rects(rects) => rects,
     };
     if rects.is_empty() {
-        return None;
+        return ClipResult::Unclipped.into_clip_rect();
     }
 
     const UNCLIPPED_BOUND: f32 = 1e15;
@@ -600,19 +578,18 @@ fn resolve_calculated_clip(clip: Option<&CalculatedClip>) -> Option<Rect> {
     for clip_rect in rects {
         let r = clip_rect.rect;
         if r.min.x > r.max.x || r.min.y > r.max.y {
-            return Some(fully_clipped());
+            return ClipResult::FullyClipped.into_clip_rect();
         }
         if clip_rect.world_to_clip_local.matrix2.determinant().abs() < 1e-6 {
-            return Some(fully_clipped());
+            return ClipResult::FullyClipped.into_clip_rect();
         }
         let local_to_world = clip_rect.world_to_clip_local.inverse();
         let is_axis_aligned = local_to_world.matrix2.x_axis.y.abs() < 1e-6
             && local_to_world.matrix2.y_axis.x.abs() < 1e-6;
 
         let world_rect = if is_axis_aligned {
-            // Single-axis clipping (e.g. `Overflow::scroll_y()`) leaves the
-            // unclipped axis at ±INF; handle each axis independently so
-            // `0.0 * (±INF)` never produces `NaN`.
+            // Single-axis clipping leaves the unclipped axis at ±INF; handle each axis
+            // independently so `0.0 * (±INF)` never yields `NaN`.
             let (min_x, max_x) = if r.min.x.is_finite() && r.max.x.is_finite() {
                 let a = local_to_world.transform_point2(Vec2::new(r.min.x, 0.0)).x;
                 let b = local_to_world.transform_point2(Vec2::new(r.max.x, 0.0)).x;
@@ -661,11 +638,10 @@ fn resolve_calculated_clip(clip: Option<&CalculatedClip>) -> Option<Rect> {
         });
     }
 
-    let final_rect = combined?;
-    if final_rect.is_empty() {
-        Some(fully_clipped())
-    } else {
-        Some(final_rect)
+    match combined {
+        Some(rect) if rect.is_empty() => ClipResult::FullyClipped.into_clip_rect(),
+        Some(rect) => ClipResult::Rect(rect).into_clip_rect(),
+        None => ClipResult::Unclipped.into_clip_rect(),
     }
 }
 
@@ -673,25 +649,18 @@ fn resolve_calculated_clip(clip: Option<&CalculatedClip>) -> Option<Rect> {
 mod tests {
     use super::*;
 
+    /// Batches are `BatchOf` roots, so Bevy's visibility propagation recomputes
+    /// their `InheritedVisibility` from `Visibility` alone. A hidden view must
+    /// therefore write an explicit `Visibility::Hidden`, never `Inherited`.
     #[test]
-    fn intrinsic_width_max_is_widest_line() {
-        let buffer = String::from("short\nfourteen chars\nmid");
-        let (max_w, _min_w, _, _, _) = intrinsic_widths(&buffer, 10.0, None, false);
-        assert_eq!(max_w, 140.0);
-    }
+    fn batch_visibility_is_explicit_for_parentless_batches() {
+        let hidden = BatchVisibility::from_view(false);
+        assert_eq!(hidden.visibility, Visibility::Hidden);
+        assert_eq!(hidden.inherited, InheritedVisibility::HIDDEN);
 
-    #[test]
-    fn intrinsic_width_min_is_longest_word() {
-        let buffer = String::from("a soft wrapping budget");
-        let (_max_w, min_w, _, _, _) = intrinsic_widths(&buffer, 10.0, None, false);
-        assert_eq!(min_w, 80.0);
-    }
-
-    #[test]
-    fn intrinsic_width_ignores_trailing_newline() {
-        let buffer = String::from("abcd\n");
-        let (max_w, _min_w, _, _, _) = intrinsic_widths(&buffer, 10.0, None, false);
-        assert_eq!(max_w, 40.0);
+        let shown = BatchVisibility::from_view(true);
+        assert_eq!(shown.visibility, Visibility::Visible);
+        assert_eq!(shown.inherited, InheritedVisibility::VISIBLE);
     }
 
     #[test]
@@ -731,7 +700,6 @@ mod tests {
         let disjoint_resolved = resolve_calculated_clip(Some(&disjoint)).unwrap();
         assert!(disjoint_resolved.is_empty());
 
-        // Single-axis scroll/clip leaves the unclipped axis at ±INFINITY; ensure no NaNs.
         let scroll_y = CalculatedClip::Rects(
             [CalculatedClipRect {
                 rect: Rect::new(f32::NEG_INFINITY, 10.0, f32::INFINITY, 200.0),
@@ -753,10 +721,10 @@ mod tests {
         let entity = world.spawn(InstancedText::<String>::new("hello")).id();
         assert!(world.get::<Node>(entity).is_some());
         assert!(world.get::<TextFont>(entity).is_some());
-        assert!(world.get::<DisplayLayout>(entity).is_some());
+        // DisplayLayout is populated by produce_layouts, not pre-inserted uninitialized.
+        assert!(world.get::<DisplayLayout>(entity).is_none());
         assert!(world.get::<MonoCellWidth>(entity).is_some());
         assert!(world.get::<InheritedVisibility>(entity).is_some());
-        // Hidden spawns stay hidden until propagated.
         let hidden = world
             .spawn((InstancedText::<String>::new("hidden"), Visibility::Hidden))
             .id();

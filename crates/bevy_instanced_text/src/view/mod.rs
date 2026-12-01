@@ -1,39 +1,47 @@
-//! View primitives: generic text state, paint-ready layout, overlays, renderer.
+//! View primitives: generic text state, paint-ready layout, overlays, and batching.
 
-pub mod bounds;
-pub mod cursor;
+pub mod anchor;
+pub mod display_layout;
 pub mod font;
 pub mod glyph;
+pub mod layout_produce;
 pub mod measurement;
 pub mod overlay;
-pub mod pipeline;
 pub mod plugin;
 pub mod render;
+pub mod row_metrics;
 pub mod text;
-pub mod text_access;
 pub mod text_style;
 
-pub use bounds::{RowMetrics, RowMetricsParam, row_metrics, row_metrics_with_baseline};
-pub use cursor::{AnchorPoint, BufferAnchorParam};
+pub use anchor::{AnchorPoint, AnchorPrecision, BufferAnchorParam, LineColumn};
+pub use bevy::text::TextColor;
+pub use display_layout::{DisplayLayout, TAB_WIDTH_CELLS};
 pub use font::{
-    FontSizePx, FontSynthesis, MonoCellWidth, MonoFontFaces, font_size_px, font_size_px_with,
-    resolve_line_height, resolve_line_height_with,
+    BoldSynthesis, FontSizePx, FontSynthesis, ItalicSynthesis, MonoCellWidth, MonoFontFaces,
+    font_size_px, font_size_px_with, resolve_line_height, resolve_line_height_with,
 };
-pub use pipeline::DisplayLayout;
-pub use text_access::{LayoutProduceSet, visible_buffer_range};
-
-pub use bevy::text::{TextBackgroundColor, TextColor};
-pub use glyph::{ShapedLine, TextDecoration, TextFormat};
+pub use glyph::{
+    BufferLine, DisplayRow, LayoutRow, LineShape, RowByte, ShapedGlyph, SourceByte, StyledRun,
+    TextDecoration, TextStyle,
+};
+pub use layout_produce::{TextLayoutSystems, ViewportScroll, visible_buffer_range};
+pub use measurement::LayoutTuning;
 pub use overlay::{
-    CornerRadii, RectOverlay, RowPosition, RowVertical, TextOverlays, TextUnderlays,
+    CornerRadii, RowPosition, RowRect, RowSpanX, RowVertical, TextOverlays, TextUnderlays,
     for_each_row_in_buffer_span,
 };
 pub use plugin::{
-    InstancedTextPlugin, InstancedTextPlugins, TextContentPlugin, TextViewBatchEntity,
-    TextViewRenderSet,
+    BatchOf, InstancedTextPlugin, InstancedTextPlugins, TextContentPlugin, TextViewBatches,
+    TextViewRenderSystems,
 };
-pub use render::{BatchTransform, GlyphBatchComponent, GlyphInstance};
+pub use render::{
+    BatchDrawData, BatchTier, FontFaces, GlyphBatch, PreparedBatch, TextBatchContext,
+    TextQuadInstance, build_layout_glyph_batches, build_overlay_batches, build_text_batches,
+};
+pub use row_metrics::{
+    RowMetrics, RowMetricsParam, ViewMetricsError, row_metrics, row_metrics_with_baseline,
+};
 pub use text::{ContentMetrics, InstancedText, TextContent};
 pub use text_style::{
-    FormattedSpan, HiddenLines, LineStyles, TextBounds, fg, span, styled_line, styled_lines,
+    FormattedSpan, HiddenLines, LineStyles, StyledLinesError, TextWrap, styled_line, styled_lines,
 };

@@ -1,65 +1,140 @@
-//! Glyph atlas: shapes lines and rasterizes glyphs by driving Bevy 0.20's
-//! shared text pipeline (`TextPipeline`, `FontAtlasSet`, `FontCx`, `LayoutCx`,
-//! `ScaleCx`) and caching shaped `LineShape`s plus the tiny solid-pixel quad
-//! texture.
+//! Shaped-line cache, Bevy `TextPipeline` driver, and solid fallback quad texture.
 //!
-//! `shape_line_source` / `shape_line` lay out a single line via
-//! `TextPipeline::update_buffer` and rasterize glyphs via
-//! `TextPipeline::update_text_layout_info`, reading exact cluster byte offsets
-//! back from `ComputedTextBlock::buffer()` (`parley::Layout`).
+//! Font collections, shaping contexts, and rasterized glyph atlas images live in
+//! Bevy 0.20's shared `TextPlugin` resources (`TextPipeline`, `FontAtlasSet`,
+//! `FontCx`, `LayoutCx`, `ScaleCx`).
 
-use bevy::asset::{AssetEvent, AssetId, RenderAssetUsages};
+use bevy::asset::RenderAssetUsages;
+use bevy::asset::{AssetEvent, AssetId};
 use bevy::ecs::system::SystemParam;
+use bevy::math::FloatOrd;
 use bevy::platform::collections::HashMap;
+use bevy::platform::sync::Arc;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::text::{
-    ComputedTextBlock, Font, FontAtlasSet, FontCx, FontHinting, FontSize, FontSource,
-    GenericFontFamily, Justify, LayoutCx, LetterSpacing, LineBreak, LineHeight, RemSize, ScaleCx,
-    TextBounds, TextFont, TextLayoutInfo, TextPipeline,
+    ComputedTextBlock, FontAtlasSet, FontCx, FontHinting, FontSource, GenericFontFamily, Justify,
+    LayoutCx, LetterSpacing, LineBreak, LineHeight, RemSize, ScaleCx, TextBounds, TextError,
+    TextFont, TextLayoutInfo, TextPipeline,
 };
+use core::hash::{Hash, Hasher};
+use core::num::NonZeroUsize;
 use std::collections::VecDeque;
-use std::sync::Arc;
+use thiserror::Error;
 
-/// Solid-pixel texture size. Holds white pixels for background / overlay quads
-/// (glyph atlas textures live in Bevy's shared `FontAtlasSet`).
-pub const ATLAS_SIZE: u32 = 4;
+/// Edge length in pixels of the solid-white fallback quad texture.
+pub const SOLID_TEXTURE_SIZE: u32 = 4;
 
-/// Fallback supersampling factor when no primary window is available
-/// (e.g. headless tests).
+/// Fallback supersampling factor when no primary window is available (e.g. headless tests).
 pub const DEFAULT_RASTER_SCALE: f32 = 2.0;
 
-/// Default FIFO cap on the shaped-line cache.
+/// Default FIFO capacity on the shaped-line cache.
 pub const DEFAULT_SHAPE_CACHE_CAPACITY: usize = 8192;
 
-/// Stable identity for a shaped+rasterized glyph in Bevy's `FontAtlasSet`.
-///
-/// `size` / `offset` are in logical pixels; `uv_*` are normalized against the
-/// owning `FontAtlas` texture dimensions.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GlyphKey {
+/// Normalized UV rectangle `[min, max]` within an atlas image.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+#[reflect(Default, Debug, PartialEq)]
+pub struct UvRect {
+    pub min: Vec2,
+    pub max: Vec2,
+}
+
+/// Resolved atlas entry for a rasterized glyph in Bevy's `FontAtlasSet`.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Debug, PartialEq)]
+pub struct GlyphAtlasEntry {
     /// Atlas image this glyph lives in.
     pub texture: AssetId<Image>,
-    /// Resolved glyph info (UVs, logical size, placement offset).
+    /// Resolved glyph metrics and UVs.
     pub info: GlyphInfo,
 }
 
-/// Atlas entry for one rasterized glyph: UV rect, size, placement offset, and advance.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Metrics for one rasterized glyph: UV rect, logical size, and baseline offset.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Debug, PartialEq)]
 pub struct GlyphInfo {
-    /// UV coordinates in the atlas (0.0 to 1.0)
-    pub uv_min: Vec2,
-    pub uv_max: Vec2,
-    /// Size in logical pixels (atlas stores high-res, rendering uses logical size)
+    /// UV coordinates in the atlas (`0.0..=1.0`).
+    pub uv: UvRect,
+    /// Size in logical pixels.
     pub size: Vec2,
     /// Offset from the baseline in logical pixels (`offset.x` = left bearing,
     /// `offset.y` = distance from baseline to glyph top, positive = up).
     pub offset: Vec2,
-    pub advance: f32,
 }
 
-/// Borrowed view of Bevy 0.20's shared text-pipeline resources plus asset
-/// stores needed to shape lines and rasterize glyphs.
+/// Monotonic generation counter bumped whenever [`GlyphAtlas`] invalidates its cache.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Reflect)]
+#[reflect(Default, Debug, PartialEq)]
+pub struct AtlasGeneration(pub u64);
+
+/// Boolean face modifiers used when shaping a run with [`GlyphAtlas`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct FontStyleFlags {
+    pub bold: bool,
+    pub italic: bool,
+}
+
+/// Error returned when setting an invalid raster scale on [`GlyphAtlas`].
+#[derive(Debug, Clone, PartialEq, Error)]
+pub enum InvalidRasterScaleError {
+    #[error("raster scale must be positive and finite, got {scale}")]
+    NonPositiveOrNonFinite { scale: f32 },
+}
+
+/// Typed failure returned by [`GlyphAtlas::try_shape_line_with_source`].
+#[derive(Debug, Error)]
+pub enum ShapeLineError {
+    #[error("referenced font handle has not finished loading into FontCx")]
+    FontNotLoaded,
+    #[error("Bevy TextPipeline failed: {0}")]
+    Pipeline(#[from] TextError),
+    #[error("atlas image {0:?} missing from Assets<Image>")]
+    MissingAtlasImage(AssetId<Image>),
+}
+
+/// Solid-white quad texture and interior UV sample used for backgrounds, carets,
+/// and selection highlights.
+#[derive(Resource, Clone, Debug)]
+pub struct SolidQuadTexture {
+    pub texture: Handle<Image>,
+    pub uv: UvRect,
+}
+
+impl SolidQuadTexture {
+    /// Allocate the 4×4 white fallback image in `images`.
+    pub fn new(images: &mut Assets<Image>) -> Self {
+        let pixels = vec![255u8; (SOLID_TEXTURE_SIZE * SOLID_TEXTURE_SIZE * 4) as usize];
+        let image = Image::new(
+            Extent3d {
+                width: SOLID_TEXTURE_SIZE,
+                height: SOLID_TEXTURE_SIZE,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            pixels,
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+        );
+        let texture = images.add(image);
+
+        // Sample the interior so bilinear filtering never bleeds an edge texel.
+        let uv = UvRect {
+            min: Vec2::splat(0.5 / SOLID_TEXTURE_SIZE as f32),
+            max: Vec2::splat((SOLID_TEXTURE_SIZE as f32 - 0.5) / SOLID_TEXTURE_SIZE as f32),
+        };
+        Self { texture, uv }
+    }
+}
+
+/// Reusable scratch buffers for shaping lines without per-frame heap allocations.
+#[derive(Resource, Default)]
+pub struct ShapingScratch {
+    computed: ComputedTextBlock,
+    layout_info: TextLayoutInfo,
+}
+
+/// Borrowed view of Bevy 0.20's shared text-pipeline resources, asset stores,
+/// and reusable shaping scratch buffers.
 pub struct TextPipelineEnv<'a> {
     pub text_pipeline: &'a mut TextPipeline,
     pub font_atlas_set: &'a mut FontAtlasSet,
@@ -69,10 +144,11 @@ pub struct TextPipelineEnv<'a> {
     pub fonts: &'a Assets<Font>,
     pub images: &'a mut Assets<Image>,
     pub rem_size: RemSize,
+    pub scratch: &'a mut ShapingScratch,
 }
 
-/// `SystemParam` bundling Bevy's shared `TextPipeline` resources so systems can
-/// borrow them concisely and construct a [`TextPipelineEnv`].
+/// `SystemParam` bundling Bevy's shared `TextPipeline` resources and
+/// [`ShapingScratch`] so systems can construct a [`TextPipelineEnv`].
 #[derive(SystemParam)]
 pub struct BevyTextParams<'w> {
     pub text_pipeline: ResMut<'w, TextPipeline>,
@@ -83,11 +159,12 @@ pub struct BevyTextParams<'w> {
     pub fonts: Res<'w, Assets<Font>>,
     pub images: ResMut<'w, Assets<Image>>,
     pub rem_size: Res<'w, RemSize>,
+    pub scratch: ResMut<'w, ShapingScratch>,
 }
 
 impl BevyTextParams<'_> {
-    /// Borrow all text-pipeline resources into a [`TextPipelineEnv`].
-    pub fn as_env(&mut self) -> TextPipelineEnv<'_> {
+    /// Mutably borrow all text-pipeline resources and scratch buffers into a [`TextPipelineEnv`].
+    pub fn borrow_env(&mut self) -> TextPipelineEnv<'_> {
         TextPipelineEnv {
             text_pipeline: &mut self.text_pipeline,
             font_atlas_set: &mut self.font_atlas_set,
@@ -97,41 +174,99 @@ impl BevyTextParams<'_> {
             fonts: &self.fonts,
             images: &mut self.images,
             rem_size: *self.rem_size,
+            scratch: &mut self.scratch,
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum FontSourceKey {
     Handle(AssetId<Font>),
-    Family(String),
-    Families(String),
+    Family(Arc<str>),
+    Families(Arc<str>),
     List(Vec<FontSourceKey>),
-    Generic(u8),
+    Generic(GenericFontFamily),
 }
 
 impl FontSourceKey {
     fn from_source(source: &FontSource) -> Self {
         match source {
             FontSource::Handle(h) => Self::Handle(h.id()),
-            FontSource::Family(s) => Self::Family(s.to_string()),
-            FontSource::Families(s) => Self::Families(s.to_string()),
+            FontSource::Family(s) => Self::Family(Arc::from(s.as_str())),
+            FontSource::Families(s) => Self::Families(Arc::from(s.as_str())),
             FontSource::List(items) => Self::List(items.iter().map(Self::from_source).collect()),
-            FontSource::Generic(g) => Self::Generic(match g {
-                GenericFontFamily::Serif => 0,
-                GenericFontFamily::SansSerif => 1,
-                GenericFontFamily::Cursive => 2,
-                GenericFontFamily::Fantasy => 3,
-                GenericFontFamily::Monospace => 4,
-                GenericFontFamily::SystemUi => 5,
-                GenericFontFamily::UiSerif => 6,
-                GenericFontFamily::UiSansSerif => 7,
-                GenericFontFamily::UiMonospace => 8,
-                GenericFontFamily::UiRounded => 9,
-                GenericFontFamily::Emoji => 10,
-                GenericFontFamily::Math => 11,
-                GenericFontFamily::FangSong => 12,
-            }),
+            FontSource::Generic(g) => Self::Generic(*g),
+        }
+    }
+
+    fn matches_source(&self, source: &FontSource) -> bool {
+        match (self, source) {
+            (Self::Handle(a), FontSource::Handle(b)) => *a == b.id(),
+            (Self::Family(a), FontSource::Family(b)) => a.as_ref() == b.as_str(),
+            (Self::Families(a), FontSource::Families(b)) => a.as_ref() == b.as_str(),
+            (Self::List(a), FontSource::List(b)) => {
+                a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.matches_source(y))
+            }
+            (Self::Generic(a), FontSource::Generic(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Hash for FontSourceKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        match self {
+            Self::Handle(id) => {
+                0u8.hash(state);
+                id.hash(state);
+            }
+            Self::Family(s) => {
+                1u8.hash(state);
+                s.as_ref().hash(state);
+            }
+            Self::Families(s) => {
+                2u8.hash(state);
+                s.as_ref().hash(state);
+            }
+            Self::List(items) => {
+                3u8.hash(state);
+                items.len().hash(state);
+                for item in items {
+                    item.hash(state);
+                }
+            }
+            Self::Generic(g) => {
+                4u8.hash(state);
+                g.hash(state);
+            }
+        }
+    }
+}
+
+fn hash_font_source<H: Hasher>(source: &FontSource, state: &mut H) {
+    match source {
+        FontSource::Handle(h) => {
+            0u8.hash(state);
+            h.id().hash(state);
+        }
+        FontSource::Family(s) => {
+            1u8.hash(state);
+            s.as_str().hash(state);
+        }
+        FontSource::Families(s) => {
+            2u8.hash(state);
+            s.as_str().hash(state);
+        }
+        FontSource::List(items) => {
+            3u8.hash(state);
+            items.len().hash(state);
+            for item in items.iter() {
+                hash_font_source(item, state);
+            }
+        }
+        FontSource::Generic(g) => {
+            4u8.hash(state);
+            g.hash(state);
         }
     }
 }
@@ -139,92 +274,76 @@ impl FontSourceKey {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct ShapeCacheKey {
     text: Arc<str>,
-    font_size_bits: u32,
+    font_size: FloatOrd,
     font_source: FontSourceKey,
-    bold: bool,
-    italic: bool,
+    style: FontStyleFlags,
 }
 
-/// GPU glyph-atlas support resource.
-///
-/// Owns the solid-white fallback quad texture, shaped-line cache, raster
-/// scale factor, and reusable `ComputedTextBlock`/`TextLayoutInfo` scratch
-/// state. Font collections, shaping contexts, and rasterized glyph atlas
-/// images live in Bevy 0.20's shared `TextPlugin` resources (`TextPipeline`,
-/// `FontAtlasSet`, `FontCx`, `LayoutCx`, `ScaleCx`) to avoid duplicating atlases
-/// or leaking `SourceCache` memory.
+struct ShapeCacheKeyRef<'a> {
+    text: &'a str,
+    font_size: FloatOrd,
+    font_source: &'a FontSource,
+    style: FontStyleFlags,
+}
+
+impl Hash for ShapeCacheKeyRef<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.text.hash(state);
+        self.font_size.hash(state);
+        hash_font_source(self.font_source, state);
+        self.style.hash(state);
+    }
+}
+
+impl bevy::platform::collections::Equivalent<ShapeCacheKey> for ShapeCacheKeyRef<'_> {
+    fn equivalent(&self, key: &ShapeCacheKey) -> bool {
+        key.font_size == self.font_size
+            && key.style == self.style
+            && key.text.as_ref() == self.text
+            && key.font_source.matches_source(self.font_source)
+    }
+}
+
+/// Shaped-line cache and raster scale resource.
 #[derive(Resource)]
 pub struct GlyphAtlas {
-    /// Tiny image holding white pixels for solid background / overlay quads.
-    pub texture: Handle<Image>,
-    /// Generation counter — bumped whenever the shape cache clears.
-    pub generation: u64,
-    /// UV info for a solid white pixel (texture is [`GlyphAtlas::texture`]).
-    pub solid_uv: GlyphInfo,
-
-    /// Scratch block reused across `shape_line` calls.
-    computed: ComputedTextBlock,
-    /// Scratch layout-info reused across `shape_line` calls.
-    layout_info: TextLayoutInfo,
-
-    /// Collision-verified shaped-line cache.
+    /// Bumped whenever the shape cache clears.
+    pub generation: AtlasGeneration,
     shape_cache: HashMap<ShapeCacheKey, Arc<crate::view::glyph::LineShape>>,
     shape_cache_order: VecDeque<ShapeCacheKey>,
-    /// Glyph rasterization scale, synced to the primary window's `scale_factor`.
     raster_scale: f32,
-    /// Per-instance cap on `shape_cache`.
-    shape_cache_capacity: usize,
+    shape_cache_capacity: Option<NonZeroUsize>,
+}
+
+impl Default for GlyphAtlas {
+    fn default() -> Self {
+        Self::with_capacity(NonZeroUsize::new(DEFAULT_SHAPE_CACHE_CAPACITY))
+    }
 }
 
 impl GlyphAtlas {
-    pub fn new(images: &mut Assets<Image>) -> Self {
-        Self::new_with_capacity(images, DEFAULT_SHAPE_CACHE_CAPACITY)
+    /// Construct a [`GlyphAtlas`] with the default cache capacity.
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    /// Construct with a custom shape-cache capacity.
-    pub fn new_with_capacity(images: &mut Assets<Image>, shape_cache_capacity: usize) -> Self {
-        let pixels = vec![255u8; (ATLAS_SIZE * ATLAS_SIZE * 4) as usize];
-        let image = Image::new(
-            Extent3d {
-                width: ATLAS_SIZE,
-                height: ATLAS_SIZE,
-                depth_or_array_layers: 1,
-            },
-            TextureDimension::D2,
-            pixels,
-            TextureFormat::Rgba8UnormSrgb,
-            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
-        );
-        let texture = images.add(image);
-
-        // Sample the center so bilinear filtering never bleeds an edge texel.
-        let solid_uv = GlyphInfo {
-            uv_min: Vec2::splat(0.5 / ATLAS_SIZE as f32),
-            uv_max: Vec2::splat((ATLAS_SIZE as f32 - 0.5) / ATLAS_SIZE as f32),
-            size: Vec2::ONE,
-            offset: Vec2::ZERO,
-            advance: 0.0,
-        };
-
+    /// Construct a [`GlyphAtlas`] with a custom shape-cache capacity (`None` disables caching).
+    pub fn with_capacity(shape_cache_capacity: Option<NonZeroUsize>) -> Self {
+        let cap = shape_cache_capacity.map_or(0, NonZeroUsize::get);
         Self {
-            texture,
-            generation: 0,
-            solid_uv,
-            computed: ComputedTextBlock::default(),
-            layout_info: TextLayoutInfo::default(),
-            shape_cache: HashMap::with_capacity(shape_cache_capacity),
-            shape_cache_order: VecDeque::with_capacity(shape_cache_capacity),
+            generation: AtlasGeneration(0),
+            shape_cache: HashMap::with_capacity(cap),
+            shape_cache_order: VecDeque::with_capacity(cap),
             raster_scale: DEFAULT_RASTER_SCALE,
             shape_cache_capacity,
         }
     }
 
-    /// Clear the shaped-line cache and bump `generation` for downstream
-    /// `update_text_views` invalidation.
+    /// Clear the shaped-line cache and bump `generation`.
     pub fn clear(&mut self) {
         self.shape_cache.clear();
         self.shape_cache_order.clear();
-        self.generation += 1;
+        self.generation.0 += 1;
     }
 
     /// Current glyph rasterization scale.
@@ -233,19 +352,23 @@ impl GlyphAtlas {
     }
 
     /// Set the rasterization scale and invalidate cached shapes when changed.
-    pub fn set_raster_scale(&mut self, scale: f32) {
-        let scale = scale.max(0.1);
+    pub fn set_raster_scale(&mut self, scale: f32) -> Result<(), InvalidRasterScaleError> {
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(InvalidRasterScaleError::NonPositiveOrNonFinite { scale });
+        }
         if (self.raster_scale - scale).abs() < f32::EPSILON {
-            return;
+            return Ok(());
         }
         self.raster_scale = scale;
         self.clear();
+        Ok(())
     }
 }
 
-/// Inserts [`GlyphAtlas`], keeps its raster scale synced to the primary window,
-/// invalidates cached shapes on font asset updates, and ensures Bevy's text
-/// resources exist when `TextPlugin` is absent.
+/// Initializes [`GlyphAtlas`], [`ShapingScratch`], and [`SolidQuadTexture`],
+/// keeps raster scale synced to the primary window, invalidates cached shapes
+/// on font asset changes, and ensures Bevy's text resources exist when
+/// `TextPlugin` is absent.
 pub struct GlyphAtlasPlugin;
 
 impl Plugin for GlyphAtlasPlugin {
@@ -260,6 +383,8 @@ impl Plugin for GlyphAtlasPlugin {
             .init_resource::<LayoutCx>()
             .init_resource::<ScaleCx>()
             .init_resource::<RemSize>()
+            .init_resource::<GlyphAtlas>()
+            .init_resource::<ShapingScratch>()
             .add_message::<AssetEvent<Font>>();
 
         if !app.world().contains_resource::<Assets<Font>>() {
@@ -269,13 +394,13 @@ impl Plugin for GlyphAtlasPlugin {
             app.init_resource::<Assets<Image>>();
         }
 
-        app.add_systems(Startup, setup_glyph_atlas)
+        app.add_systems(Startup, init_solid_quad_texture)
             .add_systems(PreUpdate, sync_atlas_scale)
             .add_systems(
                 PostUpdate,
                 invalidate_shape_cache_on_font_change
                     .after(bevy::asset::AssetEventSystems)
-                    .before(crate::view::LayoutProduceSet),
+                    .before(crate::view::TextLayoutSystems),
             );
     }
 
@@ -299,40 +424,30 @@ fn trim_font_source_cache(mut font_cx: ResMut<FontCx>) {
     font_cx.source_cache.prune(2, false);
 }
 
-fn setup_glyph_atlas(
-    mut commands: Commands,
-    mut images: ResMut<Assets<Image>>,
-    primary_window: Option<Single<&bevy::window::Window, With<bevy::window::PrimaryWindow>>>,
-) {
-    let mut atlas = GlyphAtlas::new(&mut images);
-    if let Some(window) = primary_window {
-        atlas.set_raster_scale(window.scale_factor());
-    }
-    commands.insert_resource(atlas);
+fn init_solid_quad_texture(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+    commands.insert_resource(SolidQuadTexture::new(&mut images));
 }
 
 /// Compare the primary window's `scale_factor` to the atlas's cached scale
 /// and invalidate cached shapes on mismatch.
 fn sync_atlas_scale(
-    atlas: Option<ResMut<GlyphAtlas>>,
+    mut atlas: ResMut<GlyphAtlas>,
     primary_window: Option<Single<&bevy::window::Window, With<bevy::window::PrimaryWindow>>>,
 ) {
-    let (Some(mut atlas), Some(window)) = (atlas, primary_window) else {
+    let Some(window) = primary_window else {
         return;
     };
-    atlas.set_raster_scale(window.scale_factor());
+    if let Err(err) = atlas.set_raster_scale(window.scale_factor()) {
+        warn!("ignoring invalid primary window scale factor: {err}");
+    }
 }
 
-/// Drop cached shapes whenever any `Font` asset reloads or unloads so stale
+/// Drop cached shapes whenever any `Font` asset loads or reloads so stale
 /// glyphs / advances do not linger across asset events.
 fn invalidate_shape_cache_on_font_change(
     mut font_events: MessageReader<AssetEvent<Font>>,
-    atlas: Option<ResMut<GlyphAtlas>>,
+    mut atlas: ResMut<GlyphAtlas>,
 ) {
-    let Some(mut atlas) = atlas else {
-        font_events.clear();
-        return;
-    };
     let mutated = font_events.read().any(|ev| {
         matches!(
             ev,
@@ -364,7 +479,7 @@ pub(crate) fn atlas_image_handle(
 
 mod shaping {
     use super::*;
-    use crate::view::glyph::{LineShape, ShapedGlyph};
+    use crate::view::glyph::{LineShape, RowByte, ShapedGlyph};
 
     impl GlyphAtlas {
         /// Shape a single line using an optional `Handle<Font>` and rasterize
@@ -380,81 +495,102 @@ mod shaping {
                 Some(h) => FontSource::Handle(h.clone()),
                 None => FontSource::default(),
             };
-            self.shape_line_source(text, font_size, &source, false, false, env)
+            self.shape_line_with_source(text, font_size, &source, FontStyleFlags::default(), env)
         }
 
         /// Shape a single line with an arbitrary [`FontSource`] and style flags,
-        /// returning a cached `Arc<LineShape>`.
-        pub fn shape_line_source(
+        /// returning a cached `Arc<LineShape>` or an empty uncached fallback if the
+        /// font asset is still loading. Logs unexpected pipeline errors.
+        pub fn shape_line_with_source(
             &mut self,
             text: &str,
             font_size: f32,
             font_source: &FontSource,
-            bold: bool,
-            italic: bool,
+            style: FontStyleFlags,
             env: &mut TextPipelineEnv<'_>,
         ) -> Arc<LineShape> {
-            let key = ShapeCacheKey {
-                text: Arc::from(text),
-                font_size_bits: font_size.to_bits(),
-                font_source: FontSourceKey::from_source(font_source),
-                bold,
-                italic,
-            };
-
-            if let Some(cached) = self.shape_cache.get(&key) {
-                return Arc::clone(cached);
-            }
-
-            // A `None` here means the font asset has not finished loading yet.
-            // Return an empty shape without caching it so it reshapes next frame.
-            let Some(shape) = self.drive_pipeline(text, font_size, font_source, bold, italic, env)
-            else {
-                return Arc::new(LineShape {
+            match self.try_shape_line_with_source(text, font_size, font_source, style, env) {
+                Ok(shape) => shape,
+                Err(ShapeLineError::FontNotLoaded) => Arc::new(LineShape {
                     glyphs: Vec::new(),
                     width: 0.0,
                     font_size,
-                });
+                }),
+                Err(err) => {
+                    warn!("shape_line_with_source failed: {err}");
+                    Arc::new(LineShape {
+                        glyphs: Vec::new(),
+                        width: 0.0,
+                        font_size,
+                    })
+                }
+            }
+        }
+
+        /// Shape a single line with explicit [`ShapeLineError`] reporting instead of
+        /// silently falling back to an empty line.
+        pub fn try_shape_line_with_source(
+            &mut self,
+            text: &str,
+            font_size: f32,
+            font_source: &FontSource,
+            style: FontStyleFlags,
+            env: &mut TextPipelineEnv<'_>,
+        ) -> Result<Arc<LineShape>, ShapeLineError> {
+            let lookup = ShapeCacheKeyRef {
+                text,
+                font_size: FloatOrd(font_size),
+                font_source,
+                style,
             };
 
-            if self.shape_cache_capacity > 0 {
-                if self.shape_cache_order.len() >= self.shape_cache_capacity
+            if let Some(cached) = self.shape_cache.get(&lookup) {
+                return Ok(Arc::clone(cached));
+            }
+
+            let shape = self.drive_pipeline(text, font_size, font_source, style, env)?;
+
+            if let Some(capacity) = self.shape_cache_capacity {
+                if self.shape_cache_order.len() >= capacity.get()
                     && let Some(victim) = self.shape_cache_order.pop_front()
                 {
                     self.shape_cache.remove(&victim);
                 }
+                let key = ShapeCacheKey {
+                    text: Arc::from(text),
+                    font_size: FloatOrd(font_size),
+                    font_source: FontSourceKey::from_source(font_source),
+                    style,
+                };
                 let arc = Arc::new(shape);
                 self.shape_cache.insert(key.clone(), Arc::clone(&arc));
                 self.shape_cache_order.push_back(key);
-                arc
+                Ok(arc)
             } else {
-                Arc::new(shape)
+                Ok(Arc::new(shape))
             }
         }
 
         /// Drive Bevy's `TextPipeline` for a single span and extract exact
-        /// cluster byte offsets from `self.computed.buffer()` (`parley::Layout`).
+        /// cluster byte offsets from `env.scratch.computed.buffer()` (`parley::Layout`).
         fn drive_pipeline(
             &mut self,
             text: &str,
             font_size: f32,
             font_source: &FontSource,
-            bold: bool,
-            italic: bool,
+            style: FontStyleFlags,
             env: &mut TextPipelineEnv<'_>,
-        ) -> Option<LineShape> {
+        ) -> Result<LineShape, ShapeLineError> {
             if text.is_empty() {
-                return Some(LineShape {
+                return Ok(LineShape {
                     glyphs: Vec::new(),
                     width: 0.0,
                     font_size,
                 });
             }
 
-            // Confirm any referenced `Handle<Font>` (top-level or nested inside `List`)
-            // has been loaded and registered into `FontCx` (`!font.alias.is_empty()`).
             if !all_font_handles_loaded(font_source, env.fonts) {
-                return None;
+                return Err(ShapeLineError::FontNotLoaded);
             }
 
             let scale = self.raster_scale;
@@ -463,10 +599,10 @@ mod shaping {
                 font_size: FontSize::Px(font_size),
                 ..default()
             };
-            if bold {
-                text_font.weight = bevy::text::FontWeight(700);
+            if style.bold {
+                text_font.weight = bevy::text::FontWeight::BOLD;
             }
-            if italic {
+            if style.italic {
                 text_font.style = bevy::text::FontStyle::Italic;
             }
 
@@ -483,41 +619,36 @@ mod shaping {
                 },
             ));
 
-            env.text_pipeline
-                .update_buffer(
-                    env.fonts,
-                    spans,
-                    LineBreak::NoWrap,
-                    Justify::Left,
-                    TextBounds::UNBOUNDED,
-                    scale,
-                    &mut self.computed,
-                    env.font_cx,
-                    env.layout_cx,
-                    Vec2::ZERO,
-                    env.rem_size,
-                )
-                .ok()?;
+            let scratch = &mut *env.scratch;
 
-            env.text_pipeline
-                .update_text_layout_info(
-                    &mut self.layout_info,
-                    env.font_atlas_set,
-                    env.images,
-                    &mut self.computed,
-                    env.scale_cx,
-                    TextBounds::UNBOUNDED,
-                    Justify::Left,
-                    FontHinting::default(),
-                )
-                .ok()?;
+            env.text_pipeline.update_buffer(
+                env.fonts,
+                spans,
+                LineBreak::NoWrap,
+                Justify::Left,
+                TextBounds::UNBOUNDED,
+                scale,
+                &mut scratch.computed,
+                env.font_cx,
+                env.layout_cx,
+                Vec2::ZERO,
+                env.rem_size,
+            )?;
 
-            // Collect exact cluster start byte offsets matching `update_text_layout_info`'s
-            // visual glyph iteration (`u16::try_from(glyph.id).is_ok()`), advancing by each
-            // `GlyphRun`'s glyph slice so runs split across style indices never duplicate clusters.
+            env.text_pipeline.update_text_layout_info(
+                &mut scratch.layout_info,
+                env.font_atlas_set,
+                env.images,
+                &mut scratch.computed,
+                env.scale_cx,
+                TextBounds::UNBOUNDED,
+                Justify::Left,
+                FontHinting::default(),
+            )?;
+
             let mut cluster_byte_starts: Vec<usize> =
-                Vec::with_capacity(self.layout_info.glyphs.len());
-            for line in self.computed.buffer().lines() {
+                Vec::with_capacity(scratch.layout_info.glyphs.len());
+            for line in scratch.computed.buffer().lines() {
                 let mut last_run_range: Option<core::ops::Range<usize>> = None;
                 let mut run_glyph_cursor = 0usize;
                 for item in line.items() {
@@ -548,24 +679,22 @@ mod shaping {
             }
 
             let inv = 1.0 / scale;
-            let mut glyphs: Vec<ShapedGlyph> = Vec::with_capacity(self.layout_info.glyphs.len());
+            let mut glyphs: Vec<ShapedGlyph> = Vec::with_capacity(scratch.layout_info.glyphs.len());
             let mut tex_dims: Vec<(AssetId<Image>, Vec2)> = Vec::new();
 
-            for (gi, g) in self.layout_info.glyphs.iter().enumerate() {
+            for (gi, g) in scratch.layout_info.glyphs.iter().enumerate() {
                 let atlas = &g.atlas_info;
                 let dims = if let Some(&(_, dims)) =
                     tex_dims.iter().find(|&&(id, _)| id == atlas.texture)
                 {
                     dims
                 } else {
-                    let dims = env
+                    let img = env
                         .images
                         .get(atlas.texture)
-                        .map(|i| {
-                            let s = i.size();
-                            Vec2::new(s.x as f32, s.y as f32)
-                        })
-                        .unwrap_or(Vec2::ONE);
+                        .ok_or(ShapeLineError::MissingAtlasImage(atlas.texture))?;
+                    let s = img.size();
+                    let dims = Vec2::new(s.x as f32, s.y as f32);
                     tex_dims.push((atlas.texture, dims));
                     dims
                 };
@@ -576,12 +705,13 @@ mod shaping {
                 let pen_x_logical = pen_phys.x * inv;
 
                 let info = GlyphInfo {
-                    uv_min: Vec2::new(rect.min.x / dims.x, rect.min.y / dims.y),
-                    uv_max: Vec2::new(rect.max.x / dims.x, rect.max.y / dims.y),
+                    uv: UvRect {
+                        min: Vec2::new(rect.min.x / dims.x, rect.min.y / dims.y),
+                        max: Vec2::new(rect.max.x / dims.x, rect.max.y / dims.y),
+                    },
                     size: size_phys * inv,
                     // Bevy offset = (left, -top); the crate wants (left, top).
                     offset: Vec2::new(atlas.offset.x * inv, -atlas.offset.y * inv),
-                    advance: 0.0,
                 };
 
                 let byte_index = cluster_byte_starts
@@ -592,17 +722,17 @@ mod shaping {
 
                 glyphs.push(ShapedGlyph {
                     x: pen_x_logical,
-                    byte_index,
-                    cache_key: GlyphKey {
+                    byte_index: RowByte(byte_index),
+                    atlas_entry: GlyphAtlasEntry {
                         texture: atlas.texture,
                         info,
                     },
                 });
             }
 
-            let width = self.layout_info.size.x * inv;
+            let width = scratch.layout_info.size.x * inv;
 
-            Some(LineShape {
+            Ok(LineShape {
                 glyphs,
                 width,
                 font_size,
@@ -637,8 +767,8 @@ pub(crate) mod test_support {
     impl HeadlessTextEnv {
         pub fn new() -> Self {
             let mut world = World::new();
-            let mut images = Assets::<Image>::default();
-            let atlas = GlyphAtlas::new(&mut images);
+            let images = Assets::<Image>::default();
+            let atlas = GlyphAtlas::new();
             world.insert_resource(images);
             world.insert_resource(Assets::<Font>::default());
             world.insert_resource(TextPipeline::default());
@@ -647,6 +777,7 @@ pub(crate) mod test_support {
             world.insert_resource(LayoutCx::default());
             world.insert_resource(ScaleCx::default());
             world.insert_resource(RemSize::default());
+            world.insert_resource(ShapingScratch::default());
             Self { world, atlas }
         }
 
@@ -675,6 +806,7 @@ pub(crate) mod test_support {
             let fonts = self.world.remove_resource::<Assets<Font>>().unwrap();
             let mut images = self.world.remove_resource::<Assets<Image>>().unwrap();
             let rem_size = *self.world.resource::<RemSize>();
+            let mut scratch = self.world.remove_resource::<ShapingScratch>().unwrap();
 
             let out = {
                 let mut env = TextPipelineEnv {
@@ -686,6 +818,7 @@ pub(crate) mod test_support {
                     fonts: &fonts,
                     images: &mut images,
                     rem_size,
+                    scratch: &mut scratch,
                 };
                 self.atlas.shape_line(text, font_size, Some(font), &mut env)
             };
@@ -697,6 +830,7 @@ pub(crate) mod test_support {
             self.world.insert_resource(scale_cx);
             self.world.insert_resource(fonts);
             self.world.insert_resource(images);
+            self.world.insert_resource(scratch);
             out
         }
     }
@@ -705,6 +839,7 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::test_support::HeadlessTextEnv;
+    use super::{InvalidRasterScaleError, ShapeLineError};
 
     #[test]
     fn shapes_asset_font_to_glyphs_headless() {
@@ -733,15 +868,15 @@ mod tests {
         assert!(!shape.glyphs.is_empty());
         for g in &shape.glyphs {
             assert!(
-                text.is_char_boundary(g.byte_index),
+                text.is_char_boundary(g.byte_index.0),
                 "glyph byte_index {} is not a UTF-8 boundary in {:?}",
-                g.byte_index,
+                g.byte_index.0,
                 text
             );
         }
-        assert_eq!(shape.glyphs.first().map(|g| g.byte_index), Some(0));
+        assert_eq!(shape.glyphs.first().map(|g| g.byte_index.0), Some(0));
         assert_eq!(
-            shape.glyphs.last().map(|g| g.byte_index),
+            shape.glyphs.last().map(|g| g.byte_index.0),
             Some(text.len() - 1)
         );
     }
@@ -776,5 +911,76 @@ mod tests {
             "modifying a Font asset must clear shape_cache and bump generation"
         );
         assert!(!first.glyphs.is_empty());
+    }
+
+    #[test]
+    fn set_raster_scale_rejects_invalid_values() {
+        let mut atlas = super::GlyphAtlas::new();
+        assert_eq!(
+            atlas.set_raster_scale(0.0),
+            Err(InvalidRasterScaleError::NonPositiveOrNonFinite { scale: 0.0 })
+        );
+        assert_eq!(
+            atlas.set_raster_scale(-1.0),
+            Err(InvalidRasterScaleError::NonPositiveOrNonFinite { scale: -1.0 })
+        );
+        assert!(matches!(
+            atlas.set_raster_scale(f32::NAN),
+            Err(InvalidRasterScaleError::NonPositiveOrNonFinite { .. })
+        ));
+    }
+
+    #[test]
+    fn unloaded_font_returns_typed_pending_error() {
+        let mut env = HeadlessTextEnv::new();
+        let unloaded = bevy::asset::Handle::default();
+        let mut pipeline = env
+            .world
+            .remove_resource::<bevy::text::TextPipeline>()
+            .unwrap();
+        let mut atlas_set = env
+            .world
+            .remove_resource::<bevy::text::FontAtlasSet>()
+            .unwrap();
+        let mut font_cx = env.world.remove_resource::<bevy::text::FontCx>().unwrap();
+        let mut layout_cx = env.world.remove_resource::<bevy::text::LayoutCx>().unwrap();
+        let mut scale_cx = env.world.remove_resource::<bevy::text::ScaleCx>().unwrap();
+        let fonts = env
+            .world
+            .remove_resource::<bevy::prelude::Assets<bevy::text::Font>>()
+            .unwrap();
+        let mut images = env
+            .world
+            .remove_resource::<bevy::prelude::Assets<bevy::prelude::Image>>()
+            .unwrap();
+        let rem_size = *env.world.resource::<bevy::text::RemSize>();
+        let mut scratch = env
+            .world
+            .remove_resource::<super::ShapingScratch>()
+            .unwrap();
+
+        let err = {
+            let mut p_env = super::TextPipelineEnv {
+                text_pipeline: &mut pipeline,
+                font_atlas_set: &mut atlas_set,
+                font_cx: &mut font_cx,
+                layout_cx: &mut layout_cx,
+                scale_cx: &mut scale_cx,
+                fonts: &fonts,
+                images: &mut images,
+                rem_size,
+                scratch: &mut scratch,
+            };
+            env.atlas
+                .try_shape_line_with_source(
+                    "hi",
+                    16.0,
+                    &bevy::text::FontSource::Handle(unloaded),
+                    super::FontStyleFlags::default(),
+                    &mut p_env,
+                )
+                .unwrap_err()
+        };
+        assert!(matches!(err, ShapeLineError::FontNotLoaded));
     }
 }

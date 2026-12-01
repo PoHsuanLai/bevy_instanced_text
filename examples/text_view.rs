@@ -169,7 +169,7 @@ fn setup_text_view(mut commands: Commands, asset_server: Res<AssetServer>) {
         }
         full_text.push_str(&text);
         if !row_spans.is_empty() {
-            by_line.insert(i as u32, row_spans);
+            by_line.insert(BufferLine::new(i as u32), row_spans);
         }
     }
     let line_styles = LineStyles::new(by_line);
@@ -192,7 +192,10 @@ fn setup_text_view(mut commands: Commands, asset_server: Res<AssetServer>) {
 }
 
 fn colored_line(text: &str, color: Color) -> (String, Vec<FormattedSpan>) {
-    (text.to_string(), vec![span(text, fg(color))])
+    (
+        text.to_string(),
+        vec![FormattedSpan::new(text, TextStyle::fg(color))],
+    )
 }
 
 fn plain_line(text: &str) -> (String, Vec<FormattedSpan>) {
@@ -204,7 +207,7 @@ fn multi_segment_line(segments: Vec<(&str, Color)>) -> (String, Vec<FormattedSpa
     let mut spans = Vec::with_capacity(segments.len());
     for (t, c) in segments {
         text.push_str(t);
-        spans.push(span(t, fg(c)));
+        spans.push(FormattedSpan::new(t, TextStyle::fg(c)));
     }
     (text, spans)
 }

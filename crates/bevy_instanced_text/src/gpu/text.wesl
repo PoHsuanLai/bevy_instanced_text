@@ -1,6 +1,6 @@
 // GPU instanced text rendering shader for Bevy UI.
 //
-// Glyph instances arrive in node-local logical px (top-left origin,
+// Quad instances arrive in node-local logical px (top-left origin,
 // +Y down). The vertex shader composes the per-batch affine and
 // `view.clip_from_world` (UI ortho, physical px → NDC).
 
@@ -11,7 +11,7 @@ import bevy_render::view::View;
 // Per-batch affine packed as rows of a 2×3 matrix:
 //   affine_row0 = (m00, m01, t0)  → screen_x = m00*x + m01*y + t0
 //   affine_row1 = (m10, m11, t1)  → screen_y = m10*x + m11*y + t1
-struct Batch {
+struct BatchUniforms {
     affine_row0: vec3<f32>,
     affine_row1: vec3<f32>,
     clip_min: vec2<f32>,
@@ -19,9 +19,9 @@ struct Batch {
     clip_enabled: u32,
 };
 
-@group(2) @binding(0) var<uniform> batch: Batch;
+@group(2) @binding(0) var<uniform> batch: BatchUniforms;
 
-struct FragmentInput {
+struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
@@ -35,7 +35,7 @@ struct FragmentInput {
 @vertex
 fn vertex(
     @builtin(vertex_index) vertex_index: u32,
-    @location(0) glyph_position: vec2<f32>,
+    @location(0) quad_position: vec2<f32>,
     @location(1) uv_min: vec2<f32>,
     @location(2) uv_max: vec2<f32>,
     @location(3) size: vec2<f32>,
@@ -43,7 +43,7 @@ fn vertex(
     @location(5) corner_radii: vec4<f32>,
     @location(6) z_index: f32,
     @location(7) skew: f32,
-) -> FragmentInput {
+) -> VertexOutput {
     // Unit-quad corners in triangle-list order with +Y down.
     var corners = array<vec2<f32>, 6>(
         vec2<f32>(0.0, 1.0),
@@ -55,8 +55,8 @@ fn vertex(
     );
     let unit_vertex = corners[vertex_index];
 
-    var node_xy = glyph_position + unit_vertex * size;
-    // Italic shear — top of the glyph leans right.
+    var node_xy = quad_position + unit_vertex * size;
+    // Italic shear — top of the quad leans right.
     node_xy.x += skew * (1.0 - unit_vertex.y) * size.y;
 
     let screen_xy = vec2<f32>(
@@ -64,7 +64,7 @@ fn vertex(
         batch.affine_row1.x * node_xy.x + batch.affine_row1.y * node_xy.y + batch.affine_row1.z,
     );
 
-    // Bevy UI ortho: physical px → NDC. Small per-glyph Z preserves
+    // Bevy UI ortho: physical px → NDC. Small per-quad Z preserves
     // overlay ordering (selection bg beneath text, caret above) under
     // sort key. UI camera Z extends to UI_CAMERA_FAR (1000).
     let world_pos = vec4<f32>(screen_xy.x, screen_xy.y, z_index * 1e-4, 1.0);
@@ -72,7 +72,7 @@ fn vertex(
 
     let uv = mix(uv_min, uv_max, unit_vertex);
 
-    var out: FragmentInput;
+    var out: VertexOutput;
     out.position = clip_pos;
     out.uv = uv;
     out.color = color;
@@ -108,7 +108,7 @@ fn rounded_rect_sdf_per_corner(
 }
 
 @fragment
-fn fragment(in: FragmentInput) -> @location(0) vec4<f32> {
+fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Scissor-style clip against `batch.clip_*` in viewport-local physical
     // pixels (`in.position` is framebuffer-relative, so subtract `view.viewport.xy`).
     if batch.clip_enabled != 0u {

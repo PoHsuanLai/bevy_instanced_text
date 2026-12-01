@@ -42,8 +42,8 @@ fn main() {
 | `MonoFontFaces` | Optional bold/italic/bold-italic faces and font-synthesis policy for one-font-per-style layouts. |
 | `LineStyles` | Per-line styled runs (colors, bold, italic, inline backgrounds). Producers write this; the engine reads it. |
 | `HiddenLines` | Which buffer lines to skip (e.g. folded regions). |
-| `TextBounds` | Optional soft-wrap budget in pixels. |
-| `TextUnderlays` / `TextOverlays` | Decoration rectangles (cursors, selections, highlights) written by the host each frame. Mutate via `Changed<T>`. |
+| `TextWrap` | Optional soft-wrap budget in pixels and continuation indent. |
+| `TextUnderlays` / `TextOverlays` | Decoration rectangles (`RowRect`) written by the host each frame. Mutate via `Changed<T>`. |
 | `DisplayLayout` | The renderer's immutable per-frame snapshot — shaped lines, glyph positions, computed line height. Read for hit-testing and overlay placement. |
 | `ContentMetrics` | Widest shaped line's pixel width, useful for sizing external scroll UI. |
 
@@ -53,11 +53,11 @@ Scroll state is `bevy::ui::ScrollPosition` — write to it to move the viewport;
 
 ## Layout production
 
-The engine's `produce_layouts` system walks changed `InstancedText<T>` views each frame, reads optional `HiddenLines` / `LineStyles` / `TextBounds`, shapes the visible window via Bevy's shared text pipeline (`TextPipeline` + `FontAtlasSet`, backed by `parley`), soft-wraps if needed, and writes `DisplayLayout`. Hosts producing styled content write `LineStyles` before `LayoutProduceSet`; the engine reads it within the set.
+The engine's `produce_layouts` system walks changed `InstancedText<T>` views each frame, reads optional `HiddenLines` / `LineStyles` / `TextWrap`, shapes the visible window via Bevy's shared text pipeline (`TextPipeline` + `FontAtlasSet`, backed by `parley`), soft-wraps if needed, and writes `DisplayLayout`. Hosts producing styled content write `LineStyles` before `TextLayoutSystems`; the engine reads it within the set.
 
 ## Hit-testing and overlay placement
 
-Use `DisplayLayout::buffer_to_display`, `x_at_byte`, and `RowMetricsParam` / `BufferAnchorParam` system params to resolve `(line, character)` or `char_index` to node-local pixel coordinates — handle soft wrap and folds correctly.
+Use `DisplayLayout::buffer_to_display`, `x_at_byte`, and `RowMetricsParam` / `BufferAnchorParam` system params to resolve `(line, LineColumn)` or `char_index` to node-local pixel coordinates — handle soft wrap and folds correctly.
 
 ## Plugins
 

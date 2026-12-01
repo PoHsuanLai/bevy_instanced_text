@@ -10,7 +10,7 @@
 use bevy::prelude::*;
 use bevy_instanced_text::prelude::*;
 use bevy_instanced_text_interaction::{
-    InstancedTextInteractionPlugin, SelectionHighlight, SelectionState,
+    CharOffset, InstancedTextInteractionPlugin, SelectionHighlight, SelectionState,
 };
 
 fn main() {
@@ -24,19 +24,20 @@ fn main() {
             ..default()
         }))
         .add_plugins(InstancedTextPlugins)
-        // Routes PointerScroll to the hovered InstancedText<String> entity,
-        // so per-panel mouse-wheel scrolling works without any custom system.
         .add_plugins(InstancedTextInteractionPlugin::<String>::default())
-        .init_resource::<InspectorState>()
+        .init_resource::<SelectedObject>()
+        .init_resource::<InspectorLog>()
         .add_systems(Startup, setup_camera)
         .add_systems(Startup, setup_ui.after(setup_camera))
-        .add_systems(Update, (rebuild_properties_on_selection, tick_log_panel))
+        .add_systems(
+            Update,
+            (
+                rebuild_panels_on_selection.run_if(resource_changed::<SelectedObject>),
+                tick_log_panel,
+            ),
+        )
         .run();
 }
-
-// ---------------------------------------------------------------------------
-// Domain data
-// ---------------------------------------------------------------------------
 
 #[derive(Clone)]
 struct SceneObject {
@@ -98,21 +99,23 @@ const OBJECTS: &[SceneObject] = &[
     },
 ];
 
-// ---------------------------------------------------------------------------
-// Resources
-// ---------------------------------------------------------------------------
-
 #[derive(Resource, Default)]
-struct InspectorState {
-    selected: usize,
-    last_selected: Option<usize>,
-    log_lines: Vec<String>,
-    log_timer: f32,
+struct SelectedObject(usize);
+
+#[derive(Resource)]
+struct InspectorLog {
+    lines: Vec<String>,
+    timer: Timer,
 }
 
-// ---------------------------------------------------------------------------
-// Component markers — so systems can find the right panel
-// ---------------------------------------------------------------------------
+impl Default for InspectorLog {
+    fn default() -> Self {
+        Self {
+            lines: Vec::new(),
+            timer: Timer::from_seconds(1.0, TimerMode::Repeating),
+        }
+    }
+}
 
 #[derive(Component)]
 struct SidebarPanel;
@@ -123,29 +126,17 @@ struct PropertiesPanel;
 #[derive(Component)]
 struct LogPanel;
 
-// ---------------------------------------------------------------------------
-// Setup
-// ---------------------------------------------------------------------------
-
 fn setup_camera(mut commands: Commands) {
     commands.spawn(Camera2d);
 }
 
-fn setup_ui(
-    mut commands: Commands,
-    asset_server: Res<AssetServer>,
-    mut state: ResMut<InspectorState>,
-) {
-    // Seed the log with a couple of entries so the panel isn't empty.
-    state.log_lines.push("[00:00:00] Inspector started".into());
-    state
-        .log_lines
-        .push("[00:00:00] Scene loaded: 5 objects".into());
+fn setup_ui(mut commands: Commands, asset_server: Res<AssetServer>, mut log: ResMut<InspectorLog>) {
+    log.lines.push("[00:00:00] Inspector started".into());
+    log.lines.push("[00:00:00] Scene loaded: 5 objects".into());
 
     let font = asset_server.load("fonts/FiraMono-Regular.ttf");
     let font_size = 13.0;
 
-    // Root flex container — full window, column direction.
     commands
         .spawn(Node {
             width: Val::Percent(100.0),
@@ -154,20 +145,17 @@ fn setup_ui(
             ..default()
         })
         .with_children(|root| {
-            // ----------------------------------------------------------------
-            // Left sidebar — object list
-            // ----------------------------------------------------------------
-            root.spawn(Node {
-                width: Val::Px(200.0),
-                height: Val::Percent(100.0),
-                flex_direction: FlexDirection::Column,
-                border: UiRect::right(Val::Px(1.0)),
-                ..default()
-            })
-            .insert(BorderColor::all(Color::srgb(0.25, 0.25, 0.25)))
+            root.spawn((
+                Node {
+                    width: Val::Px(200.0),
+                    height: Val::Percent(100.0),
+                    flex_direction: FlexDirection::Column,
+                    border: UiRect::right(Val::Px(1.0)),
+                    ..default()
+                },
+                BorderColor::all(Color::srgb(0.25, 0.25, 0.25)),
+            ))
             .with_children(|sidebar| {
-                // Header label — plain Bevy UI text (not instanced) is fine for
-                // static chrome. Using instanced text here would work but is overkill.
                 sidebar.spawn((
                     Text::new("SCENE OBJECTS"),
                     TextFont::from_font_size(11.0),
@@ -178,8 +166,6 @@ fn setup_ui(
                     },
                 ));
 
-                // One instanced text buffer for the full sidebar list.
-                // Each object name is a row; the selected row gets an underlay highlight.
                 let sidebar_text = build_sidebar_text(0);
                 let sidebar_styles = build_sidebar_styles(&sidebar_text, 0);
                 let sidebar_underlays = build_sidebar_underlays(0);
@@ -191,7 +177,7 @@ fn setup_ui(
                         sidebar_underlays,
                         TextFont::from_font_size(font_size).with_font(font.clone()),
                         TextColor(Color::srgb(0.82, 0.82, 0.82)),
-                        TextBackgroundColor(Color::srgb(0.13, 0.13, 0.13)),
+                        BackgroundColor(Color::srgb(0.13, 0.13, 0.13)),
                         Node {
                             width: Val::Percent(100.0),
                             flex_grow: 1.0,
@@ -201,12 +187,9 @@ fn setup_ui(
                         },
                         SidebarPanel,
                     ))
-                    .observe(on_sidebar_click);
+                    .observe(on_sidebar_press);
             });
 
-            // ----------------------------------------------------------------
-            // Right column — properties panel on top, log on bottom
-            // ----------------------------------------------------------------
             root.spawn(Node {
                 flex_direction: FlexDirection::Column,
                 flex_grow: 1.0,
@@ -214,7 +197,6 @@ fn setup_ui(
                 ..default()
             })
             .with_children(|right| {
-                // Properties header
                 right.spawn((
                     Text::new("PROPERTIES"),
                     TextFont::from_font_size(11.0),
@@ -227,7 +209,6 @@ fn setup_ui(
                     BorderColor::all(Color::srgb(0.25, 0.25, 0.25)),
                 ));
 
-                // Properties text view (opt-in drag selection + Cmd/Ctrl+C copy)
                 let props_text = build_props_text(&OBJECTS[0]);
                 let props_styles = build_props_styles(&OBJECTS[0]);
 
@@ -238,7 +219,7 @@ fn setup_ui(
                     TextFont::from_font_size(font_size).with_font(font.clone()),
                     MonoCellWidth::from_font_size(font_size),
                     TextColor(Color::srgb(0.82, 0.82, 0.82)),
-                    TextBackgroundColor(Color::srgb(0.11, 0.11, 0.11)),
+                    BackgroundColor(Color::srgb(0.11, 0.11, 0.11)),
                     Node {
                         flex_grow: 1.0,
                         width: Val::Percent(100.0),
@@ -249,7 +230,6 @@ fn setup_ui(
                     PropertiesPanel,
                 ));
 
-                // Log header
                 right.spawn((
                     Text::new("LOG"),
                     TextFont::from_font_size(11.0),
@@ -262,7 +242,6 @@ fn setup_ui(
                     BorderColor::all(Color::srgb(0.25, 0.25, 0.25)),
                 ));
 
-                // Log text view (opt-in drag selection + Cmd/Ctrl+C copy)
                 right.spawn((
                     InstancedText::<String>::new(
                         "[00:00:00] Inspector started\n[00:00:00] Scene loaded: 5 objects",
@@ -272,7 +251,7 @@ fn setup_ui(
                     TextFont::from_font_size(font_size).with_font(font.clone()),
                     MonoCellWidth::from_font_size(font_size),
                     TextColor(Color::srgb(0.6, 0.7, 0.6)),
-                    TextBackgroundColor(Color::srgb(0.09, 0.11, 0.09)),
+                    BackgroundColor(Color::srgb(0.09, 0.11, 0.09)),
                     Node {
                         height: Val::Px(120.0),
                         width: Val::Percent(100.0),
@@ -285,10 +264,6 @@ fn setup_ui(
             });
         });
 }
-
-// ---------------------------------------------------------------------------
-// Text builders
-// ---------------------------------------------------------------------------
 
 fn build_sidebar_text(selected: usize) -> String {
     OBJECTS
@@ -313,14 +288,9 @@ fn build_sidebar_styles(text: &str, selected: usize) -> LineStyles {
             .enumerate()
             .map(|(i, line)| {
                 let color = if i == selected { accent } else { normal };
-                let len = line.len();
                 (
-                    i as u32,
-                    vec![FormattedSpan {
-                        text: line.to_string(),
-                        format: TextFormat::fg(0..len, color),
-                        is_virtual: false,
-                    }],
+                    BufferLine::new(i as u32),
+                    vec![FormattedSpan::new(line, TextStyle::fg(color))],
                 )
             })
             .collect(),
@@ -328,20 +298,18 @@ fn build_sidebar_styles(text: &str, selected: usize) -> LineStyles {
 }
 
 fn build_sidebar_underlays(selected: usize) -> TextUnderlays {
-    TextUnderlays(vec![RectOverlay {
-        display_row: selected as u32,
-        x_range: 0.0..f32::MAX,
+    TextUnderlays(vec![RowRect {
+        display_row: DisplayRow::new(selected as u32),
+        horizontal: RowSpanX::full_line(),
         color: Color::srgba(0.3, 0.5, 0.8, 0.18),
-        z: -1,
         corners: CornerRadii::uniform(3.0),
-        vertical: RowVertical::FullLeaded,
+        vertical: RowVertical::FullRow,
     }])
 }
 
 fn build_props_text(obj: &SceneObject) -> String {
     let mut s = format!("{}  —  {} properties\n\n", obj.name, obj.props.len());
     for (k, v) in obj.props {
-        // Monospace column alignment via fixed-width padding.
         s.push_str(&format!("  {:<20} {}\n", k, v));
     }
     s
@@ -353,36 +321,18 @@ fn build_props_styles(obj: &SceneObject) -> LineStyles {
     let val_color = Color::srgb(0.88, 0.82, 0.65);
 
     let heading_text = format!("{}  —  {} properties", obj.name, obj.props.len());
-    let heading_len = heading_text.len();
-
     let mut map = bevy::platform::collections::HashMap::from_iter([(
-        0u32,
-        vec![FormattedSpan {
-            text: heading_text,
-            format: TextFormat::fg(0..heading_len, heading),
-            is_virtual: false,
-        }],
+        BufferLine::ZERO,
+        vec![FormattedSpan::new(heading_text, TextStyle::fg(heading))],
     )]);
 
-    // Row 1 stays blank. Row 2+ is two non-overlapping spans: a padded key
-    // segment, then the value segment. The engine concatenates the texts
-    // and rebases each format's byte_range to match.
     for (i, (k, v)) in obj.props.iter().enumerate() {
         let key_part = format!("  {:<20} ", k);
-        let val_part = v.to_string();
         map.insert(
-            (i + 2) as u32,
+            BufferLine::new((i + 2) as u32),
             vec![
-                FormattedSpan {
-                    format: TextFormat::fg(0..key_part.len(), key_color),
-                    text: key_part,
-                    is_virtual: false,
-                },
-                FormattedSpan {
-                    format: TextFormat::fg(0..val_part.len(), val_color),
-                    text: val_part,
-                    is_virtual: false,
-                },
+                FormattedSpan::new(key_part, TextStyle::fg(key_color)),
+                FormattedSpan::new(*v, TextStyle::fg(val_color)),
             ],
         );
     }
@@ -390,18 +340,10 @@ fn build_props_styles(obj: &SceneObject) -> LineStyles {
     LineStyles::new(map)
 }
 
-// ---------------------------------------------------------------------------
-// Systems
-// ---------------------------------------------------------------------------
-
-/// Idiomatic Bevy picking observer: `On<PointerPress>` fires for the entity
-/// that was clicked, `pick_row_from_hit` turns the normalized hit position
-/// directly into a row index. No window query, no cursor math, no node
-/// bounds — Bevy's picking backend already did all of that.
-fn on_sidebar_click(
+fn on_sidebar_press(
     trigger: On<PointerPress>,
     row_metrics: RowMetricsParam,
-    mut state: ResMut<InspectorState>,
+    mut selected: ResMut<SelectedObject>,
 ) {
     if trigger.event().button != PointerButton::Primary {
         return;
@@ -411,100 +353,91 @@ fn on_sidebar_click(
         return;
     };
     if let Some(row) = metrics.pick_row_from_hit(&trigger.event().hit)
-        && (row as usize) < OBJECTS.len()
+        && row.as_usize() < OBJECTS.len()
     {
-        state.selected = row as usize;
+        selected.0 = row.as_usize();
     }
 }
 
-/// When the selection changes, rewrite both the sidebar and properties panels.
 #[expect(
     clippy::type_complexity,
     reason = "Disjoint With/Without filters across two panels"
 )]
-fn rebuild_properties_on_selection(
-    mut state: ResMut<InspectorState>,
+fn rebuild_panels_on_selection(
+    mut commands: Commands,
+    selected: Res<SelectedObject>,
     mut sidebar_q: Query<
-        (
-            &mut InstancedText<String>,
-            &mut LineStyles,
-            &mut TextUnderlays,
-        ),
+        (Entity, &mut InstancedText<String>, &mut TextUnderlays),
         (With<SidebarPanel>, Without<PropertiesPanel>),
     >,
     mut props_q: Query<
         (
+            Entity,
             &mut InstancedText<String>,
-            &mut LineStyles,
             Option<&mut SelectionState>,
         ),
         (With<PropertiesPanel>, Without<SidebarPanel>),
     >,
 ) {
-    if state.last_selected == Some(state.selected) {
+    let Some(obj) = OBJECTS.get(selected.0) else {
         return;
-    }
-    let selected = state.selected;
-    state.last_selected = Some(selected);
+    };
 
-    // Rebuild sidebar.
-    if let Ok((mut buf, mut styles, mut underlays)) = sidebar_q.single_mut() {
-        let text = build_sidebar_text(selected);
-        let new_styles = build_sidebar_styles(&text, selected);
-        buf.0 = text.clone();
-        *styles = new_styles;
-        *underlays = build_sidebar_underlays(selected);
+    if let Ok((entity, mut buf, mut underlays)) = sidebar_q.single_mut() {
+        let text = build_sidebar_text(selected.0);
+        let new_styles = build_sidebar_styles(&text, selected.0);
+        buf.0 = text;
+        *underlays = build_sidebar_underlays(selected.0);
+        commands.entity(entity).insert(new_styles);
     }
 
-    // Rebuild properties and reset any prior selection range to the start.
-    if let Ok((mut buf, mut styles, sel)) = props_q.single_mut() {
-        let obj = &OBJECTS[selected];
+    if let Ok((entity, mut buf, sel)) = props_q.single_mut() {
         let text = build_props_text(obj);
         let new_styles = build_props_styles(obj);
         buf.0 = text;
-        *styles = new_styles;
+        commands.entity(entity).insert(new_styles);
         if let Some(mut sel) = sel {
-            sel.selections.set_cursor(0);
+            sel.selections.set_cursor(CharOffset::ZERO);
         }
     }
 }
 
-/// Append a timestamped log line every second.
 fn tick_log_panel(
-    mut state: ResMut<InspectorState>,
+    selected: Res<SelectedObject>,
+    mut log: ResMut<InspectorLog>,
     time: Res<Time>,
     mut log_q: Query<
         (
             &mut InstancedText<String>,
-            &mut bevy::ui::ScrollPosition,
+            &mut ScrollPosition,
             &DisplayLayout,
             &ComputedNode,
         ),
         With<LogPanel>,
     >,
 ) {
-    state.log_timer += time.delta_secs();
-    if state.log_timer < 1.0 {
+    log.timer.tick(time.delta());
+    if !log.timer.just_finished() {
         return;
     }
-    state.log_timer -= 1.0;
 
+    let selected_name = OBJECTS.get(selected.0).map_or("<none>", |o| o.name);
     let secs = time.elapsed_secs() as u32;
     let h = secs / 3600;
     let m = (secs % 3600) / 60;
     let s = secs % 60;
     let msg = format!(
         "[{:02}:{:02}:{:02}] Tick {} — selected: {}",
-        h, m, s, secs, OBJECTS[state.selected].name,
+        h, m, s, secs, selected_name
     );
-    state.log_lines.push(msg);
+    log.lines.push(msg);
 
     if let Ok((mut buf, mut scroll, layout, computed)) = log_q.single_mut() {
-        buf.0 = state.log_lines.join("\n");
+        buf.0 = log.lines.join("\n");
         let inv = computed.inverse_scale_factor();
         let inset = computed.content_inset();
         let content_h = (computed.size().y - inset.min_inset.y - inset.max_inset.y).max(0.0) * inv;
-        let total_content_h = state.log_lines.len() as f32 * layout.line_height;
+        let total_content_h = log.lines.len() as f32 * layout.line_height;
         scroll.y = (total_content_h - content_h).max(0.0);
     }
 }

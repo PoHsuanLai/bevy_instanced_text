@@ -1,7 +1,7 @@
 //! GPU instanced text rendering through Bevy's UI camera.
 //!
 //! Bind groups: 0 = Bevy UI view (`SetUiViewBindGroup`), 1 = atlas (cached per
-//! `AssetId<Image>`), 2 = single shared `BatchUniform` dynamic uniform buffer
+//! `AssetId<Image>`), 2 = single shared `BatchUniforms` dynamic uniform buffer
 //! bound with per-batch dynamic offsets.
 
 use bevy::{
@@ -37,8 +37,9 @@ use bevy::{
     },
     ui_render::{SetUiViewBindGroup, TransparentUi, UiCameraView, stack_z_offsets},
 };
+use core::mem::offset_of;
 
-use crate::view::render::{BatchTransform, GlyphBatchComponent, GlyphInstance};
+use crate::view::render::{BatchDrawData, GlyphBatch, TextQuadInstance};
 
 /// Registers the GPU instanced text render pipeline.
 pub struct InstancedTextRenderPlugin;
@@ -47,12 +48,9 @@ impl Plugin for InstancedTextRenderPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "text.wesl");
 
-        // Sync batch entities into the render world without cloning `instances`
-        // every frame via `ExtractComponent`; `extract_text_batches` gates on
-        // `Added<RenderEntity>` / `Changed<...>` instead.
         app.add_plugins((
-            SyncComponentPlugin::<GlyphBatchComponent>::default(),
-            SyncComponentPlugin::<BatchTransform>::default(),
+            SyncComponentPlugin::<GlyphBatch>::default(),
+            SyncComponentPlugin::<BatchDrawData>::default(),
         ));
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
@@ -62,79 +60,101 @@ impl Plugin for InstancedTextRenderPlugin {
         render_app
             .add_render_command::<TransparentUi, DrawInstancedText>()
             .init_gpu_resource::<SpecializedRenderPipelines<InstancedTextPipeline>>()
-            .init_gpu_resource::<BatchTransformUniforms>()
+            .init_gpu_resource::<BatchUniformBuffers>()
             .init_gpu_resource::<AtlasTextureBindGroups>()
             .add_systems(RenderStartup, init_instanced_text_pipeline)
             .add_systems(
                 bevy::render::ExtractSchedule,
-                (extract_text_batches, invalidate_atlas_bind_groups),
+                (
+                    extract_glyph_batches,
+                    extract_batch_draw_data,
+                    invalidate_atlas_bind_groups,
+                ),
             )
             .add_systems(
                 Render,
                 (
                     queue_instanced_text.in_set(RenderSystems::Queue),
-                    prepare_batch_transform_uniforms.in_set(RenderSystems::PrepareResources),
+                    prepare_batch_uniforms.in_set(RenderSystems::PrepareResources),
                     prepare_instance_buffers.in_set(RenderSystems::PrepareResources),
                 ),
             );
     }
 }
 
-impl SyncComponent<RenderApp> for GlyphBatchComponent {
+impl SyncComponent<RenderApp> for GlyphBatch {
     type Target = (Self, InstanceBuffer, TextureBindGroup);
 }
 
-impl SyncComponent<RenderApp> for BatchTransform {
-    type Target = (Self, BatchUniformOffset, ResolvedTargetCamera);
+impl SyncComponent<RenderApp> for BatchDrawData {
+    type Target = (Self, DynamicUniformByteOffset, ResolvedTargetCamera);
 }
 
-type ExtractBatchRow = (
+type ExtractGlyphBatchQuery = (
     &'static RenderEntity,
-    &'static GlyphBatchComponent,
-    &'static BatchTransform,
+    &'static GlyphBatch,
     &'static InheritedVisibility,
 );
 
-type ExtractBatchFilter = Or<(
+type ExtractGlyphBatchFilter = Or<(
     Added<RenderEntity>,
-    Changed<GlyphBatchComponent>,
-    Changed<BatchTransform>,
+    Changed<GlyphBatch>,
     Changed<InheritedVisibility>,
 )>;
 
-/// Dirty-checked extraction from main-world `TextViewBatch` entities into their
-/// persistent render-world twins.
-fn extract_text_batches(
+/// Extract changed [`GlyphBatch`] payloads without cloning instance buffers on
+/// pure transform, scroll, or clip updates (and uses O(1) `Arc` clone when dirty).
+fn extract_glyph_batches(
     mut commands: Commands,
-    batches: Extract<Query<ExtractBatchRow, ExtractBatchFilter>>,
+    batches: Extract<Query<ExtractGlyphBatchQuery, ExtractGlyphBatchFilter>>,
+) {
+    for (render_entity, batch, vis) in batches.iter() {
+        let entity = render_entity.id();
+        if !vis.get() || batch.instances.is_empty() {
+            commands
+                .entity(entity)
+                .remove::<(GlyphBatch, InstanceBuffer, TextureBindGroup)>();
+            continue;
+        }
+        commands.entity(entity).insert(batch.clone());
+    }
+}
+
+type ExtractDrawDataQuery = (
+    &'static RenderEntity,
+    &'static BatchDrawData,
+    &'static InheritedVisibility,
+);
+
+type ExtractDrawDataFilter = Or<(
+    Added<RenderEntity>,
+    Changed<BatchDrawData>,
+    Changed<InheritedVisibility>,
+)>;
+
+/// Extract transform, clip, and camera routing changes independently of vertex payloads.
+fn extract_batch_draw_data(
+    mut commands: Commands,
+    batches: Extract<Query<ExtractDrawDataQuery, ExtractDrawDataFilter>>,
     cam_render_entities: Extract<Query<&RenderEntity>>,
 ) {
-    for (batch_render, batch, transform, vis) in batches.iter() {
-        let render_entity = batch_render.id();
-        if !vis.get() || batch.instances.is_empty() {
-            commands.entity(render_entity).remove::<(
-                GlyphBatchComponent,
-                BatchTransform,
+    for (render_entity, draw_data, vis) in batches.iter() {
+        let entity = render_entity.id();
+        if !vis.get() {
+            commands.entity(entity).remove::<(
+                BatchDrawData,
                 ResolvedTargetCamera,
-                BatchUniformOffset,
-                InstanceBuffer,
-                TextureBindGroup,
+                DynamicUniformByteOffset,
             )>();
             continue;
         }
 
-        let resolved_cam = transform
+        let resolved_cam = draw_data
             .target_camera
             .and_then(|cam| cam_render_entities.get(cam).ok().map(|r| r.id()));
 
-        let mut ec = commands.entity(render_entity);
-        ec.insert((
-            GlyphBatchComponent {
-                instances: batch.instances.clone(),
-                atlas_texture: batch.atlas_texture.clone(),
-            },
-            *transform,
-        ));
+        let mut ec = commands.entity(entity);
+        ec.insert(*draw_data);
         if let Some(target) = resolved_cam {
             ec.insert(ResolvedTargetCamera(target));
         } else {
@@ -143,8 +163,8 @@ fn extract_text_batches(
     }
 }
 
-/// Evict cached atlas bind groups when underlying `Image` assets are modified
-/// (e.g. `FontAtlas` growth) or removed.
+/// Evict cached atlas bind groups when underlying `Image` assets are created,
+/// modified (e.g. `FontAtlas` growth), removed, or dropped.
 fn invalidate_atlas_bind_groups(
     mut events: Extract<MessageReader<AssetEvent<Image>>>,
     mut bind_groups: ResMut<AtlasTextureBindGroups>,
@@ -162,19 +182,19 @@ fn invalidate_atlas_bind_groups(
     }
 }
 
-/// Render-world resolution of `BatchTransform::target_camera`.
-#[derive(Component, Clone, Copy)]
+/// Render-world resolution of `BatchDrawData::target_camera`.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResolvedTargetCamera(pub Entity);
 
-/// Per-batch dynamic offset into [`BatchTransformUniforms::buffer`].
-#[derive(Component, Clone, Copy)]
-pub struct BatchUniformOffset(pub u32);
+/// Per-batch dynamic byte offset into [`BatchUniformBuffers::buffer`].
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DynamicUniformByteOffset(pub u32);
 
 #[derive(Component)]
 pub struct InstanceBuffer {
     pub buffer: Buffer,
-    pub length: usize,
-    pub capacity: u64,
+    pub instance_count: u32,
+    pub byte_capacity: u64,
 }
 
 #[derive(Component)]
@@ -188,9 +208,9 @@ pub struct AtlasTextureBindGroups {
     pub groups: HashMap<AssetId<Image>, BindGroup>,
 }
 
-/// GPU layout of `BatchTransform`. Matches `struct Batch` in `text.wesl`.
+/// GPU layout of [`BatchDrawData`]. Matches `struct BatchUniforms` in `text.wesl`.
 #[derive(Clone, Copy, ShaderType)]
-pub struct BatchUniform {
+pub struct BatchUniforms {
     pub affine_row0: Vec3,
     pub affine_row1: Vec3,
     pub clip_min: Vec2,
@@ -199,45 +219,50 @@ pub struct BatchUniform {
 }
 
 #[derive(Resource, Default)]
-pub struct BatchTransformUniforms {
-    pub buffer: DynamicUniformBuffer<BatchUniform>,
+pub struct BatchUniformBuffers {
+    pub buffer: DynamicUniformBuffer<BatchUniforms>,
     pub bind_group: Option<(BufferId, BindGroup)>,
 }
 
-fn prepare_batch_transform_uniforms(
+fn prepare_batch_uniforms(
     mut commands: Commands,
-    query: Query<(Entity, &BatchTransform)>,
+    mut query: Query<(
+        Entity,
+        &BatchDrawData,
+        Option<&mut DynamicUniformByteOffset>,
+    )>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
     pipeline: Res<InstancedTextPipeline>,
     pipeline_cache: Res<PipelineCache>,
-    mut uniforms: ResMut<BatchTransformUniforms>,
+    mut uniforms: ResMut<BatchUniformBuffers>,
 ) {
     uniforms.buffer.clear();
 
-    let mut offsets = Vec::new();
-    for (entity, transform) in &query {
-        let (clip_min, clip_max, clip_enabled) = match transform.clip {
+    let mut pending_inserts = Vec::new();
+    for (entity, draw_data, existing_offset) in &mut query {
+        let (clip_min, clip_max, clip_enabled) = match draw_data.clip {
             Some(rect) => (rect.min, rect.max, 1u32),
             None => (Vec2::ZERO, Vec2::ZERO, 0u32),
         };
-        let uniform = BatchUniform {
-            affine_row0: Vec3::new(
-                transform.affine[0],
-                transform.affine[1],
-                transform.affine[2],
-            ),
-            affine_row1: Vec3::new(
-                transform.affine[3],
-                transform.affine[4],
-                transform.affine[5],
-            ),
+        let x_axis = draw_data.affine.matrix2.x_axis;
+        let y_axis = draw_data.affine.matrix2.y_axis;
+        let t = draw_data.affine.translation;
+        let uniform = BatchUniforms {
+            affine_row0: Vec3::new(x_axis.x, y_axis.x, t.x),
+            affine_row1: Vec3::new(x_axis.y, y_axis.y, t.y),
             clip_min,
             clip_max,
             clip_enabled,
         };
         let offset = uniforms.buffer.push(&uniform);
-        offsets.push((entity, offset));
+        if let Some(mut existing) = existing_offset {
+            if existing.0 != offset {
+                existing.0 = offset;
+            }
+        } else {
+            pending_inserts.push((entity, offset));
+        }
     }
     uniforms.buffer.write_buffer(&render_device, &render_queue);
 
@@ -252,21 +277,23 @@ fn prepare_batch_transform_uniforms(
         if needs_rebuild {
             let layout = pipeline_cache.get_bind_group_layout(&pipeline.batch_bind_group_layout);
             let bg = render_device.create_bind_group(
-                "batch_transform_bind_group",
+                "batch_uniform_bind_group",
                 &layout,
                 &BindGroupEntries::single(binding),
             );
             uniforms.bind_group = Some((buffer_id, bg));
         }
-        for (entity, offset) in offsets {
-            commands.entity(entity).insert(BatchUniformOffset(offset));
+        for (entity, offset) in pending_inserts {
+            commands
+                .entity(entity)
+                .insert(DynamicUniformByteOffset(offset));
         }
     }
 }
 
-type PrepareInstanceRow = (
+type PrepareInstanceQuery = (
     Entity,
-    Ref<'static, GlyphBatchComponent>,
+    Ref<'static, GlyphBatch>,
     Option<&'static mut InstanceBuffer>,
     Option<&'static TextureBindGroup>,
 );
@@ -277,7 +304,7 @@ type PrepareInstanceRow = (
 )]
 fn prepare_instance_buffers(
     mut commands: Commands,
-    mut query: Query<PrepareInstanceRow>,
+    mut query: Query<PrepareInstanceQuery>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
     pipeline: Res<InstancedTextPipeline>,
@@ -298,12 +325,14 @@ fn prepare_instance_buffers(
         if batch.is_changed() || instance_buf_opt.is_none() {
             let contents: &[u8] = bytemuck::cast_slice(&batch.instances);
             let byte_len = contents.len() as u64;
+            let instance_count = batch.instances.len() as u32;
             match instance_buf_opt {
                 Some(mut existing)
-                    if byte_len <= existing.capacity && byte_len * 4 >= existing.capacity =>
+                    if byte_len <= existing.byte_capacity
+                        && byte_len * 4 >= existing.byte_capacity =>
                 {
                     render_queue.write_buffer(&existing.buffer, 0, contents);
-                    existing.length = batch.instances.len();
+                    existing.instance_count = instance_count;
                 }
                 _ => {
                     let buffer = render_device.create_buffer_with_data(&BufferInitDescriptor {
@@ -313,8 +342,8 @@ fn prepare_instance_buffers(
                     });
                     commands.entity(entity).insert(InstanceBuffer {
                         buffer,
-                        length: batch.instances.len(),
-                        capacity: byte_len,
+                        instance_count,
+                        byte_capacity: byte_len,
                     });
                 }
             }
@@ -354,14 +383,14 @@ fn prepare_instance_buffers(
 
 #[derive(Resource, Clone)]
 pub struct InstancedTextPipeline {
-    pub view_layout: BindGroupLayoutDescriptor,
+    pub view_bind_group_layout: BindGroupLayoutDescriptor,
     pub atlas_bind_group_layout: BindGroupLayoutDescriptor,
     pub batch_bind_group_layout: BindGroupLayoutDescriptor,
     pub shader: Handle<Shader>,
 }
 
 fn init_instanced_text_pipeline(mut commands: Commands, asset_server: Res<AssetServer>) {
-    let view_layout = BindGroupLayoutDescriptor::new(
+    let view_bind_group_layout = BindGroupLayoutDescriptor::new(
         "instanced_text_view_layout",
         &BindGroupLayoutEntries::single(
             ShaderStages::VERTEX_FRAGMENT,
@@ -384,14 +413,14 @@ fn init_instanced_text_pipeline(mut commands: Commands, asset_server: Res<AssetS
         "instanced_text_batch_layout",
         &BindGroupLayoutEntries::single(
             ShaderStages::VERTEX_FRAGMENT,
-            uniform_buffer::<BatchUniform>(true),
+            uniform_buffer::<BatchUniforms>(true),
         ),
     );
 
     let shader = bevy::asset::load_embedded_asset!(asset_server.as_ref(), "text.wesl");
 
     commands.insert_resource(InstancedTextPipeline {
-        view_layout,
+        view_bind_group_layout,
         atlas_bind_group_layout,
         batch_bind_group_layout,
         shader,
@@ -409,47 +438,47 @@ impl SpecializedRenderPipeline for InstancedTextPipeline {
 
     fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
         let instance_layout = VertexBufferLayout {
-            array_stride: std::mem::size_of::<GlyphInstance>() as u64,
+            array_stride: size_of::<TextQuadInstance>() as u64,
             step_mode: VertexStepMode::Instance,
             attributes: vec![
                 VertexAttribute {
                     format: VertexFormat::Float32x2,
-                    offset: 0,
+                    offset: offset_of!(TextQuadInstance, position) as u64,
                     shader_location: 0,
                 },
                 VertexAttribute {
                     format: VertexFormat::Float32x2,
-                    offset: 8,
+                    offset: offset_of!(TextQuadInstance, uv_min) as u64,
                     shader_location: 1,
                 },
                 VertexAttribute {
                     format: VertexFormat::Float32x2,
-                    offset: 16,
+                    offset: offset_of!(TextQuadInstance, uv_max) as u64,
                     shader_location: 2,
                 },
                 VertexAttribute {
                     format: VertexFormat::Float32x2,
-                    offset: 24,
+                    offset: offset_of!(TextQuadInstance, size) as u64,
                     shader_location: 3,
                 },
                 VertexAttribute {
                     format: VertexFormat::Float32x4,
-                    offset: 32,
+                    offset: offset_of!(TextQuadInstance, color) as u64,
                     shader_location: 4,
                 },
                 VertexAttribute {
                     format: VertexFormat::Float32x4,
-                    offset: 48,
+                    offset: offset_of!(TextQuadInstance, corner_radii) as u64,
                     shader_location: 5,
                 },
                 VertexAttribute {
                     format: VertexFormat::Float32,
-                    offset: 64,
+                    offset: offset_of!(TextQuadInstance, z_index) as u64,
                     shader_location: 6,
                 },
                 VertexAttribute {
                     format: VertexFormat::Float32,
-                    offset: 68,
+                    offset: offset_of!(TextQuadInstance, skew) as u64,
                     shader_location: 7,
                 },
             ],
@@ -477,7 +506,7 @@ impl SpecializedRenderPipeline for InstancedTextPipeline {
                 ..default()
             }),
             layout: vec![
-                self.view_layout.clone(),
+                self.view_bind_group_layout.clone(),
                 self.atlas_bind_group_layout.clone(),
                 self.batch_bind_group_layout.clone(),
             ],
@@ -511,8 +540,8 @@ fn queue_instanced_text(
     batches: Query<(
         Entity,
         &MainEntity,
-        &GlyphBatchComponent,
-        &BatchTransform,
+        &GlyphBatch,
+        &BatchDrawData,
         Option<&ResolvedTargetCamera>,
     )>,
     mut transparent_render_phases: ResMut<ViewSortedRenderPhases<TransparentUi>>,
@@ -547,7 +576,7 @@ fn queue_instanced_text(
             Vec::new()
         };
 
-    for (entity, main_entity, batch, transform, resolved_cam) in &batches {
+    for (entity, main_entity, batch, draw_data, resolved_cam) in &batches {
         if batch.instances.is_empty() {
             continue;
         }
@@ -573,7 +602,7 @@ fn queue_instanced_text(
                 },
             );
 
-            let sort = transform.stack_index as f32 + stack_z_offsets::TEXT + transform.sub_order;
+            let sort = draw_data.stack_index as f32 + stack_z_offsets::TEXT + draw_data.sub_order;
 
             transparent_phase.add_transient(TransparentUi {
                 entity: (entity, *main_entity),
@@ -593,7 +622,7 @@ type DrawInstancedText = (
     SetUiViewBindGroup<0>,
     SetAtlasBindGroup<1>,
     SetBatchUniformBindGroup<2>,
-    DrawTextInstanced,
+    DrawGlyphInstances,
 );
 
 struct SetAtlasBindGroup<const I: usize>;
@@ -621,14 +650,14 @@ impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetAtlasBindGroup<I> {
 struct SetBatchUniformBindGroup<const I: usize>;
 
 impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetBatchUniformBindGroup<I> {
-    type Param = SRes<BatchTransformUniforms>;
+    type Param = SRes<BatchUniformBuffers>;
     type ViewQuery = ();
-    type ItemQuery = Read<BatchUniformOffset>;
+    type ItemQuery = Read<DynamicUniformByteOffset>;
 
     fn render<'w>(
         _item: &P,
         _view: (),
-        batch_offset: Option<&'w BatchUniformOffset>,
+        batch_offset: Option<&'w DynamicUniformByteOffset>,
         uniforms: SystemParamItem<'w, '_, Self::Param>,
         pass: &mut TrackedRenderPass<'w>,
     ) -> RenderCommandResult {
@@ -641,9 +670,9 @@ impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetBatchUniformBindGroup
     }
 }
 
-struct DrawTextInstanced;
+struct DrawGlyphInstances;
 
-impl<P: PhaseItem> RenderCommand<P> for DrawTextInstanced {
+impl<P: PhaseItem> RenderCommand<P> for DrawGlyphInstances {
     type Param = ();
     type ViewQuery = ();
     type ItemQuery = Read<InstanceBuffer>;
@@ -658,12 +687,12 @@ impl<P: PhaseItem> RenderCommand<P> for DrawTextInstanced {
         let Some(instance_buffer) = instance_buffer else {
             return RenderCommandResult::Skip;
         };
-        if instance_buffer.length == 0 {
+        if instance_buffer.instance_count == 0 {
             return RenderCommandResult::Skip;
         }
 
         pass.set_vertex_buffer(0, instance_buffer.buffer.slice(..));
-        pass.draw(0..6, 0..instance_buffer.length as u32);
+        pass.draw(0..6, 0..instance_buffer.instance_count);
 
         RenderCommandResult::Success
     }
@@ -671,13 +700,13 @@ impl<P: PhaseItem> RenderCommand<P> for DrawTextInstanced {
 
 #[cfg(test)]
 mod tests {
-    use super::BatchUniform;
+    use super::BatchUniforms;
     use bevy::render::render_resource::ShaderType;
 
     #[test]
-    fn batch_uniform_matches_wgsl_stride() {
+    fn batch_uniforms_matches_wgsl_stride() {
         // Two vec3<f32> (12B + 4B align padding each), two vec2<f32> (8B each),
         // u32 clip_enabled (4B), and 12B tail align padding -> 64B uniform block.
-        assert_eq!(BatchUniform::min_size().get(), 64);
+        assert_eq!(BatchUniforms::min_size().get(), 64);
     }
 }
