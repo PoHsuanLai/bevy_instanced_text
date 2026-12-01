@@ -36,8 +36,8 @@ pub mod view;
 pub use atlas::{
     AtlasGeneration, BevyTextParams, DEFAULT_RASTER_SCALE, DEFAULT_SHAPE_CACHE_CAPACITY,
     FontStyleFlags, GlyphAtlas, GlyphAtlasEntry, GlyphAtlasPlugin, GlyphAtlasSystems, GlyphInfo,
-    InvalidRasterScaleError, SOLID_TEXTURE_SIZE, ShapeLineError, ShapingScratch, SolidQuadTexture,
-    TextPipelineEnv, UvRect,
+    InvalidRasterScaleError, SOLID_TEXTURE_SIZE, ShapeLineError, ShapeSettings, ShapingScratch,
+    SolidQuadTexture, TextPipelineEnv, UvRect,
 };
 pub use bevy::clipboard::{Clipboard, ClipboardError, ClipboardPlugin, ClipboardRead};
 pub use clipboard::{CopySelectionError, copy_selection, selection_text};

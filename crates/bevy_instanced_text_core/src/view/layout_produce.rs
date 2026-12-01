@@ -23,7 +23,9 @@ use super::glyph::{
 use super::measurement::LayoutTuning;
 use super::text::{ContentMetrics, InstancedText, TextContent};
 use super::text_style::{FormattedSpan, HiddenLines, LineStyles, TextWrap};
-use crate::atlas::{AtlasGeneration, BevyTextParams, FontStyleFlags, GlyphAtlas, TextPipelineEnv};
+use crate::atlas::{
+    AtlasGeneration, BevyTextParams, FontStyleFlags, GlyphAtlas, ShapeSettings, TextPipelineEnv,
+};
 
 /// Default extra rows kept above and below the visible window.
 pub const VIEWPORT_BUFFER_LINES: u32 = 4;
@@ -226,6 +228,8 @@ pub struct LayoutQuery<T: TextContent> {
     viewport: &'static ComputedNode,
     target_info: Option<&'static ComputedUiRenderTargetInfo>,
     font: &'static TextFont,
+    letter_spacing: Option<&'static bevy::text::LetterSpacing>,
+    hinting: Option<&'static bevy::text::FontHinting>,
     line_height: &'static bevy::text::LineHeight,
     mono: &'static MonoCellWidth,
     layout: Option<&'static mut DisplayLayout>,
@@ -243,6 +247,8 @@ type LayoutChanged<T> = Or<(
     Changed<ComputedNode>,
     Changed<ComputedUiRenderTargetInfo>,
     Changed<TextFont>,
+    Changed<bevy::text::LetterSpacing>,
+    Changed<bevy::text::FontHinting>,
     Changed<bevy::text::LineHeight>,
     Changed<MonoCellWidth>,
     Changed<HiddenLines>,
@@ -315,6 +321,8 @@ pub fn produce_layouts<T: TextContent>(
         if matches!(linebreak, LineBreak::NoWrap) {
             wrap.width = None;
         }
+        let shape_settings =
+            ShapeSettings::from_view(row.font, row.letter_spacing, row.hinting, env.rem_size);
         let new_layout = build_display_layout_with_env(
             &**row.buffer,
             LayoutInputs {
@@ -326,6 +334,7 @@ pub fn produce_layouts<T: TextContent>(
                 linebreak,
                 default_fg: row.text_color.0,
                 font_source: &row.font.font,
+                shape_settings: &shape_settings,
                 buffer_lines,
             },
             &mut row.metrics,
@@ -394,6 +403,7 @@ pub(crate) struct LayoutInputs<'a> {
     pub linebreak: LineBreak,
     pub default_fg: Color,
     pub font_source: &'a bevy::text::FontSource,
+    pub shape_settings: &'a ShapeSettings,
     pub buffer_lines: u32,
 }
 
@@ -416,6 +426,7 @@ pub(crate) fn build_display_layout_with_env(
         linebreak,
         default_fg,
         font_source,
+        shape_settings,
         buffer_lines,
     } = inputs;
 
@@ -524,6 +535,7 @@ pub(crate) fn build_display_layout_with_env(
                 font_px,
                 font_source,
                 FontStyleFlags::default(),
+                shape_settings,
                 env,
             ))
         } else {
@@ -901,6 +913,7 @@ mod tests {
                 linebreak: LineBreak::WordBoundary,
                 default_fg: Color::WHITE,
                 font_source: &font.font,
+                shape_settings: &ShapeSettings::default(),
                 buffer_lines: VIEWPORT_BUFFER_LINES,
             },
             &mut metrics,
@@ -1035,6 +1048,7 @@ mod tests {
                 linebreak: LineBreak::WordBoundary,
                 default_fg: Color::WHITE,
                 font_source: &font.font,
+                shape_settings: &ShapeSettings::default(),
                 buffer_lines: VIEWPORT_BUFFER_LINES,
             },
             &mut metrics,

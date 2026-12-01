@@ -12,9 +12,10 @@ use bevy::platform::collections::HashMap;
 use bevy::platform::sync::Arc;
 use bevy::prelude::*;
 use bevy::text::{
-    ComputedTextBlock, FontAtlasSet, FontCx, FontHinting, FontSource, GenericFontFamily, Justify,
-    LayoutCx, LetterSpacing, LineBreak, LineHeight, RemSize, ScaleCx, TextBounds, TextError,
-    TextFont, TextLayoutInfo, TextPipeline,
+    ComputedTextBlock, FontAtlasSet, FontCx, FontFeatures, FontHinting, FontSmoothing, FontSource,
+    FontStyle, FontVariations, FontWeight, FontWidth, GenericFontFamily, Justify, LayoutCx,
+    LetterSpacing, LineBreak, LineHeight, RemSize, ScaleCx, TextBounds, TextError, TextFont,
+    TextLayoutInfo, TextPipeline,
 };
 use bevy::ui::ComputedUiRenderTargetInfo;
 use core::hash::{Hash, Hasher};
@@ -72,6 +73,108 @@ pub struct AtlasGeneration(pub u64);
 pub struct FontStyleFlags {
     pub bold: bool,
     pub italic: bool,
+}
+
+/// Every `TextFont`-related setting that changes glyph shapes, advances or
+/// rasterization, resolved to plain values so it can key the shape cache.
+///
+/// Built from a view's [`TextFont`] (weight, width, style, features,
+/// variations, smoothing) plus its optional [`LetterSpacing`] and
+/// [`FontHinting`] components with [`ShapeSettings::from_view`]. Per-span
+/// bold/italic ([`FontStyleFlags`]) are layered on top at shaping time: bold
+/// raises the weight to at least [`FontWeight::BOLD`], italic forces
+/// [`FontStyle::Italic`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShapeSettings {
+    /// Base font weight.
+    pub weight: FontWeight,
+    /// Base font width (ratio of normal width).
+    width: FloatOrd,
+    /// Base slant style.
+    pub style: FontStyle,
+    /// OpenType features.
+    pub font_features: FontFeatures,
+    /// OpenType variations.
+    pub font_variations: FontVariations,
+    /// Letter spacing in logical pixels (rem values resolved at construction).
+    letter_spacing_px: FloatOrd,
+    /// Hinting strategy.
+    pub hinting: FontHinting,
+    /// Antialiasing method.
+    pub smoothing: FontSmoothing,
+    /// Precomputed hash of the non-`Hash` features/variations.
+    opentype_hash: u64,
+}
+
+impl Eq for ShapeSettings {}
+
+impl Default for ShapeSettings {
+    fn default() -> Self {
+        Self::from_view(&TextFont::default(), None, None, RemSize::default())
+    }
+}
+
+impl ShapeSettings {
+    /// Resolve the shaping settings of a view. `letter_spacing` / `hinting`
+    /// default to Bevy's defaults when the view has no such component.
+    pub fn from_view(
+        font: &TextFont,
+        letter_spacing: Option<&LetterSpacing>,
+        hinting: Option<&FontHinting>,
+        rem_size: RemSize,
+    ) -> Self {
+        let px = match letter_spacing.copied().unwrap_or_default() {
+            LetterSpacing::Px(px) => px,
+            LetterSpacing::Rem(rem) => rem * rem_size.0,
+        };
+        let mut hasher = std::hash::DefaultHasher::new();
+        if font.font_features != FontFeatures::default() {
+            format!("{:?}", font.font_features).hash(&mut hasher);
+        }
+        if font.font_variations != FontVariations::default() {
+            format!("{:?}", font.font_variations).hash(&mut hasher);
+        }
+        Self {
+            weight: font.weight,
+            width: FloatOrd(font.width.0),
+            style: font.style,
+            font_features: font.font_features.clone(),
+            font_variations: font.font_variations.clone(),
+            letter_spacing_px: FloatOrd(px),
+            hinting: hinting.copied().unwrap_or_default(),
+            smoothing: font.font_smoothing,
+            opentype_hash: hasher.finish(),
+        }
+    }
+
+    /// Base font width.
+    pub fn width(&self) -> FontWidth {
+        FontWidth(self.width.0)
+    }
+
+    /// Letter spacing in logical pixels.
+    pub fn letter_spacing_px(&self) -> f32 {
+        self.letter_spacing_px.0
+    }
+}
+
+impl Hash for ShapeSettings {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.weight.hash(state);
+        self.width.hash(state);
+        match self.style {
+            FontStyle::Normal => 0u8.hash(state),
+            FontStyle::Italic => 1u8.hash(state),
+            FontStyle::Oblique(a) => {
+                2u8.hash(state);
+                a.map(f32::to_bits).hash(state);
+            }
+        }
+        self.letter_spacing_px.hash(state);
+        self.hinting.hash(state);
+        self.smoothing.hash(state);
+        self.opentype_hash.hash(state);
+    }
 }
 
 /// Error returned when setting an invalid raster scale on [`GlyphAtlas`].
@@ -276,6 +379,7 @@ struct ShapeCacheKey {
     font_size: FloatOrd,
     font_source: FontSourceKey,
     style: FontStyleFlags,
+    settings: ShapeSettings,
 }
 
 struct ShapeCacheKeyRef<'a> {
@@ -283,6 +387,7 @@ struct ShapeCacheKeyRef<'a> {
     font_size: FloatOrd,
     font_source: &'a FontSource,
     style: FontStyleFlags,
+    settings: &'a ShapeSettings,
 }
 
 impl Hash for ShapeCacheKeyRef<'_> {
@@ -291,6 +396,7 @@ impl Hash for ShapeCacheKeyRef<'_> {
         self.font_size.hash(state);
         hash_font_source(self.font_source, state);
         self.style.hash(state);
+        self.settings.hash(state);
     }
 }
 
@@ -298,6 +404,7 @@ impl bevy::platform::collections::Equivalent<ShapeCacheKey> for ShapeCacheKeyRef
     fn equivalent(&self, key: &ShapeCacheKey) -> bool {
         key.font_size == self.font_size
             && key.style == self.style
+            && key.settings == *self.settings
             && key.text.as_ref() == self.text
             && key.font_source.matches_source(self.font_source)
     }
@@ -482,7 +589,14 @@ mod shaping {
                 Some(h) => FontSource::Handle(h.clone()),
                 None => FontSource::default(),
             };
-            self.shape_line_with_source(text, font_size, &source, FontStyleFlags::default(), env)
+            self.shape_line_with_source(
+                text,
+                font_size,
+                &source,
+                FontStyleFlags::default(),
+                &ShapeSettings::default(),
+                env,
+            )
         }
 
         /// Shape a single line with an arbitrary [`FontSource`] and style flags,
@@ -494,9 +608,17 @@ mod shaping {
             font_size: f32,
             font_source: &FontSource,
             style: FontStyleFlags,
+            settings: &ShapeSettings,
             env: &mut TextPipelineEnv<'_>,
         ) -> Arc<LineShape> {
-            match self.try_shape_line_with_source(text, font_size, font_source, style, env) {
+            match self.try_shape_line_with_source(
+                text,
+                font_size,
+                font_source,
+                style,
+                settings,
+                env,
+            ) {
                 Ok(shape) => shape,
                 Err(ShapeLineError::FontNotLoaded) => Arc::new(LineShape {
                     glyphs: Vec::new(),
@@ -522,6 +644,7 @@ mod shaping {
             font_size: f32,
             font_source: &FontSource,
             style: FontStyleFlags,
+            settings: &ShapeSettings,
             env: &mut TextPipelineEnv<'_>,
         ) -> Result<Arc<LineShape>, ShapeLineError> {
             let lookup = ShapeCacheKeyRef {
@@ -529,13 +652,14 @@ mod shaping {
                 font_size: FloatOrd(font_size),
                 font_source,
                 style,
+                settings,
             };
 
             if let Some(cached) = self.shape_cache.get(&lookup) {
                 return Ok(Arc::clone(cached));
             }
 
-            let shape = self.drive_pipeline(text, font_size, font_source, style, env)?;
+            let shape = self.drive_pipeline(text, font_size, font_source, style, settings, env)?;
 
             if let Some(capacity) = self.shape_cache_capacity {
                 if self.shape_cache_order.len() >= capacity.get()
@@ -548,6 +672,7 @@ mod shaping {
                     font_size: FloatOrd(font_size),
                     font_source: FontSourceKey::from_source(font_source),
                     style,
+                    settings: settings.clone(),
                 };
                 let arc = Arc::new(shape);
                 self.shape_cache.insert(key.clone(), Arc::clone(&arc));
@@ -566,6 +691,7 @@ mod shaping {
             font_size: f32,
             font_source: &FontSource,
             style: FontStyleFlags,
+            settings: &ShapeSettings,
             env: &mut TextPipelineEnv<'_>,
         ) -> Result<LineShape, ShapeLineError> {
             if text.is_empty() {
@@ -584,10 +710,15 @@ mod shaping {
             let mut text_font = TextFont {
                 font: font_source.clone(),
                 font_size: FontSize::Px(font_size),
-                ..default()
+                weight: settings.weight,
+                width: settings.width(),
+                style: settings.style,
+                font_smoothing: settings.smoothing,
+                font_features: settings.font_features.clone(),
+                font_variations: settings.font_variations.clone(),
             };
             if style.bold {
-                text_font.weight = bevy::text::FontWeight::BOLD;
+                text_font.weight = settings.weight.max(bevy::text::FontWeight::BOLD);
             }
             if style.italic {
                 text_font.style = bevy::text::FontStyle::Italic;
@@ -602,7 +733,7 @@ mod shaping {
                     font: &text_font,
                     color: Color::WHITE,
                     line_height: LineHeight::default(),
-                    letter_spacing: LetterSpacing::default(),
+                    letter_spacing: LetterSpacing::Px(settings.letter_spacing_px()),
                 },
             ));
 
@@ -630,7 +761,7 @@ mod shaping {
                 env.scale_cx,
                 TextBounds::UNBOUNDED,
                 Justify::Left,
-                FontHinting::default(),
+                settings.hinting,
             )?;
 
             let mut cluster_byte_starts: Vec<usize> =
@@ -785,6 +916,23 @@ pub(crate) mod test_support {
             font_size: f32,
             font: &Handle<Font>,
         ) -> Arc<crate::view::glyph::LineShape> {
+            self.shape_line_with(
+                text,
+                font_size,
+                font,
+                FontStyleFlags::default(),
+                &ShapeSettings::default(),
+            )
+        }
+
+        pub fn shape_line_with(
+            &mut self,
+            text: &str,
+            font_size: f32,
+            font: &Handle<Font>,
+            flags: FontStyleFlags,
+            settings: &ShapeSettings,
+        ) -> Arc<crate::view::glyph::LineShape> {
             let mut pipeline = self.world.remove_resource::<TextPipeline>().unwrap();
             let mut atlas_set = self.world.remove_resource::<FontAtlasSet>().unwrap();
             let mut font_cx = self.world.remove_resource::<FontCx>().unwrap();
@@ -807,7 +955,14 @@ pub(crate) mod test_support {
                     rem_size,
                     scratch: &mut scratch,
                 };
-                self.atlas.shape_line(text, font_size, Some(font), &mut env)
+                self.atlas.shape_line_with_source(
+                    text,
+                    font_size,
+                    &FontSource::Handle(font.clone()),
+                    flags,
+                    settings,
+                    &mut env,
+                )
             };
 
             self.world.insert_resource(pipeline);
@@ -826,7 +981,176 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::test_support::HeadlessTextEnv;
-    use super::{InvalidRasterScaleError, ShapeLineError};
+    use super::{FontStyleFlags, InvalidRasterScaleError, ShapeLineError, ShapeSettings, TextFont};
+    use bevy::platform::sync::Arc;
+    use bevy::text::{
+        FontFeatureTag, FontFeatures, FontHinting, FontSmoothing, FontStyle, FontVariationTag,
+        FontVariations, FontWeight, FontWidth, LetterSpacing, RemSize,
+    };
+
+    fn settings(
+        font: TextFont,
+        ls: Option<LetterSpacing>,
+        h: Option<FontHinting>,
+    ) -> ShapeSettings {
+        ShapeSettings::from_view(&font, ls.as_ref(), h.as_ref(), RemSize::default())
+    }
+
+    #[test]
+    fn every_shape_setting_participates_in_cache_key() {
+        let mut env = HeadlessTextEnv::new();
+        let bytes = include_bytes!("../../../examples/assets/fonts/FiraMono-Regular.ttf");
+        let handle = env.add_font(bytes.to_vec());
+        let flags = FontStyleFlags::default();
+        let base = settings(TextFont::default(), None, None);
+        let first = env.shape_line_with("cache", 16.0, &handle, flags, &base);
+        let again = env.shape_line_with("cache", 16.0, &handle, flags, &base.clone());
+        assert!(
+            Arc::ptr_eq(&first, &again),
+            "equal settings must hit the cache"
+        );
+
+        let variants = [
+            settings(
+                TextFont {
+                    weight: FontWeight::BOLD,
+                    ..Default::default()
+                },
+                None,
+                None,
+            ),
+            settings(
+                TextFont {
+                    width: FontWidth(0.75),
+                    ..Default::default()
+                },
+                None,
+                None,
+            ),
+            settings(
+                TextFont {
+                    style: FontStyle::Italic,
+                    ..Default::default()
+                },
+                None,
+                None,
+            ),
+            settings(
+                TextFont {
+                    font_features: FontFeatures::builder()
+                        .enable(FontFeatureTag::STANDARD_LIGATURES)
+                        .build(),
+                    ..Default::default()
+                },
+                None,
+                None,
+            ),
+            settings(
+                TextFont {
+                    font_variations: FontVariations::builder()
+                        .set(FontVariationTag::new(b"wght"), 700.0)
+                        .build(),
+                    ..Default::default()
+                },
+                None,
+                None,
+            ),
+            settings(TextFont::default(), Some(LetterSpacing::Px(2.0)), None),
+            settings(TextFont::default(), None, Some(FontHinting::Enabled)),
+            settings(
+                TextFont {
+                    font_smoothing: FontSmoothing::None,
+                    ..Default::default()
+                },
+                None,
+                None,
+            ),
+        ];
+        for (i, v) in variants.iter().enumerate() {
+            assert_ne!(v, &base, "variant {i} must differ from base");
+            let shaped = env.shape_line_with("cache", 16.0, &handle, flags, v);
+            assert!(!Arc::ptr_eq(&first, &shaped), "variant {i} must re-shape");
+        }
+    }
+
+    #[test]
+    fn letter_spacing_increases_advances_and_rem_resolves() {
+        let mut env = HeadlessTextEnv::new();
+        let bytes = include_bytes!("../../../examples/assets/fonts/FiraMono-Regular.ttf");
+        let handle = env.add_font(bytes.to_vec());
+        let flags = FontStyleFlags::default();
+        let plain = env.shape_line_with(
+            "abcd",
+            16.0,
+            &handle,
+            flags,
+            &settings(TextFont::default(), None, None),
+        );
+        let spaced = env.shape_line_with(
+            "abcd",
+            16.0,
+            &handle,
+            flags,
+            &settings(TextFont::default(), Some(LetterSpacing::Px(3.0)), None),
+        );
+        assert!(
+            spaced.width > plain.width + 8.0,
+            "{} vs {}",
+            spaced.width,
+            plain.width
+        );
+        let xs: Vec<f32> = spaced.glyphs.iter().map(|g| g.x).collect();
+        let xp: Vec<f32> = plain.glyphs.iter().map(|g| g.x).collect();
+        assert!((xs[1] - xp[1] - 3.0).abs() < 0.5);
+
+        let rem = ShapeSettings::from_view(
+            &TextFont::default(),
+            Some(&LetterSpacing::Rem(0.5)),
+            None,
+            RemSize(20.0),
+        );
+        assert_eq!(rem.letter_spacing_px(), 10.0);
+    }
+
+    #[test]
+    fn span_flags_layer_on_view_weight_and_style() {
+        let mut env = HeadlessTextEnv::new();
+        let bytes = include_bytes!("../../../examples/assets/fonts/FiraMono-Regular.ttf");
+        let handle = env.add_font(bytes.to_vec());
+        let s = settings(
+            TextFont {
+                weight: FontWeight(900),
+                ..Default::default()
+            },
+            None,
+            None,
+        );
+        let plain = env.shape_line_with("ab", 16.0, &handle, FontStyleFlags::default(), &s);
+        let bold = env.shape_line_with(
+            "ab",
+            16.0,
+            &handle,
+            FontStyleFlags {
+                bold: true,
+                italic: false,
+            },
+            &s,
+        );
+        let italic = env.shape_line_with(
+            "ab",
+            16.0,
+            &handle,
+            FontStyleFlags {
+                bold: false,
+                italic: true,
+            },
+            &s,
+        );
+        assert!(!Arc::ptr_eq(&plain, &bold));
+        assert!(!Arc::ptr_eq(&plain, &italic));
+        assert_eq!(s.weight, FontWeight(900));
+        assert_eq!(s.width(), FontWidth::NORMAL);
+    }
 
     #[test]
     fn shapes_asset_font_to_glyphs_headless() {
@@ -1003,6 +1327,7 @@ mod tests {
                     16.0,
                     &bevy::text::FontSource::Handle(unloaded),
                     super::FontStyleFlags::default(),
+                    &super::ShapeSettings::default(),
                     &mut p_env,
                 )
                 .unwrap_err()

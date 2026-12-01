@@ -84,6 +84,13 @@ impl MonoFontFaces {
 ///
 /// Used up-front for viewport culling, cursor placement, and wrap budgets.
 /// Defaults to `14.0 * 0.6 = 8.4` logical px.
+///
+/// This is the full cell *pitch*: the glyph advance **plus** any
+/// [`LetterSpacing`](bevy::text::LetterSpacing) set on the view, because
+/// Bevy/parley add the spacing to every glyph advance. Wrap budgets, hit
+/// testing and unshaped fallbacks use this value directly, so when the view
+/// has non-zero letter spacing build it with
+/// [`MonoCellWidth::with_letter_spacing`].
 #[derive(Component, Clone, Copy, Debug, PartialEq, Reflect)]
 #[reflect(Component, Default, Debug, PartialEq)]
 pub struct MonoCellWidth {
@@ -94,6 +101,17 @@ impl MonoCellWidth {
     pub fn from_font_size(font_size: f32) -> Self {
         Self {
             px: font_size * 0.6,
+        }
+    }
+}
+
+impl MonoCellWidth {
+    /// Add a resolved letter spacing (logical px, see
+    /// [`ShapeSettings::letter_spacing_px`](crate::atlas::ShapeSettings::letter_spacing_px))
+    /// to the cell pitch.
+    pub fn with_letter_spacing(self, letter_spacing_px: f32) -> Self {
+        Self {
+            px: self.px + letter_spacing_px,
         }
     }
 }
@@ -184,5 +202,16 @@ pub fn row_band_metrics(line_height: f32, baseline_offset: f32) -> RowBandMetric
         baseline_y_offset,
         cap_to_descender,
         band_top_y_offset,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cell_pitch_includes_letter_spacing() {
+        let cell = MonoCellWidth::from_font_size(10.0).with_letter_spacing(1.5);
+        assert!((cell.px - 7.5).abs() < 1e-6);
     }
 }

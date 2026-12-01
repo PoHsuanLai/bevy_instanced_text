@@ -24,7 +24,7 @@ fn atlas_image_handle(font_atlas_set: &FontAtlasSet, id: AssetId<Image>) -> Opti
 }
 
 use bevy_instanced_text_core::atlas::{
-    FontStyleFlags, GlyphAtlas, GlyphInfo, SolidQuadTexture, TextPipelineEnv, UvRect,
+    FontStyleFlags, GlyphAtlas, GlyphInfo, ShapeSettings, SolidQuadTexture, TextPipelineEnv, UvRect,
 };
 use bevy_instanced_text_core::view::{
     BoldSynthesis, CornerRadii, DisplayLayout, FontSynthesis, ItalicSynthesis, LayoutRow,
@@ -149,6 +149,8 @@ pub struct TextBatchContext {
     pub horizontal_scroll_offset: f32,
     pub font_size: f32,
     pub faces: FontFaces,
+    /// Shaping settings (weight/width/style/features/variations/spacing/hinting/smoothing).
+    pub shape: ShapeSettings,
     pub justify: bevy::text::Justify,
 }
 
@@ -430,6 +432,7 @@ pub fn build_layout_glyph_batches(
                         face: RunFace {
                             source: ctx.faces.regular.clone(),
                             flags: FontStyleFlags::default(),
+                            settings: ctx.shape.clone(),
                         },
                         seg_x_start: 0.0,
                         seg_font_size: ctx.font_size,
@@ -469,6 +472,7 @@ pub fn build_layout_glyph_batches(
                         bold: bold && !synth_bold,
                         italic: italic && !synth_italic,
                     },
+                    settings: ctx.shape.clone(),
                 };
 
                 let effective_skew = run.style.skew.unwrap_or(match ctx.faces.synthesis.italic {
@@ -627,6 +631,7 @@ fn emit_shaped_run_glyphs(
 struct RunFace {
     source: FontSource,
     flags: FontStyleFlags,
+    settings: ShapeSettings,
 }
 
 #[derive(Clone)]
@@ -668,6 +673,7 @@ fn emit_unshaped_run_glyphs(
         paint.seg_font_size,
         &paint.face.source,
         paint.face.flags,
+        &paint.face.settings,
         env,
     );
     for g in &shape.glyphs {
