@@ -318,10 +318,10 @@ pub(crate) fn build_display_layout(
 
         // Track the widest shaped line so far so external scroll UI can read
         // a real pixel extent rather than guessing from char counts.
-        if let Some(s) = shape.as_ref() {
-            if s.width > metrics.max_content_width {
-                metrics.max_content_width = s.width;
-            }
+        if let Some(s) = shape.as_ref()
+            && s.width > metrics.max_content_width
+        {
+            metrics.max_content_width = s.width;
         }
 
         // y_top for a given display_row — the row's actual top edge in
@@ -467,8 +467,8 @@ pub fn wrap_into_rows(
         let row_origin_x = row_start_x;
         // First glyph whose left edge exceeds the budget.
         let mut break_idx = shape.glyphs.len();
-        for j in row_start_idx + 1..shape.glyphs.len() {
-            let local_x = shape.glyphs[j].x - row_origin_x;
+        for (j, glyph) in shape.glyphs.iter().enumerate().skip(row_start_idx + 1) {
+            let local_x = glyph.x - row_origin_x;
             if local_x > budget {
                 break_idx = j;
                 break;
@@ -507,11 +507,11 @@ pub fn wrap_into_rows(
         if !matches!(linebreak, bevy::text::LineBreak::AnyCharacter) {
             for j in (row_start_idx + 1..break_idx).rev() {
                 let g = &shape.glyphs[j];
-                if let Some(ch) = text[g.byte_index..].chars().next() {
-                    if ch == ' ' || ch == '\t' {
-                        chosen = j + 1; // break *after* the whitespace
-                        break;
-                    }
+                if let Some(ch) = text[g.byte_index..].chars().next()
+                    && (ch == ' ' || ch == '\t')
+                {
+                    chosen = j + 1; // break *after* the whitespace
+                    break;
                 }
             }
         }

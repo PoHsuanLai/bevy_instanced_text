@@ -1,7 +1,7 @@
 [package]
 name = "bevy_instanced_text"
 version = "0.2.0"
-edition = "2021"
+edition = "2024"
 authors = ["PoHsuanLai"]
 license = "MIT OR Apache-2.0"
 readme = "README.md"
@@ -11,7 +11,7 @@ keywords = ["bevy", "text", "rendering", "gpu", "engine"]
 categories = ["game-development", "rendering"]
 
 [dependencies]
-bevy = { version = "0.19", default-features = false, features = [
+bevy = { version = "0.20", default-features = false, features = [
     "bevy_render",
     "bevy_core_pipeline",
     "bevy_asset",
@@ -24,11 +24,9 @@ bevy = { version = "0.19", default-features = false, features = [
     "bevy_ui",
     "bevy_ui_render",
 ] }
-bevy_camera = "0.19"
-taffy = { version = "0.9", default-features = false, features = ["std"] }
-# Same parley as bevy_text 0.19, for registering asset fonts into our private
+# Same parley as bevy_text 0.20, for registering asset fonts into our private
 # FontContext (FontInfoOverride) — bevy_text doesn't re-export parley.
-parley = { version = "0.9", default-features = false, features = ["std"] }
+parley = { version = "0.11", default-features = false, features = ["std"] }
 
 bitflags = "2"
 bytemuck = { version = "1.14", features = ["derive"] }

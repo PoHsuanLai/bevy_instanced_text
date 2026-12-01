@@ -11,12 +11,13 @@ use bevy::{
     ecs::{
         entity::EntityHashMap,
         query::QueryItem,
-        system::{lifetimeless::*, SystemParamItem},
+        system::{SystemParamItem, lifetimeless::*},
     },
     math::FloatOrd,
     mesh::VertexBufferLayout,
     prelude::*,
     render::{
+        Extract, Render, RenderApp, RenderSystems,
         extract_component::{ExtractComponent, ExtractComponentPlugin},
         render_asset::RenderAssets,
         render_phase::{
@@ -24,21 +25,20 @@ use bevy::{
             RenderCommandResult, SetItemPipeline, TrackedRenderPass, ViewSortedRenderPhases,
         },
         render_resource::{
-            binding_types::{sampler, texture_2d, uniform_buffer},
             BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
             BlendState, Buffer, BufferInitDescriptor, BufferUsages, ColorTargetState, ColorWrites,
             DynamicUniformBuffer, FragmentState, MultisampleState, PipelineCache, PrimitiveState,
             PrimitiveTopology, RenderPipelineDescriptor, SamplerBindingType, ShaderStages,
             ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureFormat,
             TextureSampleType, VertexAttribute, VertexFormat, VertexState, VertexStepMode,
+            binding_types::{sampler, texture_2d, uniform_buffer},
         },
         renderer::{RenderDevice, RenderQueue},
         sync_world::{MainEntity, RenderEntity},
         texture::GpuImage,
         view::{ExtractedView, ViewUniform},
-        Extract, Render, RenderApp, RenderSystems,
     },
-    ui_render::{stack_z_offsets, SetUiViewBindGroup, TransparentUi, UiCameraView},
+    ui_render::{SetUiViewBindGroup, TransparentUi, UiCameraView, stack_z_offsets},
 };
 
 use crate::view::render::{BatchTransform, GlyphBatchComponent, GlyphInstance};
@@ -48,7 +48,7 @@ pub struct InstancedTextRenderPlugin;
 
 impl Plugin for InstancedTextRenderPlugin {
     fn build(&self, app: &mut App) {
-        bevy::asset::embedded_asset!(app, "text.wgsl");
+        bevy::asset::embedded_asset!(app, "text.wesl");
 
         // Default `ExtractComponentPlugin` extracts unconditionally;
         // we filter by `InheritedVisibility` ourselves in
@@ -100,18 +100,19 @@ impl Plugin for InstancedTextRenderPlugin {
     }
 }
 
-// Bevy 0.19 requires `ExtractComponent` types to also be `SyncComponent` so
-// the main-world entity is mirrored into the render world. Both batch
-// components are mirrored 1:1 (their render-world twin carries the same type).
-impl bevy::render::sync_component::SyncComponent for GlyphBatchComponent {
+// Bevy 0.20 requires `ExtractComponent` types to also be `SyncComponent`
+// targeting `RenderApp` so the main-world entity is mirrored into the render
+// world. Both batch components are mirrored 1:1 (their render-world twin
+// carries the same type).
+impl bevy::render::sync_component::SyncComponent<RenderApp> for GlyphBatchComponent {
     type Target = Self;
 }
 
-impl bevy::render::sync_component::SyncComponent for BatchTransform {
+impl bevy::render::sync_component::SyncComponent<RenderApp> for BatchTransform {
     type Target = Self;
 }
 
-impl ExtractComponent for GlyphBatchComponent {
+impl ExtractComponent<RenderApp> for GlyphBatchComponent {
     type QueryData = (&'static GlyphBatchComponent, &'static InheritedVisibility);
     type QueryFilter = ();
     type Out = Self;
@@ -128,7 +129,7 @@ impl ExtractComponent for GlyphBatchComponent {
     }
 }
 
-impl ExtractComponent for BatchTransform {
+impl ExtractComponent<RenderApp> for BatchTransform {
     type QueryData = (&'static BatchTransform, &'static InheritedVisibility);
     type QueryFilter = ();
     type Out = Self;
@@ -326,7 +327,7 @@ fn init_instanced_text_pipeline(mut commands: Commands, asset_server: Res<AssetS
         ),
     );
 
-    let shader = bevy::asset::load_embedded_asset!(asset_server.as_ref(), "text.wgsl");
+    let shader = bevy::asset::load_embedded_asset!(asset_server.as_ref(), "text.wesl");
 
     commands.insert_resource(InstancedTextPipeline {
         view_layout,
@@ -405,6 +406,7 @@ impl SpecializedRenderPipeline for InstancedTextPipeline {
                 shader_defs: vec![],
                 entry_point: Some("vertex".into()),
                 buffers: vec![instance_layout],
+                ..default()
             },
             fragment: Some(FragmentState {
                 shader: self.shader.clone(),
@@ -415,6 +417,7 @@ impl SpecializedRenderPipeline for InstancedTextPipeline {
                     blend: Some(BlendState::ALPHA_BLENDING),
                     write_mask: ColorWrites::ALL,
                 })],
+                ..default()
             }),
             layout: vec![
                 self.view_layout.clone(),
@@ -526,7 +529,6 @@ fn queue_instanced_text(
                 sort_key: FloatOrd(sort),
                 batch_range: 0..1,
                 extra_index: PhaseItemExtraIndex::None,
-                index: usize::MAX,
                 indexed: false,
             });
         }

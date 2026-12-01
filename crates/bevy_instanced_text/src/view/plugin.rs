@@ -15,19 +15,19 @@ use bevy::app::{PluginGroup, PluginGroupBuilder};
 use bevy::math::Affine2;
 use bevy::prelude::*;
 use bevy::ui::{
-    ui_transform::UiGlobalTransform, CalculatedClip, ComputedNode, ComputedUiTargetCamera,
-    ContentSize, IsDefaultUiCamera, Measure, MeasureArgs, NodeMeasure, ScrollPosition, UiSystems,
+    CalculatedClip, ComputedNode, ComputedUiTargetCamera, ContentSize, IsDefaultUiCamera, Measure,
+    MeasureArgs, NodeMeasure, ScrollPosition, UiSystems, ui_transform::UiGlobalTransform,
 };
 
-use super::font::{resolve_line_height, MonoCellWidth, MonoFontFaces};
+use super::font::{MonoCellWidth, MonoFontFaces, resolve_line_height};
 use super::measurement::LayoutTuning;
 use super::overlay::{TextOverlays, TextUnderlays};
 use super::pipeline::DisplayLayout;
-use super::render::{render_layout, BatchTransform, GlyphBatchComponent, TextViewBatch};
+use super::render::{BatchTransform, GlyphBatchComponent, TextViewBatch, render_layout};
 use super::text::{ContentMetrics, InstancedText, TextContent};
-use super::text_access::{produce_layouts, LayoutProduceSet};
+use super::text_access::{LayoutProduceSet, produce_layouts};
 use super::text_style::TextBounds;
-use crate::gpu::{atlas_ready, GlyphAtlas, GlyphAtlasPlugin, InstancedTextRenderPlugin};
+use crate::gpu::{GlyphAtlas, GlyphAtlasPlugin, InstancedTextRenderPlugin, atlas_ready};
 pub use bevy::text::{TextBackgroundColor, TextColor};
 
 /// Contains `update_text_views`. Order downstream `.after(TextViewRenderSet)`.
@@ -99,7 +99,7 @@ fn intrinsic_widths<T: TextContent>(buffer: &T, cell_px: f32) -> (f32, f32) {
 /// `update_text_views`.
 ///
 /// A view emits one batch entity per atlas-texture × painter-tier group
-/// (Bevy 0.19's `FontAtlasSet` shards glyphs into separate textures per
+/// (Bevy 0.20's `FontAtlasSet` shards glyphs into separate textures per
 /// font/size, so a mixed-size view spans several). The entities are listed in
 /// draw order (below → text → above); each carries a `BatchTransform.sub_order`
 /// that preserves that layering on the GPU.
@@ -300,7 +300,7 @@ pub struct TextViewRow {
     underlays: Ref<'static, TextUnderlays>,
     overlays: Ref<'static, TextOverlays>,
     batch_entity: Option<&'static TextViewBatchEntity>,
-    render_layers: Option<&'static bevy_camera::visibility::RenderLayers>,
+    render_layers: Option<&'static bevy::camera::visibility::RenderLayers>,
     inherited_vis: Ref<'static, InheritedVisibility>,
 }
 
@@ -387,7 +387,7 @@ pub fn update_text_views(
                 composed.matrix2.y_axis.y,
                 composed.translation.y,
             ],
-            clip: clip.map(|c| c.clip),
+            clip: resolve_calculated_clip(clip),
             stack_index: stack_index.0,
             target_camera: target_cam.and_then(|c| c.get()),
             // Set per sub-batch below.
@@ -454,7 +454,7 @@ pub fn update_text_views(
 
         let layer = render_layers.and_then(|l| {
             (0u8..=31)
-                .find(|&i| l.intersects(&bevy_camera::visibility::RenderLayers::layer(i as usize)))
+                .find(|&i| l.intersects(&bevy::camera::visibility::RenderLayers::layer(i as usize)))
         });
 
         // Spacing between sub-batch sort offsets. `stack_z_offsets::TEXT` is
@@ -520,6 +520,58 @@ pub fn update_text_views(
         commands
             .entity(tv_entity)
             .insert(TextViewBatchEntity(new_batch_entities));
+    }
+}
+
+/// Convert Bevy 0.20's `CalculatedClip` (possibly multiple transformed ancestor
+/// clip rects) into a single screen-space AABB `Rect` for the shader's scissor
+/// check. Returns `None` when unclipped; an inverted rect (`min > max >= 0`)
+/// when fully clipped so the shader discards all fragments.
+fn resolve_calculated_clip(clip: Option<&CalculatedClip>) -> Option<Rect> {
+    let clip = clip?;
+    let fully_clipped = || Rect {
+        min: Vec2::ONE,
+        max: Vec2::ZERO,
+    };
+    let rects = match clip {
+        CalculatedClip::FullyClipped => return Some(fully_clipped()),
+        CalculatedClip::Rects(rects) => rects,
+    };
+    if rects.is_empty() {
+        return None;
+    }
+
+    let mut combined: Option<Rect> = None;
+    for clip_rect in rects {
+        if clip_rect.world_to_clip_local.matrix2.determinant().abs() < 1e-6 {
+            return Some(fully_clipped());
+        }
+        let local_to_world = clip_rect.world_to_clip_local.inverse();
+        let r = clip_rect.rect;
+        let corners = [
+            r.min,
+            Vec2::new(r.max.x, r.min.y),
+            r.max,
+            Vec2::new(r.min.x, r.max.y),
+        ];
+        let mut world_rect = Rect::from_corners(
+            local_to_world.transform_point2(corners[0]),
+            local_to_world.transform_point2(corners[0]),
+        );
+        for c in &corners[1..] {
+            world_rect = world_rect.union_point(local_to_world.transform_point2(*c));
+        }
+        combined = Some(match combined {
+            Some(acc) => acc.intersect(world_rect),
+            None => world_rect,
+        });
+    }
+
+    let final_rect = combined?;
+    if final_rect.is_empty() {
+        Some(fully_clipped())
+    } else {
+        Some(final_rect)
     }
 }
 
@@ -590,5 +642,45 @@ mod tests {
         let buffer = String::from("abcd\n");
         let (max_w, _min_w) = intrinsic_widths(&buffer, 10.0);
         assert_eq!(max_w, 40.0);
+    }
+
+    #[test]
+    fn resolve_calculated_clip_handles_rects_and_fully_clipped() {
+        use bevy::ui::CalculatedClipRect;
+
+        assert_eq!(resolve_calculated_clip(None), None);
+
+        let clipped = resolve_calculated_clip(Some(&CalculatedClip::FullyClipped)).unwrap();
+        assert!(clipped.min.x > clipped.max.x && clipped.max.x >= 0.0);
+
+        let translated = CalculatedClip::Rects(
+            [CalculatedClipRect {
+                rect: Rect::new(-10.0, -10.0, 10.0, 10.0),
+                world_to_clip_local: Affine2::from_translation(Vec2::new(-50.0, -40.0)),
+            }]
+            .into_iter()
+            .collect(),
+        );
+        let resolved = resolve_calculated_clip(Some(&translated)).unwrap();
+        assert_eq!(resolved, Rect::new(40.0, 30.0, 60.0, 50.0));
+
+        let disjoint = CalculatedClip::Rects(
+            [
+                CalculatedClipRect {
+                    rect: Rect::new(0.0, 0.0, 10.0, 10.0),
+                    world_to_clip_local: Affine2::IDENTITY,
+                },
+                CalculatedClipRect {
+                    rect: Rect::new(20.0, 20.0, 30.0, 30.0),
+                    world_to_clip_local: Affine2::IDENTITY,
+                },
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let disjoint_resolved = resolve_calculated_clip(Some(&disjoint)).unwrap();
+        assert!(
+            disjoint_resolved.min.x > disjoint_resolved.max.x && disjoint_resolved.max.x >= 0.0
+        );
     }
 }

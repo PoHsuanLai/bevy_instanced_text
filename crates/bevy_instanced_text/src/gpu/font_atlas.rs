@@ -1,4 +1,4 @@
-//! Glyph atlas: shapes lines and rasterizes glyphs by driving Bevy 0.19's
+//! Glyph atlas: shapes lines and rasterizes glyphs by driving Bevy 0.20's
 //! built-in text pipeline (`TextPipeline` + parley) and caching the rasterized
 //! glyphs in Bevy's `FontAtlasSet`.
 //!
@@ -86,7 +86,7 @@ mod placement {
 
 /// GPU glyph atlas resource.
 ///
-/// Owns Bevy 0.19's text-pipeline plumbing (`TextPipeline`, `FontAtlasSet`,
+/// Owns Bevy 0.20's text-pipeline plumbing (`TextPipeline`, `FontAtlasSet`,
 /// parley contexts) and drives it to shape lines and rasterize glyphs. The
 /// rasterized glyphs live in `FontAtlasSet`'s textures; this resource also owns
 /// a tiny `solid` texture for background / overlay quads.
@@ -208,7 +208,7 @@ impl GlyphAtlas {
         }
         let font = fonts.get(handle)?;
         let alias = Self::font_alias(id);
-        // `Font::data` is a `fontique::Blob<u8>` in Bevy 0.19. Register under our
+        // `Font::data` is a `fontique::Blob<u8>` in Bevy 0.20. Register under our
         // alias family name so a `FontSource::Family(alias)` lookup hits it.
         self.font_cx.collection.register_fonts(
             font.data.clone(),
@@ -400,10 +400,10 @@ mod shaping {
                 };
             };
 
-            if self.shape_cache_order.len() >= self.shape_cache_capacity {
-                if let Some(victim) = self.shape_cache_order.pop_front() {
-                    self.shape_cache.remove(&victim);
-                }
+            if self.shape_cache_order.len() >= self.shape_cache_capacity
+                && let Some(victim) = self.shape_cache_order.pop_front()
+            {
+                self.shape_cache.remove(&victim);
             }
             let arc = Arc::new(shape);
             self.shape_cache.insert(key, arc.clone());
@@ -455,11 +455,13 @@ mod shaping {
             let spans = core::iter::once((
                 entity,
                 0usize,
-                text,
-                &text_font,
-                Color::WHITE,
-                LineHeight::default(),
-                LetterSpacing::default(),
+                bevy::text::TextElement::Text {
+                    text,
+                    font: &text_font,
+                    color: Color::WHITE,
+                    line_height: LineHeight::default(),
+                    letter_spacing: LetterSpacing::default(),
+                },
             ));
 
             self.text_pipeline
@@ -474,7 +476,7 @@ mod shaping {
                     &mut self.font_cx,
                     &mut self.layout_cx,
                     Vec2::ZERO,
-                    16.0,
+                    bevy::text::RemSize::default(),
                 )
                 .ok()?;
 

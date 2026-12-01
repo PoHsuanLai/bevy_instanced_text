@@ -103,7 +103,7 @@ impl Default for MonoCellWidth {
 /// Mirrors `bevy::text::LineHeight` semantics without touching the private `eval` method.
 ///
 /// `font_size` accepts anything convertible into pixels via [`font_size_px`] —
-/// both a raw `f32` and Bevy 0.19's [`bevy::text::FontSize`] enum.
+/// both a raw `f32` and Bevy 0.20's [`bevy::text::FontSize`] enum.
 #[inline]
 pub fn resolve_line_height(
     line_height: bevy::text::LineHeight,
@@ -117,7 +117,7 @@ pub fn resolve_line_height(
 }
 
 /// Newtype wrapper enabling [`resolve_line_height`] to accept both a raw `f32`
-/// and Bevy 0.19's [`bevy::text::FontSize`] enum.
+/// and Bevy 0.20's [`bevy::text::FontSize`] enum.
 pub struct FontSizePx(pub f32);
 
 impl From<f32> for FontSizePx {
@@ -132,14 +132,14 @@ impl From<bevy::text::FontSize> for FontSizePx {
     }
 }
 
-/// Resolve a Bevy 0.19 [`bevy::text::FontSize`] to logical pixels.
+/// Resolve a Bevy 0.20 [`bevy::text::FontSize`] to logical pixels.
 ///
 /// Viewport-relative and `Rem` units need a viewport/rem context that the
 /// instanced-text engine doesn't thread through its monospace layout math, so
-/// they're resolved against sensible fallbacks (a 1280×720 viewport, 16 px rem).
+/// they're resolved against sensible fallbacks (a 1280×720 viewport, `RemSize::default()`).
 /// `FontSize::Px` — the common case for this engine — is exact.
 #[inline]
 pub fn font_size_px(font_size: bevy::text::FontSize) -> f32 {
     use bevy::math::Vec2;
-    font_size.eval(Vec2::new(1280.0, 720.0), 16.0)
+    font_size.eval(Vec2::new(1280.0, 720.0), bevy::text::RemSize::default())
 }

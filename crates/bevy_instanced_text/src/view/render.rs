@@ -18,7 +18,7 @@ use crate::gpu::GlyphAtlas;
 use super::font::FontSynthesis;
 use super::glyph::{ShapedLine, TextDecoration, TextFormat};
 use super::overlay::RectOverlay;
-use super::pipeline::{line_x_at_byte, DisplayLayout};
+use super::pipeline::{DisplayLayout, line_x_at_byte};
 use bevy::ui::ComputedNode;
 
 /// Resolved font faces for one render call. The renderer picks per-run
@@ -101,7 +101,7 @@ fn run_is_bold(run: &TextFormat) -> bool {
 /// rects use this for asymmetric rounding (e.g. multi-row code-block
 /// panels — first row rounds top corners, last row rounds bottom).
 /// Glyphs leave it `[0.0; 4]` since text never rounds. Layout is sized
-/// to match the WGSL vertex inputs in `text.wgsl`.
+/// to match the WESL vertex inputs in `text.wesl`.
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 pub struct GlyphInstance {
@@ -205,7 +205,7 @@ impl BatchTier {
 /// One sub-batch: a run of [`GlyphInstance`]s that all sample a single atlas
 /// texture, tagged with the painter's [`BatchTier`] they belong to.
 ///
-/// Bevy 0.19's `FontAtlasSet` shards glyphs into a separate texture per
+/// Bevy 0.20's `FontAtlasSet` shards glyphs into a separate texture per
 /// `(font, size, …)`, so a view that mixes sizes (headings, `font_scale`
 /// runs) produces glyphs across several textures. Each distinct texture
 /// becomes its own batch — one bound texture, one draw — so every glyph
@@ -260,14 +260,14 @@ impl TierBucket {
     fn into_batches(self, tier: BatchTier, out: &mut Vec<GlyphBatch>) {
         let mut by_texture = self.by_texture;
         for id in self.order {
-            if let Some((handle, instances)) = by_texture.remove(&id) {
-                if !instances.is_empty() {
-                    out.push(GlyphBatch {
-                        tier,
-                        texture: handle,
-                        instances,
-                    });
-                }
+            if let Some((handle, instances)) = by_texture.remove(&id)
+                && !instances.is_empty()
+            {
+                out.push(GlyphBatch {
+                    tier,
+                    texture: handle,
+                    instances,
+                });
             }
         }
     }

@@ -38,7 +38,7 @@ use bevy::ui::{ComputedNode, ScrollPosition};
 
 use std::marker::PhantomData;
 
-use super::bounds::{row_metrics_with_baseline, RowMetrics, DEFAULT_BASELINE_OFFSET_RATIO};
+use super::bounds::{DEFAULT_BASELINE_OFFSET_RATIO, RowMetrics, row_metrics_with_baseline};
 use super::font::MonoCellWidth;
 use super::pipeline::DisplayLayout;
 use super::text::{InstancedText, TextContent};
@@ -219,15 +219,14 @@ fn resolve_display_row_and_x(
     mono: &MonoCellWidth,
     layout: Option<&DisplayLayout>,
 ) -> (u32, f32) {
-    if let Some(layout) = layout {
-        if let Some((display_row, byte_in_row)) =
+    if let Some(layout) = layout
+        && let Some((display_row, byte_in_row)) =
             layout.buffer_to_display(buffer_line, byte_in_line)
-        {
-            let pixel_x = layout
-                .x_at_byte(display_row, byte_in_row)
-                .unwrap_or(byte_in_row as f32 * mono.px);
-            return (display_row, pixel_x);
-        }
+    {
+        let pixel_x = layout
+            .x_at_byte(display_row, byte_in_row)
+            .unwrap_or(byte_in_row as f32 * mono.px);
+        return (display_row, pixel_x);
     }
     // Fallback: 1:1 buffer-line → display-row, monospace columns.
     (buffer_line, byte_in_line as f32 * mono.px)

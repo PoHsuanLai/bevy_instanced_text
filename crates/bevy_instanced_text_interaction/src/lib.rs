@@ -48,19 +48,19 @@ pub use clipboard::WasmClipboard;
 pub use clipboard::{ClipboardProvider, ClipboardResource, NullClipboard};
 pub use color::{TextCursorColor, TextSelectionColor};
 pub use cursor::{
-    caret_overlay, cursor_blink_visible, BlinkPhase, CursorBlinkingMode, CursorSettings,
-    CursorStyle, SmoothCaretAnimation, SurroundingLinesStyle,
+    BlinkPhase, CursorBlinkingMode, CursorSettings, CursorStyle, SmoothCaretAnimation,
+    SurroundingLinesStyle, caret_overlay, cursor_blink_visible,
 };
 pub use focus::{
-    copy_selection, on_focused_keyboard, on_pointer_drag, on_pointer_press, on_pointer_release,
-    on_pointer_scroll, screen_to_char_pos, selection_text, InteractionSettings,
+    InteractionSettings, copy_selection, on_focused_keyboard, on_pointer_drag, on_pointer_press,
+    on_pointer_release, on_pointer_scroll, screen_to_char_pos, selection_text,
 };
 pub use interaction_states::{
     ScrollConfig, ScrollbarConfig, ScrollbarVisibility, TextViewDragState,
 };
 pub use key_repeat::{KeyRepeatSettings, KeyRepeatState};
 pub use plugin::InstancedTextInteractionPlugin;
-pub use selection::{Selection, SelectionCollection, SelectionMode, DEFAULT_SEMANTIC_ESCAPE_CHARS};
+pub use selection::{DEFAULT_SEMANTIC_ESCAPE_CHARS, Selection, SelectionCollection, SelectionMode};
 pub use text_edit::{Anchor, AnchorBias, AnchorSet, TextEdit};
 pub use text_state::{CursorState, SelectionState};
 
@@ -69,11 +69,11 @@ pub mod prelude {
     #[cfg(feature = "arboard")]
     pub use crate::SystemClipboard;
     pub use crate::{
-        caret_overlay, copy_selection, cursor_blink_visible, screen_to_char_pos, selection_text,
         Anchor, AnchorBias, AnchorSet, BlinkPhase, ClipboardProvider, ClipboardResource,
-        CursorSettings, CursorState, CursorStyle, InstancedTextInteractionPlugin,
-        InteractionSettings, KeyRepeatSettings, KeyRepeatState, NullClipboard, ScrollConfig,
-        Selection, SelectionCollection, SelectionMode, SelectionState, TextCursorColor, TextEdit,
-        TextSelectionColor, TextViewDragState, DEFAULT_SEMANTIC_ESCAPE_CHARS,
+        CursorSettings, CursorState, CursorStyle, DEFAULT_SEMANTIC_ESCAPE_CHARS,
+        InstancedTextInteractionPlugin, InteractionSettings, KeyRepeatSettings, KeyRepeatState,
+        NullClipboard, ScrollConfig, Selection, SelectionCollection, SelectionMode, SelectionState,
+        TextCursorColor, TextEdit, TextSelectionColor, TextViewDragState, caret_overlay,
+        copy_selection, cursor_blink_visible, screen_to_char_pos, selection_text,
     };
 }

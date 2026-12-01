@@ -49,7 +49,7 @@
 //!
 //! ```rust,no_run
 //! # use bevy::prelude::*;
-//! # use bevy_camera::visibility::RenderLayers;
+//! # use bevy::camera::visibility::RenderLayers;
 //! # fn setup(mut commands: Commands, window: Query<&Window>) {
 //! let window = window.single().unwrap();
 //! let scale = window.scale_factor();
@@ -115,11 +115,11 @@ pub mod prelude {
     //! Common types for spawning and rendering text views.
     pub use crate::gpu::{GlyphAtlasPlugin, InstancedTextRenderPlugin};
     pub use crate::view::{
-        fg, resolve_line_height, row_metrics, row_metrics_with_baseline, span, styled_line,
-        styled_lines, AnchorPoint, BufferAnchorParam, ContentMetrics, CornerRadii, DisplayLayout,
-        FontSynthesis, FormattedSpan, HiddenLines, InstancedText, InstancedTextPlugin,
-        InstancedTextPlugins, LineStyles, MonoCellWidth, MonoFontFaces, RectOverlay, RowMetrics,
-        RowMetricsParam, RowVertical, TextBackgroundColor, TextBounds, TextColor, TextContent,
-        TextContentPlugin, TextFormat, TextOverlays, TextUnderlays,
+        AnchorPoint, BufferAnchorParam, ContentMetrics, CornerRadii, DisplayLayout, FontSynthesis,
+        FormattedSpan, HiddenLines, InstancedText, InstancedTextPlugin, InstancedTextPlugins,
+        LineStyles, MonoCellWidth, MonoFontFaces, RectOverlay, RowMetrics, RowMetricsParam,
+        RowVertical, TextBackgroundColor, TextBounds, TextColor, TextContent, TextContentPlugin,
+        TextFormat, TextOverlays, TextUnderlays, fg, resolve_line_height, row_metrics,
+        row_metrics_with_baseline, span, styled_line, styled_lines,
     };
 }

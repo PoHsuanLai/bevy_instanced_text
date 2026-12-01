@@ -16,7 +16,7 @@
 //! - `LineStyles` for per-row coloring (key column vs value column)
 //! - `TextOverlays` / `TextUnderlays` for hover highlight and selection band
 //! - Per-panel mouse-wheel scrolling via `InstancedTextInteractionPlugin`
-//!   (Bevy picking routes `Pointer<Scroll>` to the hovered entity)
+//!   (Bevy picking routes `PointerScroll` to the hovered entity)
 //! - Live updates: clicking an object in the sidebar rebuilds the properties panel
 //! - A log panel that appends a new line each second
 
@@ -35,7 +35,7 @@ fn main() {
             ..default()
         }))
         .add_plugins(InstancedTextPlugins)
-        // Routes Pointer<Scroll> to the hovered InstancedText<String> entity,
+        // Routes PointerScroll to the hovered InstancedText<String> entity,
         // so per-panel mouse-wheel scrolling works without any custom system.
         .add_plugins(InstancedTextInteractionPlugin::<String>::default())
         .init_resource::<InspectorState>()
@@ -401,12 +401,12 @@ fn build_props_styles(obj: &SceneObject) -> LineStyles {
 // Systems
 // ---------------------------------------------------------------------------
 
-/// Idiomatic Bevy picking observer: `On<Pointer<Press>>` fires for the entity
+/// Idiomatic Bevy picking observer: `On<PointerPress>` fires for the entity
 /// that was clicked, `pick_row_from_hit` turns the normalized hit position
 /// directly into a row index. No window query, no cursor math, no node
 /// bounds — Bevy's picking backend already did all of that.
 fn on_sidebar_click(
-    trigger: On<Pointer<Press>>,
+    trigger: On<PointerPress>,
     row_metrics: RowMetricsParam,
     mut state: ResMut<InspectorState>,
 ) {
@@ -417,10 +417,10 @@ fn on_sidebar_click(
     let Some(metrics) = row_metrics.get(entity) else {
         return;
     };
-    if let Some(row) = metrics.pick_row_from_hit(&trigger.event().hit) {
-        if (row as usize) < OBJECTS.len() {
-            state.selected = row as usize;
-        }
+    if let Some(row) = metrics.pick_row_from_hit(&trigger.event().hit)
+        && (row as usize) < OBJECTS.len()
+    {
+        state.selected = row as usize;
     }
 }
 
