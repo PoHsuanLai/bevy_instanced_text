@@ -3,13 +3,14 @@
 //! Demonstrates that `InstancedTextPlugins` renders multi-style text in one
 //! instanced draw call, and `InstancedTextWidgetsPlugin::<String>` provides
 //! `PointerScroll` wheel scrolling plus opt-in drag selection (`SelectionHighlight`)
-//! and `Cmd/Ctrl+C` clipboard copy.
+//! and `Cmd/Ctrl+C` clipboard copy. Bevy's `TextCursorStyle` styles the
+//! selection: translucent fill with rounded corners (`selection_radius`).
 //!
 //! `DefaultPlugins` supplies the input-focus and picking plugins the interaction plugin
 //! relies on (it no longer adds them itself).
 
 use bevy::prelude::*;
-use bevy::text::TextFont;
+use bevy::text::{TextCursorStyle, TextFont};
 use bevy_instanced_text::prelude::*;
 
 fn main() {
@@ -180,6 +181,12 @@ fn setup_text_view(mut commands: Commands, asset_server: Res<AssetServer>) {
         InstancedText::<String>::new(full_text),
         line_styles,
         SelectionHighlight::default(),
+        TextCursorStyle {
+            selection_color: Color::srgba(0.26, 0.48, 0.92, 0.45),
+            unfocused_selection_color: Color::srgba(0.55, 0.55, 0.6, 0.3),
+            selection_radius: 0.3,
+            ..default()
+        },
         TextFont::from_font_size(16.0).with_font(asset_server.load("fonts/FiraMono-Regular.ttf")),
         MonoFontFaces::default().with_bold(asset_server.load("fonts/FiraMono-Medium.ttf")),
         MonoCellWidth::from_font_size(16.0),

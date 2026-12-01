@@ -213,6 +213,7 @@ fn setup_ui(mut commands: Commands, asset_server: Res<AssetServer>, mut log: Res
                     InstancedText::<String>::new(props_text),
                     props_styles,
                     SelectionHighlight::default(),
+                    selection_style(),
                     TextFont::from_font_size(font_size).with_font(font.clone()),
                     MonoCellWidth::from_font_size(font_size),
                     TextColor(Color::srgb(0.82, 0.82, 0.82)),
@@ -245,6 +246,7 @@ fn setup_ui(mut commands: Commands, asset_server: Res<AssetServer>, mut log: Res
                     ),
                     LineStyles::default(),
                     SelectionHighlight::default(),
+                    selection_style(),
                     TextFont::from_font_size(font_size).with_font(font.clone()),
                     MonoCellWidth::from_font_size(font_size),
                     TextColor(Color::srgb(0.6, 0.7, 0.6)),
@@ -440,5 +442,17 @@ fn tick_log_panel(
         let content_h = (computed.size().y - inset.min_inset.y - inset.max_inset.y).max(0.0) * inv;
         let total_content_h = log.lines.len() as f32 * layout.line_height;
         scroll.y = (total_content_h - content_h).max(0.0);
+    }
+}
+
+/// Bevy's `TextCursorStyle` drives the selection look: the focused pane uses
+/// `selection_color`; click the other pane and the first keeps its selection in
+/// the dimmer `unfocused_selection_color`. Corners round by `selection_radius`.
+fn selection_style() -> bevy::text::TextCursorStyle {
+    bevy::text::TextCursorStyle {
+        selection_color: Color::srgba(0.26, 0.48, 0.92, 0.45),
+        unfocused_selection_color: Color::srgba(0.55, 0.55, 0.6, 0.25),
+        selection_radius: 0.3,
+        ..default()
     }
 }
