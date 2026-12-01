@@ -1,0 +1,188 @@
+//! Font configuration components for `InstancedText<T>` entities.
+//!
+//! Uses `bevy::text::TextFont` for font source + size, `bevy::text::LineHeight`
+//! for row height (same as Bevy's text pipeline). Companion components carry
+//! monospace-specific extensions:
+//! - [`MonoFontFaces`] — bold/italic face handles and synthesis settings.
+//! - [`MonoCellWidth`] — character advance width (no Bevy equivalent).
+
+use bevy::prelude::*;
+use bevy::text::{FontSize, RemSize};
+
+/// Default baseline-offset ratio (~32% of font size) matching typographic layout defaults.
+pub const DEFAULT_BASELINE_OFFSET_RATIO: f32 = 0.32;
+
+/// Faux-bold synthesis strategy when no bold font face is loaded.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Default, Debug, PartialEq)]
+pub enum BoldSynthesis {
+    Disabled,
+    /// Double-draw glyphs offset horizontally by `offset_px` pixels (~0.6 px).
+    FauxStroke {
+        offset_px: f32,
+    },
+}
+
+impl Default for BoldSynthesis {
+    fn default() -> Self {
+        Self::FauxStroke { offset_px: 0.6 }
+    }
+}
+
+/// Faux-italic synthesis strategy when no italic font face is loaded.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Default, Debug, PartialEq)]
+pub enum ItalicSynthesis {
+    Disabled,
+    /// Shear glyphs horizontally by `skew` (~0.21 ≈ 12°).
+    Skew(f32),
+}
+
+impl Default for ItalicSynthesis {
+    fn default() -> Self {
+        Self::Skew(0.21)
+    }
+}
+
+/// Faux bold/italic synthesis settings for when a dedicated font face isn't provided.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+#[reflect(Default, Debug, PartialEq)]
+pub struct FontSynthesis {
+    pub bold: BoldSynthesis,
+    pub italic: ItalicSynthesis,
+}
+
+/// Optional component supplying bold and italic face handles for a monospace
+/// font family, plus synthesis fallback settings.
+#[derive(Component, Clone, Debug, Default, PartialEq, Reflect)]
+#[reflect(Component, Default, Debug, PartialEq)]
+pub struct MonoFontFaces {
+    pub bold: Option<Handle<Font>>,
+    pub italic: Option<Handle<Font>>,
+    pub bold_italic: Option<Handle<Font>>,
+    pub synthesis: FontSynthesis,
+}
+
+impl MonoFontFaces {
+    pub fn with_bold(mut self, handle: Handle<Font>) -> Self {
+        self.bold = Some(handle);
+        self
+    }
+
+    pub fn with_italic(mut self, handle: Handle<Font>) -> Self {
+        self.italic = Some(handle);
+        self
+    }
+
+    pub fn with_bold_italic(mut self, handle: Handle<Font>) -> Self {
+        self.bold_italic = Some(handle);
+        self
+    }
+}
+
+/// Advance width of one monospace cell in logical pixels.
+///
+/// Used up-front for viewport culling, cursor placement, and wrap budgets.
+/// Defaults to `14.0 * 0.6 = 8.4` logical px.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Component, Default, Debug, PartialEq)]
+pub struct MonoCellWidth {
+    pub px: f32,
+}
+
+impl MonoCellWidth {
+    pub fn from_font_size(font_size: f32) -> Self {
+        Self {
+            px: font_size * 0.6,
+        }
+    }
+}
+
+impl Default for MonoCellWidth {
+    fn default() -> Self {
+        Self::from_font_size(14.0)
+    }
+}
+
+/// Resolve `LineHeight` to pixels given a `font_size` (`f32` or [`FontSize`]
+/// evaluated with default fallback context).
+#[inline]
+pub fn resolve_line_height(
+    line_height: bevy::text::LineHeight,
+    font_size: impl Into<FontSizePx>,
+) -> f32 {
+    let font_size = font_size.into().0;
+    match line_height {
+        bevy::text::LineHeight::Px(px) => px,
+        bevy::text::LineHeight::RelativeToFont(scale) => scale * font_size,
+    }
+}
+
+/// Resolve `LineHeight` using an explicit viewport size and `RemSize` for
+/// `Vw`/`Vh`/`Rem` font sizes.
+#[inline]
+pub fn resolve_line_height_with(
+    line_height: bevy::text::LineHeight,
+    font_size: FontSize,
+    viewport_size: Vec2,
+    rem_size: RemSize,
+) -> f32 {
+    let px = font_size_px_with(font_size, viewport_size, rem_size);
+    resolve_line_height(line_height, px)
+}
+
+/// Newtype wrapper enabling [`resolve_line_height`] to accept both a raw `f32`
+/// and Bevy 0.20's [`FontSize`] enum.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FontSizePx(pub f32);
+
+impl From<f32> for FontSizePx {
+    fn from(v: f32) -> Self {
+        FontSizePx(v)
+    }
+}
+
+impl From<FontSize> for FontSizePx {
+    fn from(v: FontSize) -> Self {
+        FontSizePx(font_size_px(v))
+    }
+}
+
+/// Resolve a Bevy 0.20 [`FontSize`] to logical pixels with a fallback
+/// 1280×720 viewport and `RemSize::default()`. Prefer [`font_size_px_with`]
+/// when the ECS `RemSize` and render-target size are available.
+#[inline]
+pub fn font_size_px(font_size: FontSize) -> f32 {
+    font_size_px_with(font_size, Vec2::new(1280.0, 720.0), RemSize::default())
+}
+
+/// Resolve a Bevy 0.20 [`FontSize`] using an explicit viewport size and [`RemSize`].
+#[inline]
+pub fn font_size_px_with(font_size: FontSize, viewport_size: Vec2, rem_size: RemSize) -> f32 {
+    font_size.eval(viewport_size, rem_size)
+}
+
+/// Canonical vertical text-band metrics within a display row.
+/// Shared by `RowMetrics::row_glyph_band_with_height` and the render crate's batch
+/// builder. Low-level: exposed for `bevy_instanced_text_render`.
+#[derive(Clone, Copy, Debug)]
+pub struct RowBandMetrics {
+    pub baseline_y_offset: f32,
+    pub cap_to_descender: f32,
+    pub band_top_y_offset: f32,
+}
+
+/// Compute the [`RowBandMetrics`] for a row. Low-level helper shared with the render crate.
+#[inline]
+pub fn row_band_metrics(line_height: f32, baseline_offset: f32) -> RowBandMetrics {
+    let baseline_y_offset = line_height * 0.5 + baseline_offset;
+    let cap_to_descender = baseline_y_offset + baseline_offset * 0.6;
+    let text_band_above_baseline = cap_to_descender * 0.25;
+    let center_y_offset = baseline_y_offset - text_band_above_baseline;
+    let band_top_y_offset = center_y_offset - cap_to_descender * 0.5;
+    RowBandMetrics {
+        baseline_y_offset,
+        cap_to_descender,
+        band_top_y_offset,
+    }
+}

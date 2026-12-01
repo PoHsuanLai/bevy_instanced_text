@@ -1,0 +1,1189 @@
+//! Wrap-aware layout producer.
+//!
+//! [`produce_layouts`] walks every `InstancedText<T>` entity whose inputs
+//! changed, reads optional [`HiddenLines`] / [`LineStyles`] / [`TextWrap`],
+//! shapes visible lines through Bevy's shared text pipeline, soft-wraps when
+//! configured, and inserts or updates [`DisplayLayout`].
+
+use bevy::ecs::system::SystemParam;
+use bevy::platform::collections::HashSet;
+use bevy::platform::sync::Arc;
+use bevy::prelude::*;
+use bevy::text::{LineBreak, TextLayout};
+use bevy::ui::{ComputedNode, ComputedUiRenderTargetInfo, ScrollPosition};
+use core::ops::Range;
+
+use super::display_layout::{DisplayLayout, TAB_WIDTH_CELLS};
+use super::font::{
+    DEFAULT_BASELINE_OFFSET_RATIO, MonoCellWidth, font_size_px_with, resolve_line_height_with,
+};
+use super::glyph::{
+    BufferLine, DisplayRow, LayoutRow, LineShape, RowByte, ShapedGlyph, SourceByte, StyledRun,
+};
+use super::measurement::LayoutTuning;
+use super::text::{ContentMetrics, InstancedText, TextContent};
+use super::text_style::{FormattedSpan, HiddenLines, LineStyles, TextWrap};
+use crate::atlas::{AtlasGeneration, BevyTextParams, FontStyleFlags, GlyphAtlas, TextPipelineEnv};
+
+/// Default extra rows kept above and below the visible window.
+pub const VIEWPORT_BUFFER_LINES: u32 = 4;
+
+/// System set for layout production. Producer systems that write
+/// [`LineStyles`] / [`HiddenLines`] should run `.before(TextLayoutSystems)`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TextLayoutSystems;
+
+/// Scroll and viewport geometry passed into [`visible_buffer_range`].
+#[derive(Clone, Copy, Debug)]
+pub struct ViewportScroll {
+    pub scroll_y: f32,
+    pub viewport_height: f32,
+    pub text_area_top: f32,
+    pub line_height: f32,
+    pub char_width: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ApproxWrapBudget {
+    Unwrapped,
+    Wrapped {
+        first_chars: usize,
+        cont_chars: usize,
+    },
+}
+
+impl ApproxWrapBudget {
+    fn from_wrap(wrap: TextWrap, char_width: f32) -> Self {
+        let Some(px) = wrap.width else {
+            return Self::Unwrapped;
+        };
+        let cell_w = char_width.max(1.0);
+        let first_chars = (px / cell_w).max(1.0) as usize;
+        let indent_chars = (wrap.indent_px / cell_w).max(0.0).floor() as usize;
+        let cont_chars = first_chars.saturating_sub(indent_chars).max(1);
+        Self::Wrapped {
+            first_chars,
+            cont_chars,
+        }
+    }
+
+    fn is_wrapped(self) -> bool {
+        matches!(self, Self::Wrapped { .. })
+    }
+
+    fn estimate_rows(self, raw_cells: usize, virtual_chars: usize) -> u32 {
+        match self {
+            Self::Unwrapped => 1,
+            Self::Wrapped {
+                first_chars,
+                cont_chars,
+            } => {
+                let chars = raw_cells + virtual_chars;
+                if chars <= first_chars {
+                    1
+                } else {
+                    1 + (chars - first_chars).div_ceil(cont_chars) as u32
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LineRowEstimate {
+    buffer_line: usize,
+    display_rows: u32,
+}
+
+fn line_virtual_chars(styles: Option<&LineStyles>, line_idx: usize) -> usize {
+    let Ok(line) = BufferLine::try_from(line_idx) else {
+        return 0;
+    };
+    styles.and_then(|s| s.get(line)).map_or(0, |runs| {
+        runs.iter()
+            .filter(|r| r.is_virtual)
+            .map(|r| r.text.chars().count())
+            .sum()
+    })
+}
+
+fn is_buffer_line_visible(hidden: Option<&HiddenLines>, idx: usize) -> bool {
+    let Some(hidden) = hidden else {
+        return true;
+    };
+    BufferLine::try_from(idx).is_ok_and(|line| hidden.is_visible(line))
+}
+
+/// Walk line counts `O(L)` without repeated `line(i)` scans when contiguous.
+fn collect_approx_line_rows(
+    buffer: &impl TextContent,
+    wrap_budget: ApproxWrapBudget,
+    hidden: Option<&HiddenLines>,
+    styles: Option<&LineStyles>,
+) -> Vec<LineRowEstimate> {
+    if let Some(body) = buffer.as_contiguous_str() {
+        if body.is_empty() {
+            return if is_buffer_line_visible(hidden, 0) {
+                vec![LineRowEstimate {
+                    buffer_line: 0,
+                    display_rows: 1,
+                }]
+            } else {
+                Vec::new()
+            };
+        }
+        let mut out = Vec::with_capacity(buffer.line_count());
+        for (idx, line) in body.split('\n').enumerate() {
+            if !is_buffer_line_visible(hidden, idx) {
+                continue;
+            }
+            let cells = if wrap_budget.is_wrapped() {
+                line.chars()
+                    .map(|c| if c == '\t' { TAB_WIDTH_CELLS } else { 1 })
+                    .sum()
+            } else {
+                0
+            };
+            let display_rows = wrap_budget.estimate_rows(cells, line_virtual_chars(styles, idx));
+            out.push(LineRowEstimate {
+                buffer_line: idx,
+                display_rows,
+            });
+        }
+        return out;
+    }
+
+    let total = buffer.line_count();
+    let mut out = Vec::with_capacity(total);
+    for idx in 0..total {
+        if !is_buffer_line_visible(hidden, idx) {
+            continue;
+        }
+        let cells = if wrap_budget.is_wrapped() {
+            buffer.line_len_chars(idx)
+        } else {
+            0
+        };
+        let display_rows = wrap_budget.estimate_rows(cells, line_virtual_chars(styles, idx));
+        out.push(LineRowEstimate {
+            buffer_line: idx,
+            display_rows,
+        });
+    }
+    out
+}
+
+/// The buffer-line range a layout pass will inspect. Shared between
+/// [`produce_layouts`] and downstream producer systems (e.g. syntax stylers).
+pub fn visible_buffer_range(
+    buffer: &impl TextContent,
+    viewport: ViewportScroll,
+    wrap: TextWrap,
+    hidden: Option<&HiddenLines>,
+) -> Range<usize> {
+    let total = buffer.line_count();
+    if total == 0 || viewport.line_height <= 0.0 || viewport.char_width <= 0.0 {
+        return 0..0;
+    }
+
+    let buf_px = viewport.line_height * VIEWPORT_BUFFER_LINES as f32;
+    let start_pixels = viewport.scroll_y - viewport.text_area_top - buf_px;
+    let first_visible_display_row = (start_pixels / viewport.line_height).floor().max(0.0) as u32;
+    let visible_count =
+        ((viewport.viewport_height + buf_px * 2.0) / viewport.line_height).ceil() as u32;
+    let last_visible_display_row = first_visible_display_row + visible_count;
+
+    let wrap_budget = ApproxWrapBudget::from_wrap(wrap, viewport.char_width);
+    let visible_rows = collect_approx_line_rows(buffer, wrap_budget, hidden, None);
+
+    let mut display_row: u32 = 0;
+    let mut idx = 0usize;
+    while idx < visible_rows.len()
+        && display_row + visible_rows[idx].display_rows <= first_visible_display_row
+    {
+        display_row += visible_rows[idx].display_rows;
+        idx += 1;
+    }
+    let start = visible_rows.get(idx).map_or(total, |e| e.buffer_line);
+
+    while idx < visible_rows.len() && display_row <= last_visible_display_row {
+        display_row += visible_rows[idx].display_rows;
+        idx += 1;
+    }
+    let end = visible_rows.get(idx).map_or(total, |e| e.buffer_line);
+
+    start..end
+}
+
+/// The per-entity columns [`produce_layouts`] reads and writes.
+#[derive(bevy::ecs::query::QueryData)]
+#[query_data(mutable)]
+pub struct LayoutQuery<T: TextContent> {
+    entity: Entity,
+    buffer: &'static InstancedText<T>,
+    scroll: &'static ScrollPosition,
+    metrics: &'static mut ContentMetrics,
+    viewport: &'static ComputedNode,
+    target_info: Option<&'static ComputedUiRenderTargetInfo>,
+    font: &'static TextFont,
+    line_height: &'static bevy::text::LineHeight,
+    mono: &'static MonoCellWidth,
+    layout: Option<&'static mut DisplayLayout>,
+    hidden: Option<&'static HiddenLines>,
+    styles: Option<&'static LineStyles>,
+    wrap: Option<&'static TextWrap>,
+    text_layout: Option<&'static TextLayout>,
+    tuning: Option<&'static LayoutTuning>,
+    text_color: &'static bevy::text::TextColor,
+}
+
+type LayoutChanged<T> = Or<(
+    Changed<InstancedText<T>>,
+    Changed<ScrollPosition>,
+    Changed<ComputedNode>,
+    Changed<ComputedUiRenderTargetInfo>,
+    Changed<TextFont>,
+    Changed<bevy::text::LineHeight>,
+    Changed<MonoCellWidth>,
+    Changed<HiddenLines>,
+    Changed<LineStyles>,
+    Changed<TextWrap>,
+    Changed<TextLayout>,
+    Changed<LayoutTuning>,
+    Changed<bevy::text::TextColor>,
+)>;
+
+type LayoutQuerySet<'w, 's, T> = ParamSet<
+    'w,
+    's,
+    (
+        Query<'static, 'static, LayoutQuery<T>, LayoutChanged<T>>,
+        Query<'static, 'static, LayoutQuery<T>>,
+    ),
+>;
+
+#[derive(SystemParam)]
+pub struct RemovedLayoutInputs<'w, 's> {
+    hidden: RemovedComponents<'w, 's, HiddenLines>,
+    styles: RemovedComponents<'w, 's, LineStyles>,
+    wrap: RemovedComponents<'w, 's, TextWrap>,
+    tuning: RemovedComponents<'w, 's, LayoutTuning>,
+}
+
+/// The engine's layout system. Registered by [`crate::TextContentPlugin<T>`].
+pub fn produce_layouts<T: TextContent>(
+    mut commands: Commands,
+    mut queries: LayoutQuerySet<T>,
+    mut removed: RemovedLayoutInputs,
+    mut atlas: ResMut<GlyphAtlas>,
+    mut text_params: BevyTextParams,
+    mut last_atlas_gen: Local<AtlasGeneration>,
+) {
+    let _span = bevy::prelude::info_span!("produce_layouts").entered();
+    let atlas_invalidated =
+        *last_atlas_gen != atlas.generation || text_params.rem_size.is_changed();
+    *last_atlas_gen = atlas.generation;
+
+    let mut env = text_params.borrow_env();
+
+    let mut rebuild_row = |mut row: LayoutQueryItem<'_, '_, T>,
+                           atlas: &mut GlyphAtlas,
+                           env: &mut TextPipelineEnv<'_>| {
+        let viewport_logical = row
+            .target_info
+            .map(|i| i.logical_size())
+            .unwrap_or_else(|| {
+                let inv = row.viewport.inverse_scale_factor();
+                row.viewport.size() * inv
+            });
+        let font_px = font_size_px_with(row.font.font_size, viewport_logical, env.rem_size);
+        let line_height = resolve_line_height_with(
+            *row.line_height,
+            row.font.font_size,
+            viewport_logical,
+            env.rem_size,
+        );
+        let buffer_lines = row
+            .tuning
+            .map(|t| t.viewport_buffer_lines)
+            .unwrap_or(VIEWPORT_BUFFER_LINES);
+        let linebreak = row
+            .text_layout
+            .map(|t| t.linebreak)
+            .unwrap_or(LineBreak::WordBoundary);
+        let mut wrap = row.wrap.copied().unwrap_or_default();
+        if matches!(linebreak, LineBreak::NoWrap) {
+            wrap.width = None;
+        }
+        let new_layout = build_display_layout_with_env(
+            &**row.buffer,
+            LayoutInputs {
+                scroll_y: row.scroll.y,
+                font_px,
+                line_height,
+                char_width: row.mono.px,
+                wrap,
+                linebreak,
+                default_fg: row.text_color.0,
+                font_source: &row.font.font,
+                buffer_lines,
+            },
+            &mut row.metrics,
+            row.viewport,
+            row.hidden,
+            row.styles,
+            Some((atlas, env)),
+        );
+        if let Some(ref mut layout) = row.layout {
+            **layout = new_layout;
+        } else {
+            commands.entity(row.entity).insert(new_layout);
+        }
+    };
+
+    if atlas_invalidated {
+        removed.hidden.clear();
+        removed.styles.clear();
+        removed.wrap.clear();
+        removed.tuning.clear();
+        for row in queries.p1().iter_mut() {
+            rebuild_row(row, &mut atlas, &mut env);
+        }
+        return;
+    }
+
+    let mut dirty_removed: Vec<Entity> = removed
+        .hidden
+        .read()
+        .chain(removed.styles.read())
+        .chain(removed.wrap.read())
+        .chain(removed.tuning.read())
+        .collect();
+
+    if dirty_removed.is_empty() {
+        for row in queries.p0().iter_mut() {
+            rebuild_row(row, &mut atlas, &mut env);
+        }
+        return;
+    }
+
+    dirty_removed.sort_unstable();
+    dirty_removed.dedup();
+    let mut rebuilt = HashSet::<Entity>::default();
+    for row in queries.p0().iter_mut() {
+        rebuilt.insert(row.entity);
+        rebuild_row(row, &mut atlas, &mut env);
+    }
+    let mut all_q = queries.p1();
+    for entity in dirty_removed {
+        if rebuilt.contains(&entity) {
+            continue;
+        }
+        if let Ok(row) = all_q.get_mut(entity) {
+            rebuild_row(row, &mut atlas, &mut env);
+        }
+    }
+}
+
+pub(crate) struct LayoutInputs<'a> {
+    pub scroll_y: f32,
+    pub font_px: f32,
+    pub line_height: f32,
+    pub char_width: f32,
+    pub wrap: TextWrap,
+    pub linebreak: LineBreak,
+    pub default_fg: Color,
+    pub font_source: &'a bevy::text::FontSource,
+    pub buffer_lines: u32,
+}
+
+/// Build a [`DisplayLayout`] for the visible viewport.
+pub(crate) fn build_display_layout_with_env(
+    buffer: &impl TextContent,
+    inputs: LayoutInputs<'_>,
+    metrics: &mut ContentMetrics,
+    viewport: &ComputedNode,
+    hidden: Option<&HiddenLines>,
+    styles: Option<&LineStyles>,
+    mut shaper: Option<(&mut GlyphAtlas, &mut TextPipelineEnv<'_>)>,
+) -> DisplayLayout {
+    let LayoutInputs {
+        scroll_y,
+        font_px,
+        line_height,
+        char_width,
+        wrap,
+        linebreak,
+        default_fg,
+        font_source,
+        buffer_lines,
+    } = inputs;
+
+    let TextWrap {
+        width: wrap_width,
+        indent_px: wrap_indent_px,
+    } = wrap;
+    let baseline_offset = font_px * DEFAULT_BASELINE_OFFSET_RATIO;
+    let total_buffer_lines = buffer.line_count();
+
+    if line_height <= 0.0 || total_buffer_lines == 0 {
+        metrics.max_content_width = 0.0;
+        return DisplayLayout {
+            line_height,
+            char_width,
+            baseline_offset,
+            default_fg,
+            ..DisplayLayout::default()
+        };
+    }
+
+    let inv = viewport.inverse_scale_factor();
+    let logical = viewport.size() * inv;
+    let text_area_top = viewport.content_inset().min_inset.y * inv;
+    let buf_px = line_height * buffer_lines as f32;
+    let start_pixels = scroll_y - text_area_top - buf_px;
+    let first_visible_display_row = (start_pixels / line_height).floor().max(0.0) as u32;
+    let visible_count = ((logical.y + buf_px * 2.0) / line_height).ceil() as u32;
+    let last_visible_display_row = first_visible_display_row + visible_count;
+
+    let effective_wrap = if matches!(linebreak, LineBreak::NoWrap) {
+        TextWrap::default()
+    } else {
+        wrap
+    };
+    let wrap_budget = ApproxWrapBudget::from_wrap(effective_wrap, char_width);
+
+    let folding_active = hidden.is_some();
+    let (start_buffer_line, mut current_display_row, total_display_rows) =
+        if wrap_budget.is_wrapped() || folding_active {
+            let line_rows = collect_approx_line_rows(buffer, wrap_budget, hidden, styles);
+            let total_rows: u32 = line_rows.iter().map(|e| e.display_rows).sum();
+            let mut disp: u32 = 0;
+            let mut idx = 0usize;
+            while idx < line_rows.len()
+                && disp + line_rows[idx].display_rows <= first_visible_display_row
+            {
+                disp += line_rows[idx].display_rows;
+                idx += 1;
+            }
+            let start = line_rows
+                .get(idx)
+                .map_or(total_buffer_lines, |e| e.buffer_line);
+            (start, disp, total_rows)
+        } else {
+            let start = (first_visible_display_row as usize).min(total_buffer_lines);
+            (start, first_visible_display_row, total_buffer_lines as u32)
+        };
+
+    metrics.max_content_width = 0.0;
+    let mut shaped_lines: Vec<LayoutRow> = Vec::with_capacity(visible_count as usize);
+
+    for buffer_line in start_buffer_line..total_buffer_lines {
+        if !is_buffer_line_visible(hidden, buffer_line) {
+            continue;
+        }
+        if current_display_row > last_visible_display_row {
+            break;
+        }
+        let Ok(buffer_row) = BufferLine::try_from(buffer_line) else {
+            break;
+        };
+
+        let styled: &[FormattedSpan] = styles.and_then(|s| s.get(buffer_row)).unwrap_or(&[]);
+        let line_bg = styled.iter().find_map(|s| s.style.bg);
+
+        let (render_text, runs, virtual_ranges) = if !styled.is_empty() {
+            let mut runs: Vec<StyledRun> = Vec::with_capacity(styled.len());
+            let mut byte_cursor = 0usize;
+            let mut concat = String::new();
+            let mut virtual_ranges: Vec<Range<RowByte>> = Vec::new();
+            for r in styled {
+                let len = r.text.len();
+                if len == 0 {
+                    continue;
+                }
+                concat.push_str(&r.text);
+                let byte_range = RowByte(byte_cursor)..RowByte(byte_cursor + len);
+                runs.push(StyledRun::new(byte_range.clone(), r.style.clone()));
+                if r.is_virtual {
+                    virtual_ranges.push(byte_range);
+                }
+                byte_cursor += len;
+            }
+            (concat, runs, virtual_ranges)
+        } else {
+            let raw = buffer.line(buffer_line).into_owned();
+            (raw, Vec::new(), Vec::new())
+        };
+
+        let shape: Option<Arc<LineShape>> = if let Some((ref mut atlas, ref mut env)) = shaper {
+            let _shape_span = bevy::prelude::info_span!("shape_line").entered();
+            let shape_text = render_text.strip_suffix('\n').unwrap_or(&render_text);
+            Some(atlas.shape_line_with_source(
+                shape_text,
+                font_px,
+                font_source,
+                FontStyleFlags::default(),
+                env,
+            ))
+        } else {
+            None
+        };
+
+        let measured_width = shape
+            .as_ref()
+            .map(|s| s.width)
+            .unwrap_or_else(|| buffer.line_len_chars(buffer_line) as f32 * char_width);
+        if measured_width > metrics.max_content_width {
+            metrics.max_content_width = measured_width;
+        }
+
+        let y_top_for = |display_row: u32| -> f32 {
+            text_area_top - scroll_y + display_row as f32 * line_height
+        };
+
+        let wrap_split = match (wrap_width, shape.as_ref()) {
+            (Some(budget), Some(s)) if s.width > budget => Some(wrap_into_rows_with_indent(
+                &render_text,
+                &runs,
+                &virtual_ranges,
+                s,
+                budget,
+                wrap_indent_px,
+                linebreak,
+            )),
+            _ => None,
+        };
+
+        match wrap_split {
+            Some(rows) if !rows.is_empty() => {
+                let shape_font_size = shape.as_ref().map(|s| s.font_size).unwrap_or(font_px);
+                for (i, row) in rows.into_iter().enumerate() {
+                    if current_display_row > last_visible_display_row {
+                        break;
+                    }
+                    let row_shape = Arc::new(LineShape {
+                        glyphs: row.glyphs,
+                        width: row.width,
+                        font_size: shape_font_size,
+                    });
+                    shaped_lines.push(LayoutRow {
+                        display_row: DisplayRow(current_display_row),
+                        buffer_row,
+                        buffer_byte_offset: row.buffer_byte_offset,
+                        is_wrap_continuation: i > 0,
+                        y_top: y_top_for(current_display_row),
+                        x_offset: if i > 0 { wrap_indent_px } else { 0.0 },
+                        text: row.text,
+                        runs: row.runs,
+                        line_bg,
+                        line_height: None,
+                        shape: Some(row_shape),
+                        virtual_byte_ranges: row.virtual_byte_ranges,
+                    });
+                    current_display_row += 1;
+                }
+            }
+            _ => {
+                shaped_lines.push(LayoutRow {
+                    display_row: DisplayRow(current_display_row),
+                    buffer_row,
+                    buffer_byte_offset: SourceByte::ZERO,
+                    is_wrap_continuation: false,
+                    y_top: y_top_for(current_display_row),
+                    x_offset: 0.0,
+                    text: render_text,
+                    runs,
+                    line_bg,
+                    line_height: None,
+                    shape,
+                    virtual_byte_ranges: virtual_ranges,
+                });
+                current_display_row += 1;
+            }
+        }
+    }
+
+    let visible_rows_start = shaped_lines
+        .first()
+        .map(|l| l.display_row.0)
+        .unwrap_or(current_display_row);
+    let visible_rows_end = current_display_row;
+
+    DisplayLayout {
+        lines: Arc::new(shaped_lines),
+        visible_rows: visible_rows_start..visible_rows_end,
+        total_display_rows,
+        line_height,
+        char_width,
+        baseline_offset,
+        default_fg,
+    }
+}
+
+/// Convert a [`RowByte`] offset in a buffer line into [`SourceByte`] before
+/// storing [`LayoutRow::buffer_byte_offset`].
+fn concat_offset_to_source(concat_byte: RowByte, virtual_ranges: &[Range<RowByte>]) -> SourceByte {
+    let mut source = concat_byte.0;
+    for r in virtual_ranges {
+        if r.end <= concat_byte {
+            source -= r.end.0 - r.start.0;
+        } else if r.start < concat_byte {
+            source -= concat_byte.0 - r.start.0;
+            break;
+        } else {
+            break;
+        }
+    }
+    SourceByte(source)
+}
+
+/// One soft-wrap row's worth of post-shape data, ready to be packaged into a
+/// [`LayoutRow`].
+#[derive(Clone, Debug)]
+pub struct WrapRow {
+    pub text: String,
+    pub runs: Vec<StyledRun>,
+    pub glyphs: Vec<ShapedGlyph>,
+    pub width: f32,
+    /// Byte offset within the **source** buffer line where this row's text starts.
+    pub buffer_byte_offset: SourceByte,
+    /// Virtual byte ranges that fell within this row, rebased to row-local `text`.
+    pub virtual_byte_ranges: Vec<Range<RowByte>>,
+}
+
+/// Split a shaped line into pixel-budgeted rows with continuation indent 0.
+pub fn wrap_into_rows(
+    text: &str,
+    runs: &[StyledRun],
+    virtual_ranges: &[Range<RowByte>],
+    shape: &LineShape,
+    budget: f32,
+    linebreak: LineBreak,
+) -> Vec<WrapRow> {
+    wrap_into_rows_with_indent(text, runs, virtual_ranges, shape, budget, 0.0, linebreak)
+}
+
+/// Split a shaped line into pixel-budgeted rows, subtracting `indent_px` from
+/// continuation row budgets and breaking before a glyph's right edge overflows.
+pub fn wrap_into_rows_with_indent(
+    text: &str,
+    runs: &[StyledRun],
+    virtual_ranges: &[Range<RowByte>],
+    shape: &LineShape,
+    budget: f32,
+    indent_px: f32,
+    linebreak: LineBreak,
+) -> Vec<WrapRow> {
+    if shape.glyphs.is_empty() || text.is_empty() {
+        return Vec::new();
+    }
+
+    let mut rows: Vec<WrapRow> = Vec::new();
+    let mut row_start_idx: usize = 0;
+    let mut row_start_x: f32 = 0.0;
+
+    while row_start_idx < shape.glyphs.len() {
+        let row_origin_x = row_start_x;
+        let row_budget = if rows.is_empty() {
+            budget
+        } else {
+            (budget - indent_px).max(1.0)
+        };
+
+        let mut break_idx = shape.glyphs.len();
+        for (j, _) in shape.glyphs.iter().enumerate().skip(row_start_idx + 1) {
+            let right_edge_x = shape.glyphs.get(j + 1).map_or(shape.width, |next| next.x);
+            if right_edge_x - row_origin_x > row_budget {
+                break_idx = j;
+                break;
+            }
+        }
+
+        let row_byte_start = if row_start_idx == 0 {
+            RowByte::ZERO
+        } else {
+            shape.glyphs[row_start_idx].byte_index
+        };
+
+        if break_idx == shape.glyphs.len() {
+            let row_glyphs: Vec<ShapedGlyph> = shape.glyphs[row_start_idx..]
+                .iter()
+                .map(|g| ShapedGlyph {
+                    x: g.x - row_origin_x,
+                    byte_index: RowByte(g.byte_index.0 - row_byte_start.0),
+                    atlas_entry: g.atlas_entry,
+                })
+                .collect();
+            let sub = row_byte_start..RowByte(text.len());
+            rows.push(WrapRow {
+                text: text[row_byte_start.0..].to_string(),
+                runs: slice_runs(runs, sub.clone()),
+                glyphs: row_glyphs,
+                width: shape.width - row_origin_x,
+                buffer_byte_offset: concat_offset_to_source(row_byte_start, virtual_ranges),
+                virtual_byte_ranges: slice_ranges(virtual_ranges, sub),
+            });
+            break;
+        }
+
+        let mut chosen = break_idx;
+        if !matches!(linebreak, LineBreak::AnyCharacter) {
+            for j in (row_start_idx + 1..break_idx).rev() {
+                let g = &shape.glyphs[j];
+                if let Some(ch) = text[g.byte_index.0..].chars().next()
+                    && (ch == ' ' || ch == '\t')
+                {
+                    chosen = j + 1;
+                    break;
+                }
+            }
+        }
+
+        if chosen <= row_start_idx {
+            chosen = (row_start_idx + 1).min(shape.glyphs.len());
+        }
+
+        if chosen < shape.glyphs.len() {
+            let split_byte = shape.glyphs[chosen].byte_index;
+            if split_byte == shape.glyphs[row_start_idx].byte_index {
+                while chosen < shape.glyphs.len() && shape.glyphs[chosen].byte_index == split_byte {
+                    chosen += 1;
+                }
+            } else if shape.glyphs[chosen - 1].byte_index == split_byte {
+                let mut cluster_start = chosen - 1;
+                while cluster_start > row_start_idx
+                    && shape.glyphs[cluster_start - 1].byte_index == split_byte
+                {
+                    cluster_start -= 1;
+                }
+                if cluster_start > row_start_idx {
+                    chosen = cluster_start;
+                } else {
+                    while chosen < shape.glyphs.len()
+                        && shape.glyphs[chosen].byte_index == split_byte
+                    {
+                        chosen += 1;
+                    }
+                }
+            }
+        }
+
+        let row_byte_end = if chosen < shape.glyphs.len() {
+            shape.glyphs[chosen].byte_index
+        } else {
+            RowByte(text.len())
+        };
+        let row_glyphs: Vec<ShapedGlyph> = shape.glyphs[row_start_idx..chosen]
+            .iter()
+            .map(|g| ShapedGlyph {
+                x: g.x - row_origin_x,
+                byte_index: RowByte(g.byte_index.0 - row_byte_start.0),
+                atlas_entry: g.atlas_entry,
+            })
+            .collect();
+        let sub = row_byte_start..row_byte_end;
+        let row_width = if chosen < shape.glyphs.len() {
+            shape.glyphs[chosen].x - row_origin_x
+        } else {
+            shape.width - row_origin_x
+        };
+        rows.push(WrapRow {
+            text: text[row_byte_start.0..row_byte_end.0].to_string(),
+            runs: slice_runs(runs, sub.clone()),
+            glyphs: row_glyphs,
+            width: row_width,
+            buffer_byte_offset: concat_offset_to_source(row_byte_start, virtual_ranges),
+            virtual_byte_ranges: slice_ranges(virtual_ranges, sub),
+        });
+
+        row_start_idx = chosen;
+        row_start_x = if chosen < shape.glyphs.len() {
+            shape.glyphs[chosen].x
+        } else {
+            shape.width
+        };
+    }
+
+    rows
+}
+
+/// Clip and rebase a slice of [`RowByte`] ranges to a sub-range.
+pub fn slice_ranges(ranges: &[Range<RowByte>], sub: Range<RowByte>) -> Vec<Range<RowByte>> {
+    let mut out = Vec::new();
+    for r in ranges {
+        if r.end <= sub.start || r.start >= sub.end {
+            continue;
+        }
+        let s = r.start.0.max(sub.start.0) - sub.start.0;
+        let e = r.end.0.min(sub.end.0) - sub.start.0;
+        if s < e {
+            out.push(RowByte(s)..RowByte(e));
+        }
+    }
+    out
+}
+
+/// Clip and rebase a slice of [`StyledRun`]s to a [`RowByte`] sub-range.
+pub fn slice_runs(runs: &[StyledRun], range: Range<RowByte>) -> Vec<StyledRun> {
+    let mut out = Vec::new();
+    for run in runs {
+        if run.byte_range.end <= range.start || run.byte_range.start >= range.end {
+            continue;
+        }
+        let s = run.byte_range.start.0.max(range.start.0) - range.start.0;
+        let e = run.byte_range.end.0.min(range.end.0) - range.start.0;
+        if s >= e {
+            continue;
+        }
+        out.push(StyledRun::new(RowByte(s)..RowByte(e), run.style.clone()));
+    }
+    out
+}
+
+/// Approximate display-row count for a buffer line.
+pub fn approx_display_rows_for_line(
+    buffer: &impl TextContent,
+    buffer_line: usize,
+    wrap_chars: Option<usize>,
+) -> Option<u32> {
+    if buffer_line >= buffer.line_count() {
+        return None;
+    }
+    let Some(budget) = wrap_chars else {
+        return Some(1);
+    };
+    let len = buffer.line_len_chars(buffer_line);
+    Some(if len == 0 {
+        1
+    } else {
+        len.div_ceil(budget) as u32
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view::glyph::TextStyle;
+    use bevy::platform::collections::HashMap;
+
+    fn test_font() -> TextFont {
+        TextFont::from_font_size(14.0)
+    }
+
+    fn test_mono() -> MonoCellWidth {
+        MonoCellWidth { px: 8.0 }
+    }
+
+    fn test_line_height() -> f32 {
+        21.0
+    }
+
+    fn test_computed() -> ComputedNode {
+        ComputedNode {
+            size: Vec2::new(800.0, 600.0),
+            inverse_scale_factor: 1.0,
+            ..ComputedNode::default()
+        }
+    }
+
+    fn build(text: &str) -> DisplayLayout {
+        let mut metrics = ContentMetrics::default();
+        let font = test_font();
+        build_display_layout_with_env(
+            &text.to_owned(),
+            LayoutInputs {
+                scroll_y: 0.0,
+                font_px: 14.0,
+                line_height: test_line_height(),
+                char_width: test_mono().px,
+                wrap: TextWrap::default(),
+                linebreak: LineBreak::WordBoundary,
+                default_fg: Color::WHITE,
+                font_source: &font.font,
+                buffer_lines: VIEWPORT_BUFFER_LINES,
+            },
+            &mut metrics,
+            &test_computed(),
+            None,
+            None,
+            None,
+        )
+    }
+
+    fn line_texts(layout: &DisplayLayout) -> Vec<String> {
+        layout.lines.iter().map(|l| l.text.clone()).collect()
+    }
+
+    #[test]
+    fn newline_in_middle_splits_line_in_layout() {
+        let before = build("hello world\nsecond line\nthird line\n");
+        assert_eq!(before.lines.len(), 4);
+        let before_texts = line_texts(&before);
+        assert!(before_texts[0].starts_with("hello world"));
+        assert!(before_texts[1].starts_with("second line"));
+
+        let after = build("hello\n world\nsecond line\nthird line\n");
+        let after_texts = line_texts(&after);
+        assert_eq!(after.lines.len(), 5);
+        assert!(after_texts[0].starts_with("hello"));
+        assert!(!after_texts[0].starts_with("hello world"));
+        assert!(after_texts[1].starts_with(" world"));
+        assert!(after_texts[2].starts_with("second line"));
+    }
+
+    #[test]
+    fn backspace_join_merges_lines_in_layout() {
+        let before = build("hello\nworld\ntail\n");
+        assert_eq!(before.lines.len(), 4);
+
+        let after = build("helloworld\ntail\n");
+        let after_texts = line_texts(&after);
+        assert_eq!(after.lines.len(), 3);
+        assert!(after_texts[0].starts_with("helloworld"));
+        assert!(after_texts[1].starts_with("tail"));
+        assert!(!after_texts.iter().any(|t| t.starts_with("world")));
+    }
+
+    #[test]
+    fn produce_layouts_system_rebuilds_after_buffer_change() {
+        use crate::atlas::{GlyphAtlas, ShapingScratch};
+        use bevy::asset::Assets;
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::image::Image;
+        use bevy::text::{Font, FontAtlasSet, FontCx, LayoutCx, ScaleCx, TextPipeline};
+
+        let mut world = World::new();
+        world.insert_resource(Assets::<Image>::default());
+        world.insert_resource(GlyphAtlas::new());
+        world.insert_resource(ShapingScratch::default());
+        world.insert_resource(Assets::<Font>::default());
+        world.insert_resource(TextPipeline::default());
+        world.insert_resource(FontAtlasSet::default());
+        world.insert_resource(FontCx::default());
+        world.insert_resource(LayoutCx::default());
+        world.insert_resource(ScaleCx::default());
+        world.insert_resource(RemSize::default());
+
+        let entity = world
+            .spawn((
+                InstancedText::<String>::new("hello world\nsecond line\nthird line\n"),
+                test_computed(),
+                test_font(),
+                test_mono(),
+                bevy::text::LineHeight::Px(test_line_height()),
+            ))
+            .id();
+
+        world.run_system_once(produce_layouts::<String>).unwrap();
+        let lines1 = world.get::<DisplayLayout>(entity).unwrap().lines.len();
+        assert_eq!(lines1, 4);
+
+        {
+            let mut buf = world.get_mut::<InstancedText<String>>(entity).unwrap();
+            buf.0 = String::from("hello\n world\nsecond line\nthird line\n");
+        }
+
+        world.run_system_once(produce_layouts::<String>).unwrap();
+        let layout2 = world.get::<DisplayLayout>(entity).unwrap();
+        assert_eq!(layout2.lines.len(), 5);
+        let texts: Vec<&str> = layout2.lines.iter().map(|l| l.text.as_str()).collect();
+        assert!(texts[0].starts_with("hello"));
+        assert!(texts[1].starts_with(" world"));
+    }
+
+    #[test]
+    fn buffer_rows_reindex_after_line_removal() {
+        let before = build("a\nb\nc\nd\ne\n");
+        let before_rows: Vec<u32> = before.lines.iter().map(|l| l.buffer_row.0).collect();
+        assert_eq!(before_rows, vec![0, 1, 2, 3, 4, 5]);
+
+        let after = build("a\nb\nd\ne\n");
+        let after_rows: Vec<u32> = after.lines.iter().map(|l| l.buffer_row.0).collect();
+        let after_texts = line_texts(&after);
+        assert_eq!(after.lines.len(), 5);
+        assert_eq!(after_rows, vec![0, 1, 2, 3, 4]);
+        assert!(after_texts[2].starts_with('d'));
+    }
+
+    #[test]
+    fn slice_ranges_clips_and_rebases() {
+        let ranges = vec![
+            RowByte(2)..RowByte(5),
+            RowByte(8)..RowByte(12),
+            RowByte(14)..RowByte(16),
+        ];
+        let out = slice_ranges(&ranges, RowByte(4)..RowByte(14));
+        assert_eq!(out, vec![RowByte(0)..RowByte(1), RowByte(4)..RowByte(8)]);
+    }
+
+    fn build_with_styles(
+        buffer_text: &str,
+        by_line: HashMap<BufferLine, Vec<FormattedSpan>>,
+    ) -> DisplayLayout {
+        let styles = LineStyles::new(by_line);
+        let mut metrics = ContentMetrics::default();
+        let font = test_font();
+        build_display_layout_with_env(
+            &buffer_text.to_owned(),
+            LayoutInputs {
+                scroll_y: 0.0,
+                font_px: 14.0,
+                line_height: test_line_height(),
+                char_width: test_mono().px,
+                wrap: TextWrap::default(),
+                linebreak: LineBreak::WordBoundary,
+                default_fg: Color::WHITE,
+                font_source: &font.font,
+                buffer_lines: VIEWPORT_BUFFER_LINES,
+            },
+            &mut metrics,
+            &test_computed(),
+            None,
+            Some(&styles),
+            None,
+        )
+    }
+
+    fn span(text: &str, virtual_: bool) -> FormattedSpan {
+        if virtual_ {
+            FormattedSpan::virtual_inline(text, TextStyle::fg(Color::WHITE))
+        } else {
+            FormattedSpan::new(text, TextStyle::fg(Color::WHITE))
+        }
+    }
+
+    #[test]
+    fn virtual_span_recorded_in_layout_row() {
+        let mut by_line = HashMap::new();
+        by_line.insert(
+            BufferLine(0),
+            vec![
+                span("fn foo(", false),
+                span("[: i32 v]", true),
+                span(")xy", false),
+            ],
+        );
+        let layout = build_with_styles("fn foo()xy\n", by_line);
+        let row = &layout.lines[0];
+
+        assert_eq!(row.text, "fn foo([: i32 v])xy");
+        assert_eq!(row.virtual_byte_ranges, vec![RowByte(7)..RowByte(16)]);
+        assert_eq!(row.runs.len(), 3);
+        assert_eq!(row.runs[0].byte_range, RowByte(0)..RowByte(7));
+        assert_eq!(row.runs[1].byte_range, RowByte(7)..RowByte(16));
+        assert_eq!(row.runs[2].byte_range, RowByte(16)..RowByte(19));
+    }
+
+    #[test]
+    fn no_virtuals_means_empty_ranges() {
+        let mut by_line = HashMap::new();
+        by_line.insert(
+            BufferLine(0),
+            vec![span("hello", false), span(" world", false)],
+        );
+        let layout = build_with_styles("hello world\n", by_line);
+        assert!(layout.lines[0].virtual_byte_ranges.is_empty());
+    }
+
+    #[test]
+    fn x_at_byte_past_virtual_lands_past_it() {
+        let mut by_line = HashMap::new();
+        by_line.insert(
+            BufferLine(0),
+            vec![span("ab", false), span("XX", true), span("cd", false)],
+        );
+        let layout = build_with_styles("abcd\n", by_line);
+
+        let x_at_source_2 = layout.x_at_byte(0u32, SourceByte(2)).unwrap();
+        let x_at_source_0 = layout.x_at_byte(0u32, SourceByte(0)).unwrap();
+        assert_eq!(x_at_source_0, 0.0);
+        assert!((x_at_source_2 - 32.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn x_after_source_range_excludes_trailing_virtual() {
+        let mut by_line = HashMap::new();
+        by_line.insert(
+            BufferLine(0),
+            vec![
+                span("a", false),
+                span("b", false),
+                span("XX", true),
+                span("c", false),
+            ],
+        );
+        let layout = build_with_styles("abc\n", by_line);
+
+        let x_start = layout.x_at_byte(0u32, SourceByte(1)).unwrap();
+        let x_end = layout
+            .x_after_source_range(0u32, SourceByte(1), SourceByte(2))
+            .unwrap();
+        let x_end_naive = layout.x_at_byte(0u32, SourceByte(2)).unwrap();
+
+        assert!((x_start - 8.0).abs() < 0.01);
+        assert!((x_end - 16.0).abs() < 0.01);
+        assert!((x_end_naive - 32.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn visible_buffer_range_keeps_partially_scrolled_wrapped_line() {
+        let buf = format!("{}\nshort", "a".repeat(80));
+        let range = visible_buffer_range(
+            &buf,
+            ViewportScroll {
+                scroll_y: 200.0,
+                viewport_height: 100.0,
+                text_area_top: 0.0,
+                line_height: 20.0,
+                char_width: 10.0,
+            },
+            TextWrap {
+                width: Some(100.0),
+                indent_px: 0.0,
+            },
+            None,
+        );
+        assert_eq!(range.start, 0);
+    }
+
+    #[test]
+    fn wrap_into_rows_tracks_source_byte_offset_past_virtual_spans() {
+        use crate::atlas::{GlyphAtlasEntry, GlyphInfo, UvRect};
+        let entry = GlyphAtlasEntry {
+            texture: bevy::asset::AssetId::default(),
+            info: GlyphInfo {
+                uv: UvRect::default(),
+                size: Vec2::ZERO,
+                offset: Vec2::ZERO,
+            },
+        };
+        let text = "a[XX]bc";
+        let glyphs: Vec<ShapedGlyph> = text
+            .char_indices()
+            .enumerate()
+            .map(|(i, (bi, _))| ShapedGlyph {
+                x: i as f32 * 10.0,
+                byte_index: RowByte(bi),
+                atlas_entry: entry,
+            })
+            .collect();
+        let shape = LineShape {
+            glyphs,
+            width: 70.0,
+            font_size: 16.0,
+        };
+        let rows = wrap_into_rows_with_indent(
+            text,
+            &[],
+            core::slice::from_ref(&(RowByte(1)..RowByte(5))),
+            &shape,
+            55.0,
+            0.0,
+            LineBreak::AnyCharacter,
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].text, "bc");
+        assert_eq!(rows[1].buffer_byte_offset, SourceByte(1));
+    }
+}

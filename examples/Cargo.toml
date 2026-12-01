@@ -3,7 +3,7 @@ name = "examples"
 version = "0.0.0"
 edition = "2024"
 publish = false
-description = "Examples for bevy_instanced_text and bevy_instanced_text_interaction."
+description = "Examples for bevy_instanced_text."
 
 [dependencies]
 bevy = { version = "0.20", default-features = false, features = [
@@ -18,16 +18,17 @@ bevy = { version = "0.20", default-features = false, features = [
     "bevy_mesh",
     "bevy_camera",
     "bevy_input_focus",
-    "bevy_picking",
     "bevy_ui",
     "bevy_window",
     "bevy_winit",
+    "x11",
+    "wayland",
     "bevy_log",
+    "ui_picking",
     "multi_threaded",
 ] }
 
-bevy_instanced_text = { path = "../crates/bevy_instanced_text" }
-bevy_instanced_text_interaction = { path = "../crates/bevy_instanced_text_interaction", features = ["system_clipboard"] }
+bevy_instanced_text = { path = "../crates/bevy_instanced_text", features = ["system_clipboard"] }
 
 [[example]]
 name = "text_view"

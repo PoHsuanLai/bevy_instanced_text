@@ -35,7 +35,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libudev-dev libasound2-dev libwayland-dev libxkbcommon-dev
       - run: cargo test --workspace --all-features
-      - run: cargo test --no-default-features -p bevy_instanced_text_interaction
+      - run: cargo test --no-default-features -p bevy_instanced_text_core
+      - run: cargo test --no-default-features -p bevy_instanced_text_widgets
+      - run: cargo check --no-default-features -p bevy_instanced_text
 
   doc:
     name: Docs
@@ -51,7 +53,7 @@ jobs:
       - name: Check rustdoc
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --no-deps -p bevy_instanced_text -p bevy_instanced_text_interaction --all-features
+        run: cargo doc --no-deps --workspace --all-features
 
   clippy:
     name: Clippy
@@ -67,6 +69,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libudev-dev libasound2-dev libwayland-dev libxkbcommon-dev
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Core must not pull in the render stack
+        run: |
+          if cargo tree -p bevy_instanced_text_core -e features | grep -E 'bevy_render|bevy_core_pipeline|bevy_ui_render'; then
+            echo "core depends on the render stack"; exit 1
+          fi
 
   fmt:
     name: Format

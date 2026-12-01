@@ -9,9 +9,6 @@
 
 use bevy::prelude::*;
 use bevy_instanced_text::prelude::*;
-use bevy_instanced_text_interaction::{
-    CharOffset, InstancedTextInteractionPlugin, SelectionHighlight, SelectionState,
-};
 
 fn main() {
     App::new()
@@ -24,7 +21,7 @@ fn main() {
             ..default()
         }))
         .add_plugins(InstancedTextPlugins)
-        .add_plugins(InstancedTextInteractionPlugin::<String>::default())
+        .add_plugins(InstancedTextWidgetsPlugin::<String>::default())
         .init_resource::<SelectedObject>()
         .init_resource::<InspectorLog>()
         .add_systems(Startup, setup_camera)
@@ -215,7 +212,8 @@ fn setup_ui(mut commands: Commands, asset_server: Res<AssetServer>, mut log: Res
                 right.spawn((
                     InstancedText::<String>::new(props_text),
                     props_styles,
-                    SelectionHighlight,
+                    SelectionHighlight::default(),
+                    selection_style(),
                     TextFont::from_font_size(font_size).with_font(font.clone()),
                     MonoCellWidth::from_font_size(font_size),
                     TextColor(Color::srgb(0.82, 0.82, 0.82)),
@@ -247,7 +245,8 @@ fn setup_ui(mut commands: Commands, asset_server: Res<AssetServer>, mut log: Res
                         "[00:00:00] Inspector started\n[00:00:00] Scene loaded: 5 objects",
                     ),
                     LineStyles::default(),
-                    SelectionHighlight,
+                    SelectionHighlight::default(),
+                    selection_style(),
                     TextFont::from_font_size(font_size).with_font(font.clone()),
                     MonoCellWidth::from_font_size(font_size),
                     TextColor(Color::srgb(0.6, 0.7, 0.6)),
@@ -352,7 +351,11 @@ fn on_sidebar_press(
     let Some(metrics) = row_metrics.get(entity) else {
         return;
     };
-    if let Some(row) = metrics.pick_row_from_hit(&trigger.event().hit)
+    if let Some(row) = trigger
+        .event()
+        .hit
+        .position
+        .and_then(|p| metrics.pick_row_from_normalized(p.truncate()))
         && row.as_usize() < OBJECTS.len()
     {
         selected.0 = row.as_usize();
@@ -439,5 +442,17 @@ fn tick_log_panel(
         let content_h = (computed.size().y - inset.min_inset.y - inset.max_inset.y).max(0.0) * inv;
         let total_content_h = log.lines.len() as f32 * layout.line_height;
         scroll.y = (total_content_h - content_h).max(0.0);
+    }
+}
+
+/// Bevy's `TextCursorStyle` drives the selection look: the focused pane uses
+/// `selection_color`; click the other pane and the first keeps its selection in
+/// the dimmer `unfocused_selection_color`. Corners round by `selection_radius`.
+fn selection_style() -> bevy::text::TextCursorStyle {
+    bevy::text::TextCursorStyle {
+        selection_color: Color::srgba(0.26, 0.48, 0.92, 0.45),
+        unfocused_selection_color: Color::srgba(0.55, 0.55, 0.6, 0.25),
+        selection_radius: 0.3,
+        ..default()
     }
 }
