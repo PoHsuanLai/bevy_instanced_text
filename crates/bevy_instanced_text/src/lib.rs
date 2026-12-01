@@ -25,6 +25,39 @@
 //! of laid-out rows — and renders it. Hosts needing pixel-accurate hit-testing or
 //! overlay placement read `DisplayLayout` and [`RowMetricsParam`] / [`BufferAnchorParam`].
 //!
+//! ## Multiple cameras
+//!
+//! Text views follow standard Bevy UI camera routing: a view renders through
+//! its resolved `ComputedUiTargetCamera`. For split-pane layouts, give each
+//! camera a `Camera::viewport` and tag each UI root with `UiTargetCamera`:
+//!
+//! ```rust,no_run
+//! # use bevy::prelude::*;
+//! # use bevy::camera::Viewport;
+//! # use bevy_instanced_text::prelude::*;
+//! # fn setup(mut commands: Commands) {
+//! let left = commands
+//!     .spawn((
+//!         Camera2d,
+//!         Camera {
+//!             viewport: Some(Viewport {
+//!                 physical_position: UVec2::ZERO,
+//!                 physical_size: UVec2::new(640, 720),
+//!                 ..default()
+//!             }),
+//!             ..default()
+//!         },
+//!     ))
+//!     .id();
+//!
+//! commands.spawn((
+//!     InstancedText::<String>::new("left pane"),
+//!     Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
+//!     UiTargetCamera(left),
+//! ));
+//! # }
+//! ```
+//!
 //! ## Quick start
 //!
 //! ```rust,no_run

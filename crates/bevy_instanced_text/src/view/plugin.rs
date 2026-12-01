@@ -269,11 +269,10 @@ pub(crate) fn sync_text_views(
             target_camera: row.target_cam.as_ref().and_then(|c| c.get()),
             sub_order: 0.0,
         };
-        let target_inherited = if row.inherited_vis.get() {
-            InheritedVisibility::VISIBLE
-        } else {
-            InheritedVisibility::HIDDEN
-        };
+        // Batches are linked via `BatchOf`, not `ChildOf`, so Bevy's visibility
+        // propagation treats them as roots. Mirror the view's resolved visibility
+        // explicitly: `Visibility::Inherited` on a root would resolve to visible.
+        let target_visibility = BatchVisibility::from_view(row.inherited_vis.get());
 
         let existing_for_layer = |target_layer: ManagedBatchLayer| -> Vec<(Entity, BatchDrawData)> {
             let Some(batches) = row.batches else {
@@ -303,8 +302,8 @@ pub(crate) fn sync_text_views(
                                 sub_order: existing_dd.sub_order,
                                 ..base_draw_data
                             },
-                            Visibility::Inherited,
-                            target_inherited,
+                            target_visibility.visibility,
+                            target_visibility.inherited,
                         ));
                     }
                 }
@@ -335,7 +334,14 @@ pub(crate) fn sync_text_views(
                 &existing_for_layer(ManagedBatchLayer::UserUnderlay),
                 prepared,
                 base_draw_data,
-                target_inherited,
+                target_visibility,
+            );
+        } else if draw_data_dirty {
+            update_layer_draw_data(
+                &mut commands,
+                &existing_for_layer(ManagedBatchLayer::UserUnderlay),
+                base_draw_data,
+                target_visibility,
             );
         }
 
@@ -398,14 +404,14 @@ pub(crate) fn sync_text_views(
                 &existing_for_layer(ManagedBatchLayer::LayoutText),
                 prepared,
                 base_draw_data,
-                target_inherited,
+                target_visibility,
             );
         } else if draw_data_dirty {
             update_layer_draw_data(
                 &mut commands,
                 &existing_for_layer(ManagedBatchLayer::LayoutText),
                 base_draw_data,
-                target_inherited,
+                target_visibility,
             );
         }
 
@@ -428,15 +434,38 @@ pub(crate) fn sync_text_views(
                 &existing_for_layer(ManagedBatchLayer::UserOverlay),
                 prepared,
                 base_draw_data,
-                target_inherited,
+                target_visibility,
             );
         } else if draw_data_dirty {
             update_layer_draw_data(
                 &mut commands,
                 &existing_for_layer(ManagedBatchLayer::UserOverlay),
                 base_draw_data,
-                target_inherited,
+                target_visibility,
             );
+        }
+    }
+}
+
+/// Visibility components written onto every managed batch of a text view.
+#[derive(Clone, Copy)]
+struct BatchVisibility {
+    visibility: Visibility,
+    inherited: InheritedVisibility,
+}
+
+impl BatchVisibility {
+    fn from_view(visible: bool) -> Self {
+        if visible {
+            Self {
+                visibility: Visibility::Visible,
+                inherited: InheritedVisibility::VISIBLE,
+            }
+        } else {
+            Self {
+                visibility: Visibility::Hidden,
+                inherited: InheritedVisibility::HIDDEN,
+            }
         }
     }
 }
@@ -445,7 +474,7 @@ fn update_layer_draw_data(
     commands: &mut Commands,
     existing: &[(Entity, BatchDrawData)],
     base_draw_data: BatchDrawData,
-    target_inherited: InheritedVisibility,
+    target_visibility: BatchVisibility,
 ) {
     for &(entity, existing_dd) in existing {
         commands.entity(entity).insert((
@@ -453,8 +482,8 @@ fn update_layer_draw_data(
                 sub_order: existing_dd.sub_order,
                 ..base_draw_data
             },
-            Visibility::Inherited,
-            target_inherited,
+            target_visibility.visibility,
+            target_visibility.inherited,
         ));
     }
 }
@@ -466,7 +495,7 @@ fn sync_layer_batches(
     existing: &[(Entity, BatchDrawData)],
     prepared: Vec<PreparedBatch>,
     base_draw_data: BatchDrawData,
-    target_inherited: InheritedVisibility,
+    target_visibility: BatchVisibility,
 ) {
     const SUB_ORDER_STEP: f32 = 0.0001;
     let base_sub = layer.base_sub_order();
@@ -486,8 +515,8 @@ fn sync_layer_batches(
             commands.entity(existing_e).insert((
                 batch_comp,
                 draw_data,
-                Visibility::Inherited,
-                target_inherited,
+                target_visibility.visibility,
+                target_visibility.inherited,
             ));
         } else {
             commands.spawn((
@@ -495,8 +524,8 @@ fn sync_layer_batches(
                 draw_data,
                 layer,
                 Name::new("TextViewBatch"),
-                Visibility::Inherited,
-                target_inherited,
+                target_visibility.visibility,
+                target_visibility.inherited,
                 BatchOf(tv_entity),
             ));
         }
@@ -619,6 +648,20 @@ fn resolve_calculated_clip(clip: Option<&CalculatedClip>) -> Option<Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Batches are `BatchOf` roots, so Bevy's visibility propagation recomputes
+    /// their `InheritedVisibility` from `Visibility` alone. A hidden view must
+    /// therefore write an explicit `Visibility::Hidden`, never `Inherited`.
+    #[test]
+    fn batch_visibility_is_explicit_for_parentless_batches() {
+        let hidden = BatchVisibility::from_view(false);
+        assert_eq!(hidden.visibility, Visibility::Hidden);
+        assert_eq!(hidden.inherited, InheritedVisibility::HIDDEN);
+
+        let shown = BatchVisibility::from_view(true);
+        assert_eq!(shown.visibility, Visibility::Visible);
+        assert_eq!(shown.inherited, InheritedVisibility::VISIBLE);
+    }
 
     #[test]
     fn resolve_calculated_clip_handles_rects_and_fully_clipped() {

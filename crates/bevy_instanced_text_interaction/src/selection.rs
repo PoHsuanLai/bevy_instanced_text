@@ -44,7 +44,7 @@ impl Selection {
         let offset = offset.into();
         Self {
             head: Anchor::at(offset),
-            anchor: Anchor::at_right(offset),
+            anchor: Anchor::at(offset),
             mode: SelectionMode::Simple,
             id: SelectionId(SELECTION_ID_COUNTER.fetch_add(1, Ordering::Relaxed)),
         }
@@ -583,6 +583,14 @@ impl SelectionCollection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_stays_collapsed_after_insert_at_cursor() {
+        let mut sel = Selection::cursor(5usize);
+        sel.adjust(&TextEdit::insert(5usize, 3));
+        assert!(sel.is_cursor());
+        assert!(!sel.has_selection());
+    }
 
     #[test]
     fn semantic_expansion_grabs_word() {

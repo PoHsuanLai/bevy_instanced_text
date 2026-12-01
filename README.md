@@ -137,7 +137,7 @@ Under the hood `LineStyles` is a flat `bevy::platform::collections::HashMap<Buff
 
 **2. You add the plugin and a `Camera2d`.**
 
-Glyphs render as GPU instances through a `Camera2d`. A single `Camera2d` covers a full-window view; split-pane setups give each camera a `Camera::viewport` and tag UI containers or views with `UiTargetCamera` (see the [crate docs](crates/bevy_instanced_text/src/lib.rs) for the multi-camera recipe).
+Glyphs render as GPU instances through a `Camera2d`. A single `Camera2d` covers a full-window view; split-pane setups give each camera a `Camera::viewport` and tag UI containers or views with `UiTargetCamera` (see the "Multiple cameras" section of the [crate docs](crates/bevy_instanced_text/src/lib.rs)).
 
 For interactive text selection and clipboard copy (via Bevy's `bevy::clipboard::Clipboard`), add `InstancedTextInteractionPlugin::<T>::default()`, enable the `system_clipboard` feature for OS clipboard access, and tag interactive views with `SelectableText` (or `SelectionHighlight` to automatically render selection backgrounds). Plain `InstancedText<T>` nodes support wheel scrolling without stealing keyboard focus on click.
 
