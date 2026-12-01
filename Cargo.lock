@@ -1121,6 +1121,7 @@ dependencies = [
  "bitflags 2.11.1",
  "bytemuck",
  "parley",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -1130,6 +1131,7 @@ dependencies = [
  "bevy",
  "bevy_instanced_text",
  "serde",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

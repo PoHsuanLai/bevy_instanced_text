@@ -1,169 +1,137 @@
-//! `TextContent` trait, generic `InstancedText<T>`, and content metrics.
-//!
-//! Scroll state is `bevy::ui::ScrollPosition` — read it directly from the
-//! same entity. The engine performs no animation; hosts that want smooth
-//! scroll write `ScrollPosition` themselves.
+//! Generic text state component ([`InstancedText<T>`]) and buffer abstraction ([`TextContent`]).
 
 use std::borrow::Cow;
 use std::ops::{Deref, DerefMut, Range};
 
-use bevy::picking::Pickable;
 use bevy::prelude::*;
-use bevy::text::{
-    LineHeight as BevyLineHeight, TextBackgroundColor, TextColor, TextFont, TextLayout,
-};
-use bevy::ui::Node;
+use bevy::text::{LineHeight as BevyLineHeight, TextColor, TextFont, TextLayout};
 
-use super::font::{MonoCellWidth, MonoFontFaces};
+use super::font::MonoCellWidth;
 use super::overlay::{TextOverlays, TextUnderlays};
-use super::pipeline::DisplayLayout;
 
-/// Minimum interface the layout engine and picking observers need from a
-/// text buffer.
-///
-/// Implement this on any type to use it as the backing store for an
-/// [`InstancedText`]. The engine calls the three required methods during
-/// layout; the five default-implemented methods support hit-testing,
-/// contiguous fast paths, and selection. A rope-backed type should override the
-/// defaults for O(log n) indexing.
+/// Read-only buffer contract between [`InstancedText<T>`] and the layout /
+/// interaction crates. Implement for ropes, gap buffers, or terminal grids.
 pub trait TextContent: Send + Sync + 'static {
-    /// Total number of lines, including a trailing empty line when the
-    /// content ends with `\n` (matching ropey's `len_lines()` convention).
     fn line_count(&self) -> usize;
-    /// Text of line `i` (0-based), including its trailing `\n` if present.
+
+    /// Line `i` including trailing `\n` if any. Out-of-bounds returns `""`.
     fn line(&self, i: usize) -> Cow<'_, str>;
-    /// Character count of line `i`, excluding the trailing `\n`.
-    fn line_len_chars(&self, i: usize) -> usize;
 
-    /// The whole buffer as one `&str`, when it is stored contiguously.
+    /// Total number of Unicode scalar values (`char`s) in the document.
     ///
-    /// Lets whole-buffer passes walk the text once rather than calling
-    /// [`line`](Self::line) per index, which is O(i) for contiguous types and
-    /// quadratic over a full scan. Chunked types (ropes, grids) return `None`.
-    fn as_contiguous_str(&self) -> Option<&str> {
-        None
-    }
-
-    /// Total character count across all lines (including trailing `\n` chars).
+    /// Default iterates lines; O(N) on `String`. Override with O(1) on ropes.
     fn char_count(&self) -> usize {
-        if let Some(body) = self.as_contiguous_str() {
-            return body.chars().count();
+        if let Some(s) = self.as_contiguous_str() {
+            return s.chars().count();
         }
         (0..self.line_count())
             .map(|i| self.line(i).chars().count())
             .sum()
     }
 
-    /// Char offset where line `line` begins. `line == line_count()` returns
-    /// the total char count (one-past-the-end convention).
-    fn line_to_char(&self, line: usize) -> usize {
-        if let Some(body) = self.as_contiguous_str() {
-            if line == 0 {
-                return 0;
-            }
-            let bytes = body.as_bytes();
-            let mut start = 0usize;
-            for _ in 0..line {
-                match memchr(b'\n', &bytes[start..]) {
-                    Some(p) => start += p + 1,
-                    None => return body.chars().count(),
-                }
-            }
-            return body[..start].chars().count();
-        }
-        let n = self.line_count();
-        let upper = line.min(n);
-        (0..upper).map(|i| self.line(i).chars().count()).sum()
-    }
-
-    /// Line that contains char offset `ch`. Returns the last line index
-    /// when `ch >= char_count()`.
-    fn char_to_line(&self, ch: usize) -> usize {
-        if let Some(body) = self.as_contiguous_str() {
-            if body.is_empty() || ch == 0 {
-                return 0;
-            }
-            let mut line_idx = 0usize;
-            for (ci, c) in body.chars().enumerate() {
-                if ci >= ch {
+    /// Zero-based line containing `char_index` (clamped to `char_count()`).
+    ///
+    /// Default walks lines; O(N). Override with O(log N) on ropes.
+    fn char_to_line(&self, char_index: usize) -> usize {
+        if let Some(s) = self.as_contiguous_str() {
+            let mut seen = 0usize;
+            for (line_idx, seg) in s.split('\n').enumerate() {
+                let seg_chars = seg.chars().count();
+                if char_index <= seen + seg_chars {
                     return line_idx;
                 }
-                if c == '\n' {
-                    line_idx += 1;
-                }
+                seen += seg_chars + 1;
             }
-            return line_idx;
+            return self.line_count().saturating_sub(1);
         }
-        let mut acc = 0usize;
         let n = self.line_count();
+        let mut seen = 0usize;
         for i in 0..n {
             let len = self.line(i).chars().count();
-            if ch < acc + len {
+            if char_index < seen + len || i + 1 == n {
                 return i;
             }
-            acc += len;
+            seen += len;
         }
         n.saturating_sub(1)
     }
 
-    /// Char range as a string. Uses O(N) single-pass slicing when backed by a
-    /// contiguous `&str`, or walks lines otherwise. Rope implementations should
-    /// override.
-    fn slice_chars(&self, range: Range<usize>) -> Cow<'_, str> {
-        if let Some(body) = self.as_contiguous_str() {
-            let start = range.start;
-            let end = range.end;
-            if start >= end {
-                return Cow::Borrowed("");
-            }
-            let mut byte_start = body.len();
-            let mut byte_end = body.len();
-            for (ci, (bi, _)) in body.char_indices().enumerate() {
-                if ci == start {
-                    byte_start = bi;
+    /// Starting `char` index of `line_index` (clamped to `line_count()`).
+    ///
+    /// Default sums preceding lines; O(N). Override with O(log N) on ropes.
+    fn line_to_char(&self, line_index: usize) -> usize {
+        let clamped = line_index.min(self.line_count());
+        if let Some(s) = self.as_contiguous_str() {
+            let mut seen = 0usize;
+            for (i, seg) in s.split('\n').enumerate() {
+                if i == clamped {
+                    return seen;
                 }
-                if ci == end {
-                    byte_end = bi;
-                    break;
-                }
+                seen += seg.chars().count() + 1;
             }
-            return if byte_start >= byte_end {
-                Cow::Borrowed("")
-            } else {
-                Cow::Borrowed(&body[byte_start..byte_end])
-            };
+            return seen;
         }
-        let total = self.char_count();
-        let start = range.start.min(total);
-        let end = range.end.min(total).max(start);
-        if start == end {
-            return Cow::Owned(String::new());
+        (0..clamped).map(|i| self.line(i).chars().count()).sum()
+    }
+
+    /// Length of `line_index` in `char`s, excluding trailing `\r`/`\n`.
+    ///
+    /// Default counts chars on `self.line(line_index)`; override on ropes for O(log N).
+    fn line_len_chars(&self, line_index: usize) -> usize {
+        let l = self.line(line_index);
+        let stripped = l.strip_suffix('\n').unwrap_or(&l);
+        stripped
+            .strip_suffix('\r')
+            .unwrap_or(stripped)
+            .chars()
+            .count()
+    }
+
+    /// Extract a range of `char`s as a owned `String`.
+    ///
+    /// Default iterates `line_index`; override on ropes for O(log N + M).
+    fn slice_chars(&self, range: Range<usize>) -> String {
+        if range.start >= range.end {
+            return String::new();
         }
-        let mut out = String::with_capacity(end - start);
-        let mut acc = 0usize;
-        for i in 0..self.line_count() {
-            let line = self.line(i);
-            let len = line.chars().count();
-            let line_end = acc + len;
-            if line_end <= start {
-                acc = line_end;
-                continue;
-            }
-            if acc >= end {
+        if let Some(s) = self.as_contiguous_str() {
+            return s
+                .chars()
+                .skip(range.start)
+                .take(range.end - range.start)
+                .collect();
+        }
+        let mut out = String::new();
+        let start_line = self.char_to_line(range.start);
+        let mut cursor = self.line_to_char(start_line);
+        for i in start_line..self.line_count() {
+            if cursor >= range.end {
                 break;
             }
-            let local_start = start.saturating_sub(acc);
-            let local_end = (end - acc).min(len);
-            out.extend(line.chars().skip(local_start).take(local_end - local_start));
-            acc = line_end;
+            let line = self.line(i);
+            for ch in line.chars() {
+                if cursor >= range.end {
+                    break;
+                }
+                if cursor >= range.start {
+                    out.push(ch);
+                }
+                cursor += 1;
+            }
         }
-        Cow::Owned(out)
+        out
+    }
+
+    /// Full document text when backed by contiguous UTF-8 memory.
+    ///
+    /// Allows callers (O(L) line-width scans, contiguous regex) to avoid per-line
+    /// `Cow` allocations. Non-contiguous ropes return `None`.
+    fn as_contiguous_str(&self) -> Option<&str> {
+        None
     }
 }
 
-/// Compute `line(i)` for a `&str` body following the ropey convention:
-/// the slice **includes its trailing `\n`** when one is present. The final
-/// virtual empty line after a trailing newline is reported as `""`.
+/// Byte slice for line `i` (with trailing `\n`) within contiguous UTF-8 text.
 fn line_slice(body: &str, i: usize) -> &str {
     let bytes = body.as_bytes();
     let mut start = 0usize;
@@ -183,13 +151,11 @@ fn line_slice(body: &str, i: usize) -> &str {
     &body[start..end]
 }
 
-/// Byte-wise `\n` search. Faster than `str::find('\n')` (`CharSearcher`) on hot paths.
+#[inline]
 fn memchr(needle: u8, haystack: &[u8]) -> Option<usize> {
     haystack.iter().position(|&b| b == needle)
 }
 
-/// Count lines in a `&str` using the ropey convention: a trailing `\n` adds
-/// a virtual empty line, and an empty string has one line.
 fn line_count_of(body: &str) -> usize {
     if body.is_empty() {
         return 1;
@@ -213,7 +179,11 @@ impl TextContent for String {
     fn line_len_chars(&self, i: usize) -> usize {
         let l = line_slice(self, i);
         let stripped = l.strip_suffix('\n').unwrap_or(l);
-        stripped.chars().count()
+        stripped
+            .strip_suffix('\r')
+            .unwrap_or(stripped)
+            .chars()
+            .count()
     }
 }
 
@@ -223,9 +193,9 @@ impl TextContent for String {
 ///
 /// Spawning this component automatically inserts the required Bevy UI and
 /// renderer components (`Node`, `Pickable`, `TextFont`, `TextColor`,
-/// `TextLayout`, `TextBackgroundColor`, `LineHeight`, `MonoFontFaces`,
-/// `MonoCellWidth`, `ContentMetrics`, `DisplayLayout`, `TextUnderlays`,
-/// `TextOverlays`).
+/// `TextLayout`, `LineHeight`, `MonoCellWidth`, `ContentMetrics`,
+/// `TextUnderlays`, `TextOverlays`). [`DisplayLayout`](super::display_layout::DisplayLayout)
+/// is inserted on the first [`produce_layouts`](super::layout_produce::produce_layouts) pass.
 #[derive(Component)]
 #[require(
     Node,
@@ -233,12 +203,9 @@ impl TextContent for String {
     TextFont,
     TextColor,
     TextLayout,
-    TextBackgroundColor,
     BevyLineHeight = BevyLineHeight::RelativeToFont(1.5),
-    MonoFontFaces,
     MonoCellWidth,
     ContentMetrics,
-    DisplayLayout,
     TextUnderlays,
     TextOverlays,
 )]
@@ -298,7 +265,10 @@ mod tests {
         assert_eq!(s.char_to_line(0), 0);
         assert_eq!(s.char_to_line(7), 0);
         assert_eq!(s.char_to_line(8), 1);
+        assert_eq!(s.char_to_line(14), 1);
+        assert_eq!(s.line_len_chars(0), 7);
+        assert_eq!(s.line_len_chars(1), 6);
+        assert_eq!(s.line_len_chars(2), 0);
         assert_eq!(s.slice_chars(2..10), "alpha\n→ ");
-        assert_eq!(s.slice_chars(10..10), "");
     }
 }

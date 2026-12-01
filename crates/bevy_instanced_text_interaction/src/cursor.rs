@@ -1,44 +1,34 @@
-//! Cursor appearance + caret/blink helpers.
+//! Cursor appearance, typed blink state machine, and caret overlay helpers.
+
+use core::time::Duration;
 
 use bevy::prelude::*;
-use bevy_instanced_text::{CornerRadii, RectOverlay, RowVertical};
+use bevy_instanced_text::{CornerRadii, DisplayRow, RowRect, RowSpanX, RowVertical};
 use serde::{Deserialize, Serialize};
 
-use crate::key_repeat::KeyRepeatSettings;
-
-/// Per-entity cursor appearance + key-repeat timing.
-///
-/// ```rust,ignore
-/// commands.spawn((
-///     TextEditor,
-///     CursorSettings { blink_rate: 0.0, ..default() },
-/// ));
-/// ```
-#[derive(Clone, Debug, Component, Serialize, Deserialize, Reflect)]
+/// Per-entity cursor appearance configuration.
+#[derive(Clone, Copy, Debug, Component, Serialize, Deserialize, Reflect)]
 #[reflect(Component, Default, Debug)]
 pub struct CursorSettings {
     pub style: CursorStyle,
-    /// In pixels; for `Line` / `Block` widths.
+    /// Width in logical pixels for vertical/block carets.
     pub width: f32,
-    /// Fraction of line height for `Line` / `Block` carets (ignored by `Underline`
-    /// and `UnderlineThin`).
+    /// Fraction of row band height for `Line` / `Block` carets.
     pub height_multiplier: f32,
-    /// Blink cycles per second; `<= 0.0` disables blinking.
-    pub blink_rate: f32,
-    /// Seconds the caret stays solid after cursor movement before blinking resumes.
-    pub blink_pause_secs: f64,
-    pub key_repeat: KeyRepeatSettings,
+    /// Blink toggle half-period (`None` disables blinking and keeps the caret solid).
+    pub blink_half_period: Option<Duration>,
+    /// Duration the caret stays solid after cursor movement before blinking resumes.
+    pub blink_pause: Duration,
 }
 
+/// Visual geometry of a rendered caret.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
-#[reflect(Debug, PartialEq)]
+#[reflect(Default, Debug, PartialEq)]
 pub enum CursorStyle {
     #[default]
     Line,
     Block,
     Underline,
-    LineThin,
-    BlockOutline,
     UnderlineThin,
 }
 
@@ -48,76 +38,166 @@ impl Default for CursorSettings {
             style: CursorStyle::Line,
             width: 2.0,
             height_multiplier: 1.0,
-            blink_rate: 0.5,
-            blink_pause_secs: 0.5,
-            key_repeat: KeyRepeatSettings::default(),
+            // 0.5 Hz full cycle = 1s half-period on / 1s off.
+            blink_half_period: Some(Duration::from_millis(500)),
+            blink_pause: Duration::from_millis(500),
         }
     }
 }
 
-/// Per-entity blink-phase timestamp (`Time::elapsed_secs_f64()`).
-#[derive(Component, Default, Reflect)]
-#[reflect(Component, Default)]
-pub struct BlinkPhase {
-    pub last_change_secs: f64,
+/// Explicit cursor blink state machine.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+#[reflect(Component, Default, Debug, PartialEq)]
+pub enum CursorBlink {
+    /// Blinking disabled — caret stays continuously visible.
+    #[default]
+    Solid,
+    /// Cursor recently moved; caret stays visible until `remaining` elapses.
+    PauseAfterMove { remaining: Duration },
+    /// Actively blinking across half-period toggles.
+    Blinking { elapsed: Duration, visible: bool },
 }
 
-/// Returns whether the caret should be drawn this frame.
-pub fn cursor_blink_visible(
-    blink_rate: f32,
-    pause_secs: f64,
-    now_secs: f64,
-    last_move_secs: f64,
-) -> bool {
-    if blink_rate <= 0.0 {
-        return true;
+impl CursorBlink {
+    /// Reset blink phase after cursor movement according to `settings`.
+    pub fn reset_on_move(&mut self, settings: &CursorSettings) {
+        if settings.blink_half_period.is_none() {
+            *self = Self::Solid;
+        } else if !settings.blink_pause.is_zero() {
+            *self = Self::PauseAfterMove {
+                remaining: settings.blink_pause,
+            };
+        } else {
+            *self = Self::Blinking {
+                elapsed: Duration::ZERO,
+                visible: true,
+            };
+        }
     }
-    let time_since_move = now_secs - last_move_secs;
-    if time_since_move < pause_secs {
-        return true;
+
+    /// Advance the blink state machine by `delta`.
+    pub fn tick(&mut self, delta: Duration, settings: &CursorSettings) {
+        let Some(half_period) = settings.blink_half_period.filter(|d| !d.is_zero()) else {
+            *self = Self::Solid;
+            return;
+        };
+
+        match *self {
+            Self::Solid => {
+                *self = Self::PauseAfterMove {
+                    remaining: settings.blink_pause,
+                };
+            }
+            Self::PauseAfterMove { remaining } => {
+                if delta >= remaining {
+                    let overflow = delta - remaining;
+                    let toggles = overflow.as_nanos() / half_period.as_nanos();
+                    let rem =
+                        Duration::from_nanos((overflow.as_nanos() % half_period.as_nanos()) as u64);
+                    *self = Self::Blinking {
+                        elapsed: rem,
+                        visible: toggles.is_multiple_of(2),
+                    };
+                } else {
+                    *self = Self::PauseAfterMove {
+                        remaining: remaining - delta,
+                    };
+                }
+            }
+            Self::Blinking { elapsed, visible } => {
+                let total = elapsed.saturating_add(delta);
+                let flips = total.as_nanos() / half_period.as_nanos();
+                let rem = Duration::from_nanos((total.as_nanos() % half_period.as_nanos()) as u64);
+                *self = Self::Blinking {
+                    elapsed: rem,
+                    visible: if flips.is_multiple_of(2) {
+                        visible
+                    } else {
+                        !visible
+                    },
+                };
+            }
+        }
     }
-    let blink_time = (time_since_move - pause_secs) as f32;
-    let phase = (blink_time * blink_rate) % 1.0;
-    phase < 0.5
+
+    /// Whether the caret should currently be painted.
+    pub const fn is_visible(&self) -> bool {
+        match *self {
+            Self::Solid | Self::PauseAfterMove { .. } => true,
+            Self::Blinking { visible, .. } => visible,
+        }
+    }
 }
 
-/// Build a caret `RectOverlay` for the given display row + horizontal pixel.
+/// Build a caret [`RowRect`] for the given `display_row` and line-local `x_left`.
 pub fn caret_overlay(
-    display_row: u32,
+    display_row: impl Into<DisplayRow>,
     x_left: f32,
     settings: &CursorSettings,
     color: Color,
-) -> RectOverlay {
+) -> RowRect {
     let x_right = x_left + caret_width(settings);
-    RectOverlay {
-        display_row,
-        x_range: x_left..x_right,
+    RowRect {
+        display_row: display_row.into(),
+        horizontal: RowSpanX::new(x_left, x_right),
         vertical: caret_vertical(settings),
         color,
-        z: 1,
         corners: CornerRadii::ZERO,
     }
 }
 
 fn caret_width(settings: &CursorSettings) -> f32 {
     match settings.style {
-        CursorStyle::Line | CursorStyle::LineThin => settings.width,
-        CursorStyle::Block
-        | CursorStyle::BlockOutline
-        | CursorStyle::Underline
-        | CursorStyle::UnderlineThin => settings.width.max(1.0),
+        CursorStyle::Line => settings.width,
+        CursorStyle::Block | CursorStyle::Underline | CursorStyle::UnderlineThin => {
+            settings.width.max(1.0)
+        }
     }
 }
 
 fn caret_vertical(settings: &CursorSettings) -> RowVertical {
     match settings.style {
-        CursorStyle::Line
-        | CursorStyle::LineThin
-        | CursorStyle::Block
-        | CursorStyle::BlockOutline => RowVertical::Caret {
+        CursorStyle::Line | CursorStyle::Block => RowVertical::Caret {
             height_fraction: settings.height_multiplier,
         },
         CursorStyle::Underline => RowVertical::BottomBand { thickness: 2.0 },
         CursorStyle::UnderlineThin => RowVertical::BottomBand { thickness: 1.0 },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_blink_pauses_then_oscillates() {
+        let settings = CursorSettings::default();
+        let mut blink = CursorBlink::default();
+        blink.reset_on_move(&settings);
+        assert!(blink.is_visible());
+
+        blink.tick(Duration::from_millis(400), &settings);
+        assert!(blink.is_visible());
+
+        // Cross 500ms pause: enters Blinking visible=true; wait +500ms to toggle off.
+        blink.tick(Duration::from_millis(100), &settings);
+        assert!(blink.is_visible());
+        blink.tick(Duration::from_millis(500), &settings);
+        assert!(!blink.is_visible());
+        blink.tick(Duration::from_millis(500), &settings);
+        assert!(blink.is_visible());
+    }
+
+    #[test]
+    fn disabled_blink_stays_solid() {
+        let settings = CursorSettings {
+            blink_half_period: None,
+            ..default()
+        };
+        let mut blink = CursorBlink::default();
+        blink.reset_on_move(&settings);
+        blink.tick(Duration::from_secs(10), &settings);
+        assert_eq!(blink, CursorBlink::Solid);
+        assert!(blink.is_visible());
     }
 }

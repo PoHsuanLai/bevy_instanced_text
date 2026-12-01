@@ -2,79 +2,28 @@
 //!
 //! Shapes lines and rasterizes glyphs by driving Bevy's built-in text pipeline
 //! (`TextPipeline` / `FontAtlasSet`, backed by [parley](https://docs.rs/parley)),
-//! then issues one instanced GPU draw call per text view. The crate is
-//! pure rendering infrastructure — it owns no cursor, no selection, no input
-//! handling, and no application-level concepts. Feed it styled text; it draws it.
+//! then issues instanced GPU draw calls per text view. The crate is pure
+//! rendering infrastructure — it owns no cursor, selection, or input handling.
 //!
 //! ## Concepts
 //!
 //! A text view entity is a standard Bevy UI `Node` carrying an [`InstancedText<T>`].
 //! Size it with `Node::width`/`height`; add `Node::padding` to inset the text
-//! area from the node edges. Everything else is standard Bevy UI — hit-testing,
-//! picking, and layout are all handled by the UI system automatically.
-//!
-//! The content type `T` is anything that implements [`TextContent`]. The crate
-//! implements it for `String` (use `InstancedText<String>` for simple labels);
-//! editors plug in a rope-backed type and terminals plug in a grid-derived type.
+//! area from the node edges.
 //!
 //! Components paired with [`InstancedText<T>`]:
 //!
 //! - **`TextFont`** — font path, size, and line height.
-//! - **[`TextColor`]** / **[`TextBackgroundColor`]** — foreground and background colors.
-//! - **[`LineStyles`]** — per-line [`TextFormat`] lists (colors, bold, italic,
-//!   inline backgrounds). Producers write this; the engine reads it.
-//! - **[`HiddenLines`]** — which buffer lines to skip (e.g. folded regions).
-//! - **[`TextBounds`]** — optional soft-wrap budget in pixels.
-//! - **[`TextOverlays`]** — decoration rectangles (cursors, selections,
-//!   highlights) written by the host each frame.
+//! - **[`TextColor`]** — default foreground color.
+//! - **[`LineStyles`]** — per-line [`FormattedSpan`] lists (colors, bold, italic,
+//!   inline backgrounds).
+//! - **[`HiddenLines`]** — which buffer lines to hide (e.g. folded regions).
+//! - **[`TextWrap`]** — optional soft-wrap width budget and continuation indent.
+//! - **[`TextUnderlays`]** / **[`TextOverlays`]** — decoration rectangles written by the host.
 //!
 //! The engine produces a **[`DisplayLayout`]** — an immutable per-frame snapshot
-//! of shaped lines — and renders it. Hosts that need pixel-accurate hit-testing
-//! or overlay placement read `DisplayLayout` and the [`RowMetrics`] /
-//! [`BufferAnchorParam`] helpers.
-//!
-//! **Scroll state** is [`bevy::ui::ScrollPosition`] — write it to move the
-//! viewport; the engine reads it (and never writes it). Smooth scroll,
-//! scrollbars, and stick-to-bottom behavior belong in the host crate.
-//!
-//! ## Camera setup
-//!
-//! The engine renders glyphs as GPU instances in world space via a `Camera2d`.
-//! For a single full-window view, spawn one `Camera2d` at the default origin —
-//! no extra configuration needed.
-//!
-//! For split-pane layouts, give each camera a `Camera::viewport` rect (in
-//! physical pixels) so it only renders into its portion of the window, and pair
-//! the root UI container or text view with [`UiTargetCamera`](bevy::ui::UiTargetCamera):
-//!
-//! ```rust,no_run
-//! # use bevy::prelude::*;
-//! # fn setup(mut commands: Commands, window: Single<&Window>) {
-//! let scale = window.scale_factor();
-//! let half_w = (window.width() * scale / 2.0) as u32;
-//! let full_h = (window.height() * scale) as u32;
-//!
-//! // Left camera.
-//! let left_cam = commands.spawn((
-//!     Camera2d,
-//!     Camera {
-//!         viewport: Some(bevy::camera::Viewport {
-//!             physical_position: UVec2::ZERO,
-//!             physical_size: UVec2::new(half_w, full_h),
-//!             ..default()
-//!         }),
-//!         ..default()
-//!     },
-//! )).id();
-//!
-//! // Left text view — sized to half the window in logical pixels.
-//! commands.spawn((
-//!     bevy_instanced_text::InstancedText::<String>::new("left pane"),
-//!     Node { width: Val::Px(window.width() / 2.0), height: Val::Px(window.height()), ..default() },
-//!     UiTargetCamera(left_cam),
-//! ));
-//! # }
-//! ```
+//! of laid-out rows — and renders it. Hosts needing pixel-accurate hit-testing or
+//! overlay placement read `DisplayLayout` and [`RowMetricsParam`] / [`BufferAnchorParam`].
 //!
 //! ## Quick start
 //!
@@ -86,9 +35,7 @@
 //!     .add_plugins(DefaultPlugins)
 //!     .add_plugins(InstancedTextPlugins)
 //!     .add_systems(Startup, |mut commands: Commands| {
-//!         // Camera — one Camera2d is all that's needed for a single view.
 //!         commands.spawn(Camera2d);
-//!         // Text view — size it with Node; padding insets the text area.
 //!         commands.spawn((
 //!             InstancedText::<String>::new("hello world"),
 //!             Node {
@@ -112,11 +59,14 @@ pub mod prelude {
     //! Common types for spawning and rendering text views.
     pub use crate::gpu::{GlyphAtlasPlugin, InstancedTextRenderPlugin};
     pub use crate::view::{
-        AnchorPoint, BufferAnchorParam, ContentMetrics, CornerRadii, DisplayLayout, FontSynthesis,
-        FormattedSpan, HiddenLines, InstancedText, InstancedTextPlugin, InstancedTextPlugins,
-        LineStyles, MonoCellWidth, MonoFontFaces, RectOverlay, RowMetrics, RowMetricsParam,
-        RowVertical, TextBackgroundColor, TextBounds, TextColor, TextContent, TextContentPlugin,
-        TextFormat, TextOverlays, TextUnderlays, fg, resolve_line_height, row_metrics,
-        row_metrics_with_baseline, span, styled_line, styled_lines,
+        AnchorPoint, AnchorPrecision, BatchOf, BoldSynthesis, BufferAnchorParam, BufferLine,
+        ContentMetrics, CornerRadii, DisplayLayout, DisplayRow, FontSynthesis, FormattedSpan,
+        HiddenLines, InstancedText, InstancedTextPlugin, InstancedTextPlugins, ItalicSynthesis,
+        LayoutRow, LayoutTuning, LineColumn, LineStyles, MonoCellWidth, MonoFontFaces, RowByte,
+        RowMetrics, RowMetricsParam, RowRect, RowSpanX, RowVertical, SourceByte, StyledLinesError,
+        StyledRun, TextColor, TextContent, TextContentPlugin, TextDecoration, TextLayoutSystems,
+        TextOverlays, TextStyle, TextUnderlays, TextViewBatches, TextViewRenderSystems, TextWrap,
+        ViewMetricsError, resolve_line_height, resolve_line_height_with, row_metrics,
+        row_metrics_with_baseline, styled_line, styled_lines,
     };
 }

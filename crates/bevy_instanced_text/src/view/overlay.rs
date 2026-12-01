@@ -1,67 +1,84 @@
 //! Paint-time overlays: cursor, selection, line highlights, bracket matches.
 //!
-//! Each producer owns a typed component (`TextUnderlays` / `TextOverlays` or a
-//! bevscode-level typed component). The renderer reads the two engine-level
-//! components directly — no shared bag, no z-lane retain/push every frame.
+//! Each producer writes [`TextUnderlays`] or [`TextOverlays`] with [`RowRect`]
+//! items. The renderer resolves display rows and vertical metrics without the
+//! producer computing Y pixels directly.
 
 use bevy::prelude::*;
 use std::ops::Range;
 
-use super::pipeline::DisplayLayout;
+use super::display_layout::DisplayLayout;
+use super::glyph::{BufferLine, DisplayRow};
 
 /// Decoration rects rendered **before** glyphs (selection backgrounds, indent
-/// guides, line-highlight bands). Written by overlay producers; read by the
-/// renderer in the same pass as glyphs.
-#[derive(Component, Default, Clone, Reflect)]
-#[reflect(Component, Default)]
-pub struct TextUnderlays(pub Vec<RectOverlay>);
+/// guides, line-highlight bands).
+#[derive(Component, Default, Clone, Debug, PartialEq, Reflect)]
+#[reflect(Component, Default, Debug, PartialEq)]
+pub struct TextUnderlays(pub Vec<RowRect>);
 
 /// Decoration rects rendered **after** glyphs (carets, bracket boxes, word
-/// highlights). Written by overlay producers; read by the renderer.
-#[derive(Component, Default, Clone, Reflect)]
-#[reflect(Component, Default)]
-pub struct TextOverlays(pub Vec<RectOverlay>);
+/// highlights).
+#[derive(Component, Default, Clone, Debug, PartialEq, Reflect)]
+#[reflect(Component, Default, Debug, PartialEq)]
+pub struct TextOverlays(pub Vec<RowRect>);
 
-/// A rectangle drawn anchored to a display row.
-///
-/// `display_row` indexes into `DisplayLayout.lines`; `x_range` is in pixels
-/// relative to the row's text origin. `0.0..f32::MAX` covers the full line.
-///
-/// `vertical` declares *what kind* of decoration this is — `Full` for selection
-/// backgrounds, `Caret` for cursors, `TopBand`/`BottomBand` for cursor-line
-/// borders, `UnderBaseline` for underlines/squiggles. The renderer translates
-/// these into pixels using the row's geometry. Producers never compute Y.
-///
-/// `corners` carries per-corner radii so multi-row block backgrounds
-/// (the first row rounds top-left/top-right, the last row rounds
-/// bottom-left/bottom-right, middle rows are sharp) read as a single
-/// continuous panel. Use [`CornerRadii::uniform`] for the common case.
-///
-/// **Prefer `RectOverlay` over spawning Sprites** for any decoration
-/// that's row-aligned (highlights, selections, bracket boxes, indent
-/// guides, gutter bars). Overlays go through the engine's instanced
-/// batch in the same draw call as glyphs, share its atlas, and use the
-/// engine's row-anchor convention by definition — they can't drift.
-/// Reach for [`super::bounds::RowMetrics`] only when the decoration
-/// genuinely can't be a rect (custom mesh, popup, Bevy UI node).
-#[derive(Clone, Debug, Reflect, PartialEq)]
+/// Horizontal extent of a [`RowRect`] relative to the row's text origin.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 #[reflect(Debug, PartialEq)]
-pub struct RectOverlay {
-    pub display_row: u32,
-    pub x_range: Range<f32>,
+pub enum RowSpanX {
+    /// Fixed horizontal pixel range `[start, end)`.
+    Range { start: f32, end: f32 },
+    /// Extend from `start` to the right edge of the content area.
+    ToLineEnd { start: f32 },
+}
+
+impl RowSpanX {
+    pub const fn new(start: f32, end: f32) -> Self {
+        Self::Range { start, end }
+    }
+
+    pub const fn full_line() -> Self {
+        Self::ToLineEnd { start: 0.0 }
+    }
+
+    pub const fn to_line_end(start: f32) -> Self {
+        Self::ToLineEnd { start }
+    }
+}
+
+impl From<Range<f32>> for RowSpanX {
+    fn from(range: Range<f32>) -> Self {
+        Self::Range {
+            start: range.start,
+            end: range.end,
+        }
+    }
+}
+
+/// A rectangle anchored to a display row.
+///
+/// `display_row` indexes into [`DisplayLayout::lines`]; `horizontal` gives the
+/// horizontal extent relative to the row's text origin.
+///
+/// `vertical` declares *what kind* of decoration this is — `GlyphBand` for
+/// selection backgrounds, `Caret` for cursors, `TopBand`/`BottomBand` for borders,
+/// `Underline` for underlines/squiggles. Layer ordering relative to text is
+/// determined by whether the rect is placed in [`TextUnderlays`] or [`TextOverlays`].
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Debug, PartialEq)]
+pub struct RowRect {
+    pub display_row: DisplayRow,
+    pub horizontal: RowSpanX,
     pub vertical: RowVertical,
     pub color: Color,
-    /// Z order: -1 = below text (selection bg, line highlight), +1 = above text (carets).
-    pub z: i8,
     pub corners: CornerRadii,
 }
 
-/// Per-corner radii in pixels. `0.0` = sharp corner. The renderer's SDF
-/// uses the matching radius for each quadrant of the quad, so a rect
-/// with `tl = tr = R, bl = br = 0` rounds only its top corners — the
-/// pattern needed for the first row of a multi-row code-block panel.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+/// Per-corner radii in pixels: `[top_left, top_right, bottom_left, bottom_right]`.
+/// `0.0` = sharp corner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect, bytemuck::Pod, bytemuck::Zeroable)]
 #[reflect(Default, Debug, PartialEq)]
+#[repr(C)]
 pub struct CornerRadii {
     pub tl: f32,
     pub tr: f32,
@@ -77,8 +94,7 @@ impl CornerRadii {
         br: 0.0,
     };
 
-    /// All four corners share the same radius. Cursor / caret / single-row
-    /// backgrounds use this; multi-row panels use the per-corner ctors below.
+    /// All four corners share the same radius.
     pub const fn uniform(r: f32) -> Self {
         Self {
             tl: r,
@@ -88,8 +104,7 @@ impl CornerRadii {
         }
     }
 
-    /// Round only the top corners (used on the first row of a multi-row
-    /// block background).
+    /// Round only the top corners (used on the first row of a multi-row block).
     pub const fn top(r: f32) -> Self {
         Self {
             tl: r,
@@ -99,8 +114,7 @@ impl CornerRadii {
         }
     }
 
-    /// Round only the bottom corners (used on the last row of a multi-row
-    /// block background).
+    /// Round only the bottom corners (used on the last row of a multi-row block).
     pub const fn bottom(r: f32) -> Self {
         Self {
             tl: 0.0,
@@ -119,36 +133,25 @@ impl CornerRadii {
 #[derive(Clone, Copy, Debug, Reflect, PartialEq)]
 #[reflect(Debug, PartialEq)]
 pub enum RowVertical {
-    /// Span the row's typographic text band (cap-to-descender). Used
-    /// for selection backgrounds and line-highlight bands so the rect
-    /// hugs the visible text rather than straddling line-leading
-    /// whitespace. Adjacent rows leave a small gap between bands —
-    /// preferred when rects shouldn't visually merge across rows.
-    Full,
-    /// Span the row's full leaded height (`y_top .. y_top + line_height`).
-    /// Used for multi-row block backgrounds (fenced code blocks,
-    /// blockquotes) where adjacent rows should paint a continuous
-    /// panel with no line-spacing gap between them.
-    FullLeaded,
+    /// Span the row's typographic text band (cap-to-descender). Leaves small gaps
+    /// between adjacent rows.
+    GlyphBand,
+    /// Span the row's full leaded height (`y_top .. y_top + line_height`) so adjacent
+    /// rows form a continuous panel without line-spacing gaps.
+    FullRow,
     /// Vertically centered on the row, at `height_fraction * line_height` tall.
-    /// `1.0` = full row, `0.9` ≈ vscode-ish caret.
     Caret { height_fraction: f32 },
     /// Thin band along the row's top edge.
     TopBand { thickness: f32 },
     /// Thin band along the row's bottom edge.
     BottomBand { thickness: f32 },
-    /// Underline below the typographic baseline (squiggle / error indicator).
-    UnderBaseline { thickness: f32, gap: f32 },
     /// Strikethrough at mid-cap height (between baseline and cap-top).
     Strikethrough { thickness: f32 },
-    /// Underline just below the baseline.
+    /// Underline just below the typographic baseline.
     Underline { thickness: f32, gap: f32 },
 }
 
-/// Where a display row sits within a multi-row span. Drives per-corner
-/// rounding so a multi-row panel rounds only its outer corners — the first
-/// row rounds the top, the last row rounds the bottom, middle rows are
-/// sharp, and a single-row span rounds all four.
+/// Where a display row sits within a multi-row span. Drives per-corner rounding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowPosition {
     Only,
@@ -173,29 +176,29 @@ impl RowPosition {
 /// Walk every display row in `layout` whose `buffer_row` falls in
 /// `[first_buffer_row, last_buffer_row]` (inclusive), invoking `builder`
 /// once per display row with that row's [`RowPosition`] within the span.
-///
-/// A buffer line can wrap into multiple display rows; this iterator collects
-/// the full set first so first/middle/last classification has the full count
-/// to work with. Used by markdown for code-block / blockquote / rule
-/// backgrounds and by editors for fold-region / multi-row range highlights.
 pub fn for_each_row_in_buffer_span(
     layout: &DisplayLayout,
-    first_buffer_row: u32,
-    last_buffer_row: u32,
-    mut builder: impl FnMut(u32, RowPosition),
+    first_buffer_row: impl Into<BufferLine>,
+    last_buffer_row: impl Into<BufferLine>,
+    mut builder: impl FnMut(DisplayRow, RowPosition),
 ) {
-    let rows: Vec<u32> = layout
+    let first = first_buffer_row.into();
+    let last = last_buffer_row.into();
+    let len = layout
         .lines
         .iter()
-        .filter(|l| l.buffer_row >= first_buffer_row && l.buffer_row <= last_buffer_row)
-        .map(|l| l.display_row)
-        .collect();
-    let len = rows.len();
+        .filter(|l| l.buffer_row >= first && l.buffer_row <= last)
+        .count();
     if len == 0 {
         return;
     }
     let last_idx = len - 1;
-    for (i, display_row) in rows.into_iter().enumerate() {
+    for (i, line) in layout
+        .lines
+        .iter()
+        .filter(|l| l.buffer_row >= first && l.buffer_row <= last)
+        .enumerate()
+    {
         let pos = if len == 1 {
             RowPosition::Only
         } else if i == 0 {
@@ -205,6 +208,6 @@ pub fn for_each_row_in_buffer_span(
         } else {
             RowPosition::Middle
         };
-        builder(display_row, pos);
+        builder(line.display_row, pos);
     }
 }

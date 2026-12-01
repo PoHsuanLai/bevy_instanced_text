@@ -93,26 +93,25 @@ fn setup(mut commands: Commands) {
 | The string | `Text(String)` | `InstancedText<String>` (any `T: TextContent`) | swap component |
 | Font, size, line height | `TextFont` + `LineHeight` | `TextFont` + `LineHeight` | identical |
 | Foreground color | `TextColor` | `TextColor` | identical |
-| Background color | `TextBackgroundColor` | `TextBackgroundColor` | identical |
 | Justify | `TextLayout.justify` | `TextLayout.justify` | identical |
 | Line break (`NoWrap`/`WordBoundary`/`AnyCharacter`) | `TextLayout.linebreak` | `TextLayout.linebreak` | honored |
 | Auto-inserted style components | `#[require(...)]` | required components | spawn the buffer alone |
 | Sizing / padding / `width: auto` | `Node` + intrinsic measure | `Node` + intrinsic measure | equivalent |
 | Hit-testing & picking | Bevy UI | Bevy UI | identical |
-| Per-run styling | child `TextSpan` entities | `LineStyles` + `TextFormat` runs | different model |
-| Bold / italic faces | font synthesis | `MonoFontFaces` (explicit faces) | different model |
+| Per-run styling | child `TextSpan` entities | `LineStyles` + `FormattedSpan` / `TextStyle` | different model |
+| Bold / italic faces | font synthesis | `MonoFontFaces` (optional explicit faces) | different model |
 | Draw calls | one quad per glyph | **one instanced call per view** | the whole point |
 
-Wrap width itself comes from the `TextBounds` component (a pixel budget);
+Wrap width itself comes from the `TextWrap` component (a pixel budget);
 `TextLayout.linebreak` then decides how to use it — `NoWrap` disables wrapping
-regardless of `TextBounds`, `WordBoundary` breaks at whitespace, `AnyCharacter`
+regardless of `TextWrap`, `WordBoundary` breaks at whitespace, `AnyCharacter`
 breaks at the exact overflowing glyph.
 
 ### The two real differences
 
 **1. Rich / multi-style text uses a run model instead of child entities.**
 
-Bevy UI builds styled text from a tree of child `TextSpan` entities. This crate keeps the whole view in one component and attaches per-line styling as a `LineStyles` map — keyed by line number — of styled runs. For hand-authored labels, the `styled_line` / `styled_lines` helpers build both the buffer string and its styling from one source, so the text and the runs can't drift:
+Bevy UI builds styled text from a tree of child `TextSpan` entities. This crate keeps the whole view in one component and attaches per-line styling as a `LineStyles` map — keyed by `BufferLine` — of styled spans. For hand-authored labels, the `styled_line` / `styled_lines` helpers build both the buffer string and its styling from one source, so the text and the runs can't drift:
 
 ```rust
 // Bevy UI: child spans
@@ -122,9 +121,9 @@ commands.spawn(Text::new("normal ")).with_children(|p| {
 
 // bevy_instanced_text: one entity, text derived from the runs
 let (text, styles) = styled_line([
-    ("normal ", fg(Color::WHITE)),
-    ("bold blue", fg(Color::srgb(0.4, 0.6, 1.0)).with_weight(700)),
-]);
+    ("normal ", TextStyle::fg(Color::WHITE)),
+    ("bold blue", TextStyle::fg(Color::srgb(0.4, 0.6, 1.0)).with_weight(FontWeight::BOLD)),
+])?;
 commands.spawn((
     InstancedText::<String>::new(text),   // `text` IS the runs, concatenated
     styles,
@@ -132,9 +131,9 @@ commands.spawn((
 ));
 ```
 
-`fg(color)` is a foreground-only `TextFormat` starter — chain `.italic()`, `.with_bg(..)`, `.with_weight(..)`, etc. Multi-line styling uses `styled_lines([line0_runs, line1_runs, ..])`, joining lines with `\n`.
+`TextStyle::fg(color)` is a foreground-only starter — chain `.italic()`, `.with_bg(..)`, `.with_weight(..)`, etc. Multi-line styling uses `styled_lines([line0_runs, line1_runs, ..])`, joining lines with `\n`.
 
-Under the hood `LineStyles` is a flat `bevy::platform::collections::HashMap<line, Vec<run>>`; the engine concatenates each line's run texts and rebases their byte ranges itself. High-throughput producers (syntax highlighters, terminals) write that map directly via `LineStyles::new` — this flat model is what lets the engine batch a whole document into one draw, with no per-span entities to walk.
+Under the hood `LineStyles` is a flat `bevy::platform::collections::HashMap<BufferLine, Vec<FormattedSpan>>`; the engine concatenates each line's span texts and computes their byte ranges itself. High-throughput producers (syntax highlighters, terminals) write that map directly via `LineStyles::new` — this flat model is what lets the engine batch a whole document into one draw, with no per-span entities to walk.
 
 **2. You add the plugin and a `Camera2d`.**
 

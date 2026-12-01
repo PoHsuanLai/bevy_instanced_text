@@ -1,80 +1,111 @@
-//! Generic key-repeat plumbing for action enums driven by Bevy [`Time`].
+//! Generic key-repeat state machine driven by Bevy [`Time`] deltas.
+
+use core::time::Duration;
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-/// Held-action timing knobs. Both delays in milliseconds.
-#[derive(Clone, Debug, Reflect, Serialize, Deserialize)]
-#[reflect(Default, Debug)]
+/// Held-action timing knobs.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Reflect, Serialize, Deserialize)]
+#[reflect(Component, Default, Debug, PartialEq)]
 pub struct KeyRepeatSettings {
     /// Delay between initial press and first auto-repeat.
-    pub initial_delay_ms: u64,
-    /// Delay between subsequent auto-repeats.
-    pub repeat_delay_ms: u64,
+    pub initial_delay: Duration,
+    /// Interval between subsequent auto-repeats.
+    pub repeat_interval: Duration,
 }
 
 impl Default for KeyRepeatSettings {
     fn default() -> Self {
         Self {
-            initial_delay_ms: 500,
-            repeat_delay_ms: 50,
+            initial_delay: Duration::from_millis(500),
+            repeat_interval: Duration::from_millis(50),
         }
     }
 }
 
-/// Per-input-manager key-repeat state tracking elapsed seconds (`Time::elapsed_secs_f64()`).
-#[derive(Component, Reflect)]
-#[reflect(Component)]
-pub struct KeyRepeatState<A: Send + Sync + Clone + Copy + Reflect + 'static> {
-    pub current_action: Option<A>,
-    pub press_start_secs: Option<f64>,
-    pub last_repeat_secs: Option<f64>,
-}
-
-impl<A: Send + Sync + Clone + Copy + Reflect + 'static> Default for KeyRepeatState<A> {
-    fn default() -> Self {
-        Self {
-            current_action: None,
-            press_start_secs: None,
-            last_repeat_secs: None,
-        }
-    }
+/// Key-repeat state machine: `Idle` → `InitialDelay` → `Repeating`.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+#[reflect(Component, Default)]
+pub enum KeyRepeatState<A: Send + Sync + Clone + Copy + Reflect + 'static> {
+    #[default]
+    Idle,
+    InitialDelay {
+        action: A,
+        elapsed: Duration,
+    },
+    Repeating {
+        action: A,
+        elapsed: Duration,
+    },
 }
 
 impl<A: Send + Sync + Clone + Copy + Reflect + 'static> KeyRepeatState<A> {
-    /// Mark `action` as freshly pressed at `now_secs` (`time.elapsed_secs_f64()`).
-    pub fn arm(&mut self, action: A, now_secs: f64) {
-        self.current_action = Some(action);
-        self.press_start_secs = Some(now_secs);
-        self.last_repeat_secs = None;
-    }
-
-    /// Fire the held action when its repeat interval elapses at `now_secs`.
-    pub fn tick(&mut self, now_secs: f64, settings: &KeyRepeatSettings) -> Option<A> {
-        let action = self.current_action?;
-        let press_start = self.press_start_secs?;
-        let initial = settings.initial_delay_ms as f64 / 1000.0;
-        let interval = settings.repeat_delay_ms as f64 / 1000.0;
-        if now_secs - press_start < initial {
-            return None;
-        }
-        let should_repeat = match self.last_repeat_secs {
-            Some(last) => now_secs - last >= interval,
-            None => true,
+    /// Arm `action` as freshly pressed.
+    pub fn arm(&mut self, action: A) {
+        *self = Self::InitialDelay {
+            action,
+            elapsed: Duration::ZERO,
         };
-        if should_repeat {
-            self.last_repeat_secs = Some(now_secs);
-            Some(action)
-        } else {
-            None
+    }
+
+    /// Advance the repeat state by `delta` and return `Some(action)` when a
+    /// repeat fires.
+    pub fn tick(&mut self, delta: Duration, settings: &KeyRepeatSettings) -> Option<A> {
+        match *self {
+            Self::Idle => None,
+            Self::InitialDelay { action, elapsed } => {
+                let next = elapsed.saturating_add(delta);
+                if next >= settings.initial_delay {
+                    *self = Self::Repeating {
+                        action,
+                        elapsed: next - settings.initial_delay,
+                    };
+                    Some(action)
+                } else {
+                    *self = Self::InitialDelay {
+                        action,
+                        elapsed: next,
+                    };
+                    None
+                }
+            }
+            Self::Repeating { action, elapsed } => {
+                let next = elapsed.saturating_add(delta);
+                if next >= settings.repeat_interval {
+                    *self = Self::Repeating {
+                        action,
+                        elapsed: if settings.repeat_interval.is_zero() {
+                            Duration::ZERO
+                        } else {
+                            Duration::from_nanos(
+                                (next.as_nanos() % settings.repeat_interval.as_nanos()) as u64,
+                            )
+                        },
+                    };
+                    Some(action)
+                } else {
+                    *self = Self::Repeating {
+                        action,
+                        elapsed: next,
+                    };
+                    None
+                }
+            }
         }
     }
 
-    /// Action no longer held — stop tracking.
+    /// Action no longer held — reset to `Idle`.
     pub fn release(&mut self) {
-        self.current_action = None;
-        self.press_start_secs = None;
-        self.last_repeat_secs = None;
+        *self = Self::Idle;
+    }
+
+    /// Active held action, if any.
+    pub fn active_action(&self) -> Option<A> {
+        match *self {
+            Self::Idle => None,
+            Self::InitialDelay { action, .. } | Self::Repeating { action, .. } => Some(action),
+        }
     }
 }
 
@@ -88,18 +119,27 @@ mod tests {
     }
 
     #[test]
-    fn deterministic_repeat_timing_over_f64_seconds() {
+    fn arm_delays_then_repeats_at_interval() {
         let settings = KeyRepeatSettings {
-            initial_delay_ms: 500,
-            repeat_delay_ms: 50,
+            initial_delay: Duration::from_millis(500),
+            repeat_interval: Duration::from_millis(50),
         };
         let mut state = KeyRepeatState::default();
-        state.arm(Action::Left, 1.0);
-        assert_eq!(state.tick(1.4, &settings), None);
-        assert_eq!(state.tick(1.5, &settings), Some(Action::Left));
-        assert_eq!(state.tick(1.52, &settings), None);
-        assert_eq!(state.tick(1.56, &settings), Some(Action::Left));
+        state.arm(Action::Left);
+
+        assert_eq!(state.tick(Duration::from_millis(400), &settings), None);
+        assert_eq!(
+            state.tick(Duration::from_millis(100), &settings),
+            Some(Action::Left)
+        );
+        assert_eq!(state.tick(Duration::from_millis(30), &settings), None);
+        assert_eq!(
+            state.tick(Duration::from_millis(20), &settings),
+            Some(Action::Left)
+        );
+
         state.release();
-        assert_eq!(state.tick(2.0, &settings), None);
+        assert_eq!(state, KeyRepeatState::Idle);
+        assert_eq!(state.tick(Duration::from_millis(1000), &settings), None);
     }
 }
