@@ -49,16 +49,22 @@ pub fn caret_color(style: Option<&TextCursorStyle>, color: Option<&TextCursorCol
         .unwrap_or_else(|| TextCursorColor::default().0)
 }
 
-/// Resolve the selection color: Bevy's [`TextCursorStyle::selection_color`]
-/// wins, then [`TextSelectionColor`], then the default.
+/// Resolve the selection color the way Bevy's UI renderer does: with a
+/// [`TextCursorStyle`], `selection_color` while `focused` and
+/// `unfocused_selection_color` otherwise. Without one, [`TextSelectionColor`]
+/// (or its default) is used regardless of focus.
 pub fn selection_color(
     style: Option<&TextCursorStyle>,
     color: Option<&TextSelectionColor>,
+    focused: bool,
 ) -> Color {
-    style
-        .map(|s| s.selection_color)
-        .or_else(|| color.map(|c| c.0))
-        .unwrap_or_else(|| TextSelectionColor::default().0)
+    match style {
+        Some(s) if focused => s.selection_color,
+        Some(s) => s.unfocused_selection_color,
+        None => color
+            .map(|c| c.0)
+            .unwrap_or_else(|| TextSelectionColor::default().0),
+    }
 }
 
 #[cfg(test)]
@@ -78,10 +84,17 @@ mod tests {
         assert_eq!(caret_color(None, Some(&ours_c)), ours_c.0);
         assert_eq!(caret_color(None, None), TextCursorColor::default().0);
         assert_eq!(
-            selection_color(Some(&style), Some(&ours_s)),
+            selection_color(Some(&style), Some(&ours_s), true),
             style.selection_color
         );
-        assert_eq!(selection_color(None, Some(&ours_s)), ours_s.0);
-        assert_eq!(selection_color(None, None), TextSelectionColor::default().0);
+        assert_eq!(
+            selection_color(Some(&style), Some(&ours_s), false),
+            style.unfocused_selection_color
+        );
+        assert_eq!(selection_color(None, Some(&ours_s), false), ours_s.0);
+        assert_eq!(
+            selection_color(None, None, true),
+            TextSelectionColor::default().0
+        );
     }
 }

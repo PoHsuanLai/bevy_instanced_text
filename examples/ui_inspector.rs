@@ -212,7 +212,7 @@ fn setup_ui(mut commands: Commands, asset_server: Res<AssetServer>, mut log: Res
                 right.spawn((
                     InstancedText::<String>::new(props_text),
                     props_styles,
-                    SelectionHighlight,
+                    SelectionHighlight::default(),
                     TextFont::from_font_size(font_size).with_font(font.clone()),
                     MonoCellWidth::from_font_size(font_size),
                     TextColor(Color::srgb(0.82, 0.82, 0.82)),
@@ -244,7 +244,7 @@ fn setup_ui(mut commands: Commands, asset_server: Res<AssetServer>, mut log: Res
                         "[00:00:00] Inspector started\n[00:00:00] Scene loaded: 5 objects",
                     ),
                     LineStyles::default(),
-                    SelectionHighlight,
+                    SelectionHighlight::default(),
                     TextFont::from_font_size(font_size).with_font(font.clone()),
                     MonoCellWidth::from_font_size(font_size),
                     TextColor(Color::srgb(0.6, 0.7, 0.6)),

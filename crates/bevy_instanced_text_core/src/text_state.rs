@@ -17,14 +17,39 @@ use crate::view::TextContent;
 #[require(SelectionState)]
 pub struct SelectableText;
 
-/// Opt-in marker that paints [`SelectionState`] ranges into
-/// [`TextUnderlays`](crate::TextUnderlays) using [`TextSelectionColor`]
+/// Paints [`SelectionState`] ranges into [`TextUnderlays`](crate::TextUnderlays)
 /// (the painting system lives in `bevy_instanced_text_render`). Requires
 /// [`SelectableText`].
-#[derive(Component, Default, Clone, Copy, Debug, Reflect)]
-#[reflect(Component, Default, Debug)]
+///
+/// Colors and corner radius come from Bevy's
+/// [`TextCursorStyle`](bevy::text::TextCursorStyle) when present
+/// (`selection_color` while focused, `unfocused_selection_color` otherwise,
+/// `selection_radius`), else from [`TextSelectionColor`] with square corners.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Component, Default, Debug, PartialEq)]
 #[require(SelectableText, TextSelectionColor)]
-pub struct SelectionHighlight;
+pub struct SelectionHighlight {
+    /// Extend the highlight past the end of a line when the selection includes
+    /// its line break, so selected empty lines stay visible. Matches Bevy's
+    /// (parley's) selection geometry. Defaults to `true`.
+    pub newline_marker: bool,
+}
+
+impl Default for SelectionHighlight {
+    fn default() -> Self {
+        Self {
+            newline_marker: true,
+        }
+    }
+}
+
+impl SelectionHighlight {
+    /// Highlight without the line-break marker: selected empty lines show
+    /// nothing, and highlights end at the last glyph of each line.
+    pub const WITHOUT_NEWLINE_MARKER: Self = Self {
+        newline_marker: false,
+    };
+}
 
 /// Primary cursor position component.
 ///

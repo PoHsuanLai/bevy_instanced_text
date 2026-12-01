@@ -456,7 +456,7 @@ mod tests {
             .world_mut()
             .spawn((
                 InstancedText::<String>::new("hello world"),
-                SelectionHighlight,
+                SelectionHighlight::default(),
                 ComputedNode {
                     size: Vec2::new(200.0, 40.0),
                     inverse_scale_factor: 1.0,
