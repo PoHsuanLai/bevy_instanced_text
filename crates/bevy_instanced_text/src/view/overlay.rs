@@ -5,7 +5,7 @@
 //! producer computing Y pixels directly.
 
 use bevy::prelude::*;
-use std::ops::Range;
+use core::ops::Range;
 
 use super::display_layout::DisplayLayout;
 use super::glyph::{BufferLine, DisplayRow};

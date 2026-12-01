@@ -106,7 +106,7 @@ mod tests {
 
         let stale_layout = DisplayLayout {
             total_display_rows: 2,
-            lines: std::sync::Arc::new(vec![LayoutRow {
+            lines: bevy::platform::sync::Arc::new(vec![LayoutRow {
                 display_row: DisplayRow(0),
                 buffer_row: BufferLine(0),
                 buffer_byte_offset: SourceByte(100),

@@ -307,13 +307,13 @@ impl PartialEq for Selection {
 impl Eq for Selection {}
 
 impl PartialOrd for Selection {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 
 impl Ord for Selection {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
         self.start()
             .cmp(&other.start())
             .then_with(|| self.end().cmp(&other.end()))

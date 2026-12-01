@@ -1,7 +1,7 @@
 //! Layout performance tunables ([`LayoutTuning`]) and Bevy UI Taffy `Measure`
 //! integration (`measure_text_buffer`).
 
-use std::sync::Arc;
+use bevy::platform::sync::Arc;
 
 use bevy::ecs::system::SystemParam;
 use bevy::platform::collections::HashSet;

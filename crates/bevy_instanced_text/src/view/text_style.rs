@@ -5,8 +5,8 @@
 //! line; one without [`LineStyles`] renders with `DisplayLayout::default_fg`.
 
 use bevy::platform::collections::{HashMap, HashSet};
+use bevy::platform::sync::Arc;
 use bevy::prelude::*;
-use std::sync::Arc;
 use thiserror::Error;
 
 use super::glyph::{BufferLine, TextStyle};

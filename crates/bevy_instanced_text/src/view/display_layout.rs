@@ -1,8 +1,8 @@
 //! [`DisplayLayout`] — the immutable, paint-ready snapshot the renderer consumes.
 
+use bevy::platform::sync::Arc;
 use bevy::prelude::*;
-use std::ops::Range;
-use std::sync::Arc;
+use core::ops::Range;
 
 use super::glyph::{BufferLine, DisplayRow, LayoutRow, RowByte, SourceByte};
 

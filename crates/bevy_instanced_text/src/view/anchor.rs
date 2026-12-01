@@ -354,7 +354,7 @@ mod tests {
                 offset: Vec2::ZERO,
             },
         };
-        let shape = std::sync::Arc::new(LineShape {
+        let shape = bevy::platform::sync::Arc::new(LineShape {
             glyphs: vec![
                 ShapedGlyph {
                     x: 0.0,
@@ -386,7 +386,7 @@ mod tests {
             font_size: 14.0,
         });
         let layout = DisplayLayout {
-            lines: std::sync::Arc::new(vec![LayoutRow {
+            lines: bevy::platform::sync::Arc::new(vec![LayoutRow {
                 display_row: DisplayRow(0),
                 buffer_row: BufferLine(0),
                 buffer_byte_offset: SourceByte::ZERO,

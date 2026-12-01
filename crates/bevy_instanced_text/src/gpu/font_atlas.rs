@@ -9,6 +9,7 @@ use bevy::asset::{AssetEvent, AssetId};
 use bevy::ecs::system::SystemParam;
 use bevy::math::FloatOrd;
 use bevy::platform::collections::HashMap;
+use bevy::platform::sync::Arc;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::text::{
@@ -19,7 +20,6 @@ use bevy::text::{
 use core::hash::{Hash, Hasher};
 use core::num::NonZeroUsize;
 use std::collections::VecDeque;
-use std::sync::Arc;
 use thiserror::Error;
 
 /// Edge length in pixels of the solid-white fallback quad texture.

@@ -86,17 +86,17 @@ pub enum AnchorBias {
 }
 
 impl PartialOrd for AnchorBias {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 
 impl Ord for AnchorBias {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
         match (self, other) {
-            (AnchorBias::Left, AnchorBias::Right) => std::cmp::Ordering::Less,
-            (AnchorBias::Right, AnchorBias::Left) => std::cmp::Ordering::Greater,
-            _ => std::cmp::Ordering::Equal,
+            (AnchorBias::Left, AnchorBias::Right) => core::cmp::Ordering::Less,
+            (AnchorBias::Right, AnchorBias::Left) => core::cmp::Ordering::Greater,
+            _ => core::cmp::Ordering::Equal,
         }
     }
 }
@@ -152,13 +152,13 @@ impl Default for Anchor {
 }
 
 impl PartialOrd for Anchor {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 
 impl Ord for Anchor {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
         self.offset
             .cmp(&other.offset)
             .then_with(|| self.bias.cmp(&other.bias))

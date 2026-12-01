@@ -2,8 +2,8 @@
 //! [`RowRect`] slices into instanced [`GlyphBatch`] payloads without cloning
 //! vertex arrays on transform/clip updates.
 
-use std::ops::Range;
-use std::sync::Arc;
+use bevy::platform::sync::Arc;
+use core::ops::Range;
 
 use bevy::asset::AssetId;
 use bevy::math::Affine2;

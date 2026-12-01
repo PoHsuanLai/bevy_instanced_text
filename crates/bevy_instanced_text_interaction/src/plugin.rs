@@ -1,6 +1,6 @@
 //! Pointer + keyboard interaction plugin for text-view entities.
 
-use std::marker::PhantomData;
+use core::marker::PhantomData;
 
 use bevy::input_focus::{InputDispatchPlugin, InputFocusPlugin};
 use bevy::picking::DefaultPickingPlugins;
@@ -101,7 +101,7 @@ impl<T: TextContent> Plugin for InstancedTextInteractionPlugin<T> {
             app.add_plugins(InstancedTextInteractionBasePlugin);
         }
 
-        let key = std::any::TypeId::of::<T>();
+        let key = core::any::TypeId::of::<T>();
         let already = app
             .world()
             .get_resource::<RegisteredContentTypes>()
@@ -127,4 +127,4 @@ impl<T: TextContent> Plugin for InstancedTextInteractionPlugin<T> {
 }
 
 #[derive(Resource, Default)]
-struct RegisteredContentTypes(Vec<std::any::TypeId>);
+struct RegisteredContentTypes(Vec<core::any::TypeId>);

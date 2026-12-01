@@ -7,11 +7,11 @@
 
 use bevy::ecs::system::SystemParam;
 use bevy::platform::collections::HashSet;
+use bevy::platform::sync::Arc;
 use bevy::prelude::*;
 use bevy::text::{LineBreak, TextLayout};
 use bevy::ui::{ComputedNode, ComputedUiRenderTargetInfo, ScrollPosition};
-use std::ops::Range;
-use std::sync::Arc;
+use core::ops::Range;
 
 use super::display_layout::{DisplayLayout, TAB_WIDTH_CELLS};
 use super::font::{
@@ -1176,7 +1176,7 @@ mod tests {
         let rows = wrap_into_rows_with_indent(
             text,
             &[],
-            std::slice::from_ref(&(RowByte(1)..RowByte(5))),
+            core::slice::from_ref(&(RowByte(1)..RowByte(5))),
             &shape,
             55.0,
             0.0,

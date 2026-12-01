@@ -1,7 +1,7 @@
 //! Text view plugin — registers measurement, layout production, and GPU
 //! batch synchronization for [`InstancedText<T>`](super::text::InstancedText) entities.
 
-use std::marker::PhantomData;
+use core::marker::PhantomData;
 
 use bevy::app::{PluginGroup, PluginGroupBuilder};
 use bevy::camera::visibility::VisibilitySystems;

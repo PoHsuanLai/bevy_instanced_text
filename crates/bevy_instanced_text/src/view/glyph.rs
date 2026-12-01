@@ -4,11 +4,11 @@
 //! log viewer) hands us styled lines + display layout; we render them. The renderer
 //! does not know where the styling came from (syntax, markdown, plain text).
 
+use bevy::platform::sync::Arc;
 use bevy::prelude::*;
 use bevy::text::FontWeight;
-use std::fmt;
-use std::ops::Range;
-use std::sync::Arc;
+use core::fmt;
+use core::ops::Range;
 
 /// Zero-based index of a logical line in the source [`super::text::TextContent`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Reflect)]
