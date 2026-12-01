@@ -137,16 +137,15 @@ impl TextEditFilter {
 }
 
 /// Triggered on a view after [`apply_text_edit_queue`] applied queued edits that
-/// changed its content, once per view per application pass.
+/// changed its content or selection, once per view per application pass.
 ///
-/// Same name and shape as Bevy's `bevy::text::TextEditChange` (an
-/// [`EntityEvent`] sent with `Commands::trigger`), whose `entity` field is
-/// private and so cannot be constructed here. Deviation: Bevy fires it for any
-/// editor change including pure cursor motion; this fires only when the text
-/// changed.
+/// As edits include cursor motions, this fires even when the text is
+/// unchanged; check the content's change ticks if only text changes matter.
+/// Same name, shape and timing as Bevy's `bevy::text::TextEditChange`, whose
+/// `entity` field is private and so cannot be constructed here.
 #[derive(EntityEvent, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextEditChange {
-    /// The view whose content changed.
+    /// The view whose content or selection changed.
     pub entity: Entity,
 }
 
@@ -690,7 +689,7 @@ pub fn apply_text_edit_queue<T: TextContent>(
                 break;
             }
         }
-        if text_changed {
+        if text_changed || moved {
             commands.trigger(TextEditChange { entity });
         }
         if moved {
@@ -1129,13 +1128,14 @@ mod tests {
     #[test]
     fn text_edit_change_fires_once_per_changing_pass_only() {
         let (mut app, e) = change_app();
-        // Cursor motion and copy do not change the content.
+        // Cursor motion fires it too, as in Bevy; once for the whole pass.
         queue(
             &mut app,
             e,
             &[TextEdit::TextEnd(false), TextEdit::Left(true)],
         );
-        assert!(app.world().resource::<Changes>().0.is_empty());
+        assert_eq!(app.world().resource::<Changes>().0, [e]);
+        app.world_mut().resource_mut::<Changes>().0.clear();
         // Several changing edits in one pass: a single event.
         queue(
             &mut app,
