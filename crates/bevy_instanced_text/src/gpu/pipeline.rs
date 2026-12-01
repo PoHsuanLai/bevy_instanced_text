@@ -1,24 +1,19 @@
 //! GPU instanced text rendering through Bevy's UI camera.
 //!
-//! Bind groups: 0 = Bevy UI view (`SetUiViewBindGroup`), 1 = atlas,
-//! 2 = per-batch affine + clip rect. Glyph positions are node-local
-//! logical px; the shader composes per-batch affine and
-//! `view.clip_from_world` to land on the same screen pixels a Bevy
-//! `Text` node would.
+//! Bind groups: 0 = Bevy UI view (`SetUiViewBindGroup`), 1 = atlas (cached per
+//! `AssetId<Image>`), 2 = single shared `BatchUniform` dynamic uniform buffer
+//! bound with per-batch dynamic offsets.
 
 use bevy::{
+    asset::{AssetEvent, AssetId},
     camera::visibility::InheritedVisibility,
-    ecs::{
-        entity::EntityHashMap,
-        query::QueryItem,
-        system::{SystemParamItem, lifetimeless::*},
-    },
+    ecs::system::{SystemParamItem, lifetimeless::*},
     math::FloatOrd,
     mesh::VertexBufferLayout,
+    platform::collections::HashMap,
     prelude::*,
     render::{
-        Extract, Render, RenderApp, RenderSystems,
-        extract_component::{ExtractComponent, ExtractComponentPlugin},
+        Extract, GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems,
         render_asset::RenderAssets,
         render_phase::{
             AddRenderCommand, DrawFunctions, PhaseItem, PhaseItemExtraIndex, RenderCommand,
@@ -26,14 +21,16 @@ use bevy::{
         },
         render_resource::{
             BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
-            BlendState, Buffer, BufferInitDescriptor, BufferUsages, ColorTargetState, ColorWrites,
-            DynamicUniformBuffer, FragmentState, MultisampleState, PipelineCache, PrimitiveState,
-            PrimitiveTopology, RenderPipelineDescriptor, SamplerBindingType, ShaderStages,
-            ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureFormat,
-            TextureSampleType, VertexAttribute, VertexFormat, VertexState, VertexStepMode,
+            BlendState, Buffer, BufferId, BufferInitDescriptor, BufferUsages, ColorTargetState,
+            ColorWrites, DynamicUniformBuffer, FragmentState, MultisampleState, PipelineCache,
+            PrimitiveState, PrimitiveTopology, RenderPipelineDescriptor, SamplerBindingType,
+            ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines,
+            TextureFormat, TextureSampleType, VertexAttribute, VertexFormat, VertexState,
+            VertexStepMode,
             binding_types::{sampler, texture_2d, uniform_buffer},
         },
         renderer::{RenderDevice, RenderQueue},
+        sync_component::{SyncComponent, SyncComponentPlugin},
         sync_world::{MainEntity, RenderEntity},
         texture::GpuImage,
         view::{ExtractedView, ViewUniform},
@@ -50,114 +47,117 @@ impl Plugin for InstancedTextRenderPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "text.wesl");
 
-        // Default `ExtractComponentPlugin` extracts unconditionally;
-        // we filter by `InheritedVisibility` ourselves in
-        // `extract_component`, matching how `bevy_ui_render`'s
-        // extracts gate on UI element visibility. Going through
-        // `extract_visible()` (which keys on `ViewVisibility`) won't
-        // work for UI text — `ViewVisibility` is set by
-        // `check_visibility`, which requires `GlobalTransform`, and
-        // our batch entities live under UI parents that have
-        // `UiGlobalTransform` instead.
-        //
-        // The batch is parented under the text-view entity (see
-        // `update_text_views`), so when the text-view or any
-        // ancestor goes `Visibility::Hidden`, the standard
-        // `visibility_propagate_system` cascade reaches the batch's
-        // `InheritedVisibility` and our `extract_component` returns
-        // `None`, dropping the batch from the render world.
+        // Sync batch entities into the render world without cloning `instances`
+        // every frame via `ExtractComponent`; `extract_text_batches` gates on
+        // `Added<RenderEntity>` / `Changed<...>` instead.
         app.add_plugins((
-            ExtractComponentPlugin::<GlyphBatchComponent>::default(),
-            ExtractComponentPlugin::<BatchTransform>::default(),
+            SyncComponentPlugin::<GlyphBatchComponent>::default(),
+            SyncComponentPlugin::<BatchTransform>::default(),
         ));
 
-        let render_app = app.sub_app_mut(RenderApp);
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
 
         render_app
             .add_render_command::<TransparentUi, DrawInstancedText>()
-            .init_resource::<SpecializedRenderPipelines<InstancedTextPipeline>>()
-            .init_resource::<BatchTransformUniforms>()
+            .init_gpu_resource::<SpecializedRenderPipelines<InstancedTextPipeline>>()
+            .init_gpu_resource::<BatchTransformUniforms>()
+            .init_gpu_resource::<AtlasTextureBindGroups>()
+            .add_systems(RenderStartup, init_instanced_text_pipeline)
             .add_systems(
                 bevy::render::ExtractSchedule,
-                extract_target_camera_render_entity,
+                (extract_text_batches, invalidate_atlas_bind_groups),
             )
             .add_systems(
                 Render,
                 (
-                    init_instanced_text_pipeline
-                        .run_if(not(resource_exists::<InstancedTextPipeline>)),
-                    queue_instanced_text
-                        .run_if(resource_exists::<InstancedTextPipeline>)
-                        .in_set(RenderSystems::Queue),
-                    prepare_batch_transform_uniforms
-                        .run_if(resource_exists::<InstancedTextPipeline>)
-                        .in_set(RenderSystems::PrepareResources),
-                    prepare_instance_buffers
-                        .run_if(resource_exists::<InstancedTextPipeline>)
-                        .in_set(RenderSystems::PrepareResources),
+                    queue_instanced_text.in_set(RenderSystems::Queue),
+                    prepare_batch_transform_uniforms.in_set(RenderSystems::PrepareResources),
+                    prepare_instance_buffers.in_set(RenderSystems::PrepareResources),
                 ),
             );
     }
 }
 
-// Bevy 0.20 requires `ExtractComponent` types to also be `SyncComponent`
-// targeting `RenderApp` so the main-world entity is mirrored into the render
-// world. Both batch components are mirrored 1:1 (their render-world twin
-// carries the same type).
-impl bevy::render::sync_component::SyncComponent<RenderApp> for GlyphBatchComponent {
-    type Target = Self;
+impl SyncComponent<RenderApp> for GlyphBatchComponent {
+    type Target = (Self, InstanceBuffer, TextureBindGroup);
 }
 
-impl bevy::render::sync_component::SyncComponent<RenderApp> for BatchTransform {
-    type Target = Self;
+impl SyncComponent<RenderApp> for BatchTransform {
+    type Target = (Self, BatchUniformOffset, ResolvedTargetCamera);
 }
 
-impl ExtractComponent<RenderApp> for GlyphBatchComponent {
-    type QueryData = (&'static GlyphBatchComponent, &'static InheritedVisibility);
-    type QueryFilter = ();
-    type Out = Self;
+type ExtractBatchRow = (
+    &'static RenderEntity,
+    &'static GlyphBatchComponent,
+    &'static BatchTransform,
+    &'static InheritedVisibility,
+);
 
-    fn extract_component((batch, vis): QueryItem<'_, '_, Self::QueryData>) -> Option<Self> {
-        if !vis.get() {
-            return None;
-        }
-        Some(GlyphBatchComponent {
-            instances: batch.instances.clone(),
-            atlas_texture: batch.atlas_texture.clone(),
-            render_layer: batch.render_layer,
-        })
-    }
-}
+type ExtractBatchFilter = Or<(
+    Added<RenderEntity>,
+    Changed<GlyphBatchComponent>,
+    Changed<BatchTransform>,
+    Changed<InheritedVisibility>,
+)>;
 
-impl ExtractComponent<RenderApp> for BatchTransform {
-    type QueryData = (&'static BatchTransform, &'static InheritedVisibility);
-    type QueryFilter = ();
-    type Out = Self;
-
-    fn extract_component((bt, vis): QueryItem<'_, '_, Self::QueryData>) -> Option<Self> {
-        if !vis.get() {
-            return None;
-        }
-        Some(*bt)
-    }
-}
-
-/// Translates each batch's main-world `target_camera` into the matching
-/// render-world entity, stored as [`ResolvedTargetCamera`] on the batch's
-/// render-world twin.
-fn extract_target_camera_render_entity(
+/// Dirty-checked extraction from main-world `TextViewBatch` entities into their
+/// persistent render-world twins.
+fn extract_text_batches(
     mut commands: Commands,
-    batches: Extract<Query<(&BatchTransform, &RenderEntity)>>,
+    batches: Extract<Query<ExtractBatchRow, ExtractBatchFilter>>,
     cam_render_entities: Extract<Query<&RenderEntity>>,
 ) {
-    for (transform, batch_render) in batches.iter() {
-        let resolved = transform
+    for (batch_render, batch, transform, vis) in batches.iter() {
+        let render_entity = batch_render.id();
+        if !vis.get() || batch.instances.is_empty() {
+            commands.entity(render_entity).remove::<(
+                GlyphBatchComponent,
+                BatchTransform,
+                ResolvedTargetCamera,
+                BatchUniformOffset,
+                InstanceBuffer,
+                TextureBindGroup,
+            )>();
+            continue;
+        }
+
+        let resolved_cam = transform
             .target_camera
             .and_then(|cam| cam_render_entities.get(cam).ok().map(|r| r.id()));
-        if let Some(target) = resolved {
-            commands
-                .entity(batch_render.id())
-                .insert(ResolvedTargetCamera(target));
+
+        let mut ec = commands.entity(render_entity);
+        ec.insert((
+            GlyphBatchComponent {
+                instances: batch.instances.clone(),
+                atlas_texture: batch.atlas_texture.clone(),
+            },
+            *transform,
+        ));
+        if let Some(target) = resolved_cam {
+            ec.insert(ResolvedTargetCamera(target));
+        } else {
+            ec.remove::<ResolvedTargetCamera>();
+        }
+    }
+}
+
+/// Evict cached atlas bind groups when underlying `Image` assets are modified
+/// (e.g. `FontAtlas` growth) or removed.
+fn invalidate_atlas_bind_groups(
+    mut events: Extract<MessageReader<AssetEvent<Image>>>,
+    mut bind_groups: ResMut<AtlasTextureBindGroups>,
+) {
+    for event in events.read() {
+        match event {
+            AssetEvent::Added { id }
+            | AssetEvent::Modified { id }
+            | AssetEvent::Removed { id }
+            | AssetEvent::Unused { id } => {
+                bind_groups.groups.remove(id);
+            }
+            _ => {}
         }
     }
 }
@@ -166,35 +166,42 @@ fn extract_target_camera_render_entity(
 #[derive(Component, Clone, Copy)]
 pub struct ResolvedTargetCamera(pub Entity);
 
+/// Per-batch dynamic offset into [`BatchTransformUniforms::buffer`].
+#[derive(Component, Clone, Copy)]
+pub struct BatchUniformOffset(pub u32);
+
 #[derive(Component)]
 pub struct InstanceBuffer {
     pub buffer: Buffer,
     pub length: usize,
+    pub capacity: u64,
 }
 
 #[derive(Component)]
 pub struct TextureBindGroup {
+    pub texture_id: AssetId<Image>,
     pub bind_group: BindGroup,
 }
 
-#[derive(Component)]
-pub struct BatchUniformBindGroup {
-    pub bind_group: BindGroup,
-    pub offset: u32,
+#[derive(Resource, Default)]
+pub struct AtlasTextureBindGroups {
+    pub groups: HashMap<AssetId<Image>, BindGroup>,
 }
 
-/// GPU layout of `BatchTransform`. `clip_max.x < 0` signals no-clip.
+/// GPU layout of `BatchTransform`. Matches `struct Batch` in `text.wesl`.
 #[derive(Clone, Copy, ShaderType)]
 pub struct BatchUniform {
     pub affine_row0: Vec3,
     pub affine_row1: Vec3,
     pub clip_min: Vec2,
     pub clip_max: Vec2,
+    pub clip_enabled: u32,
 }
 
 #[derive(Resource, Default)]
 pub struct BatchTransformUniforms {
     pub buffer: DynamicUniformBuffer<BatchUniform>,
+    pub bind_group: Option<(BufferId, BindGroup)>,
 }
 
 fn prepare_batch_transform_uniforms(
@@ -207,13 +214,12 @@ fn prepare_batch_transform_uniforms(
     mut uniforms: ResMut<BatchTransformUniforms>,
 ) {
     uniforms.buffer.clear();
-    let layout = pipeline_cache.get_bind_group_layout(&pipeline.batch_bind_group_layout);
 
-    let mut entries = Vec::new();
+    let mut offsets = Vec::new();
     for (entity, transform) in &query {
-        let (clip_min, clip_max) = match transform.clip {
-            Some(rect) => (rect.min, rect.max),
-            None => (Vec2::ZERO, Vec2::new(-1.0, -1.0)),
+        let (clip_min, clip_max, clip_enabled) = match transform.clip {
+            Some(rect) => (rect.min, rect.max, 1u32),
+            None => (Vec2::ZERO, Vec2::ZERO, 0u32),
         };
         let uniform = BatchUniform {
             affine_row0: Vec3::new(
@@ -228,63 +234,120 @@ fn prepare_batch_transform_uniforms(
             ),
             clip_min,
             clip_max,
+            clip_enabled,
         };
         let offset = uniforms.buffer.push(&uniform);
-        entries.push((entity, offset));
+        offsets.push((entity, offset));
     }
     uniforms.buffer.write_buffer(&render_device, &render_queue);
 
-    if let Some(uniform_binding) = uniforms.buffer.binding() {
-        for (entity, offset) in entries {
-            let bind_group = render_device.create_bind_group(
+    if let (Some(buffer_id), Some(binding)) = (
+        uniforms.buffer.buffer().map(|b| b.id()),
+        uniforms.buffer.binding(),
+    ) {
+        let needs_rebuild = uniforms
+            .bind_group
+            .as_ref()
+            .is_none_or(|(cached_id, _)| *cached_id != buffer_id);
+        if needs_rebuild {
+            let layout = pipeline_cache.get_bind_group_layout(&pipeline.batch_bind_group_layout);
+            let bg = render_device.create_bind_group(
                 "batch_transform_bind_group",
                 &layout,
-                &BindGroupEntries::single(uniform_binding.clone()),
+                &BindGroupEntries::single(binding),
             );
-            commands
-                .entity(entity)
-                .insert(BatchUniformBindGroup { bind_group, offset });
+            uniforms.bind_group = Some((buffer_id, bg));
+        }
+        for (entity, offset) in offsets {
+            commands.entity(entity).insert(BatchUniformOffset(offset));
         }
     }
 }
 
+type PrepareInstanceRow = (
+    Entity,
+    Ref<'static, GlyphBatchComponent>,
+    Option<&'static mut InstanceBuffer>,
+    Option<&'static TextureBindGroup>,
+);
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Prepare system accesses render device/queue, pipeline cache, and GPU asset stores"
+)]
 fn prepare_instance_buffers(
     mut commands: Commands,
-    query: Query<(Entity, &GlyphBatchComponent)>,
+    mut query: Query<PrepareInstanceRow>,
     render_device: Res<RenderDevice>,
+    render_queue: Res<RenderQueue>,
     pipeline: Res<InstancedTextPipeline>,
     pipeline_cache: Res<PipelineCache>,
     gpu_images: Res<RenderAssets<GpuImage>>,
+    mut cached_atlas_groups: ResMut<AtlasTextureBindGroups>,
 ) {
     let atlas_layout = pipeline_cache.get_bind_group_layout(&pipeline.atlas_bind_group_layout);
 
-    for (entity, batch) in &query {
+    for (entity, batch, instance_buf_opt, tex_bg_opt) in &mut query {
         if batch.instances.is_empty() {
-            commands.entity(entity).remove::<InstanceBuffer>();
+            commands
+                .entity(entity)
+                .remove::<(InstanceBuffer, TextureBindGroup)>();
             continue;
         }
 
-        let buffer = render_device.create_buffer_with_data(&BufferInitDescriptor {
-            label: Some("glyph_instance_buffer"),
-            contents: bytemuck::cast_slice(&batch.instances),
-            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
-        });
+        if batch.is_changed() || instance_buf_opt.is_none() {
+            let contents: &[u8] = bytemuck::cast_slice(&batch.instances);
+            let byte_len = contents.len() as u64;
+            match instance_buf_opt {
+                Some(mut existing)
+                    if byte_len <= existing.capacity && byte_len * 4 >= existing.capacity =>
+                {
+                    render_queue.write_buffer(&existing.buffer, 0, contents);
+                    existing.length = batch.instances.len();
+                }
+                _ => {
+                    let buffer = render_device.create_buffer_with_data(&BufferInitDescriptor {
+                        label: Some("glyph_instance_buffer"),
+                        contents,
+                        usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                    });
+                    commands.entity(entity).insert(InstanceBuffer {
+                        buffer,
+                        length: batch.instances.len(),
+                        capacity: byte_len,
+                    });
+                }
+            }
+        }
 
-        commands.entity(entity).insert(InstanceBuffer {
-            buffer,
-            length: batch.instances.len(),
-        });
+        let texture_id = batch.atlas_texture.id();
+        let cache_has_id = cached_atlas_groups.groups.contains_key(&texture_id);
+        let entity_matches =
+            tex_bg_opt.is_some_and(|tb| tb.texture_id == texture_id) && cache_has_id;
 
-        if let Some(gpu_image) = gpu_images.get(&batch.atlas_texture) {
-            let bind_group = render_device.create_bind_group(
-                "text_atlas_bind_group",
-                &atlas_layout,
-                &BindGroupEntries::sequential((&gpu_image.texture_view, &gpu_image.sampler)),
-            );
-
-            commands
-                .entity(entity)
-                .insert(TextureBindGroup { bind_group });
+        if !entity_matches
+            && let Some(bind_group) = cached_atlas_groups
+                .groups
+                .get(&texture_id)
+                .cloned()
+                .or_else(|| {
+                    let gpu_image = gpu_images.get(&batch.atlas_texture)?;
+                    let bg = render_device.create_bind_group(
+                        "text_atlas_bind_group",
+                        &atlas_layout,
+                        &BindGroupEntries::sequential((
+                            &gpu_image.texture_view,
+                            &gpu_image.sampler,
+                        )),
+                    );
+                    cached_atlas_groups.groups.insert(texture_id, bg.clone());
+                    Some(bg)
+                })
+        {
+            commands.entity(entity).insert(TextureBindGroup {
+                texture_id,
+                bind_group,
+            });
         }
     }
 }
@@ -298,8 +361,6 @@ pub struct InstancedTextPipeline {
 }
 
 fn init_instanced_text_pipeline(mut commands: Commands, asset_server: Res<AssetServer>) {
-    // Single-binding ViewUniform layout, matching Bevy UI's view layout so
-    // `SetUiViewBindGroup<0>` can bind into it directly.
     let view_layout = BindGroupLayoutDescriptor::new(
         "instanced_text_view_layout",
         &BindGroupLayoutEntries::single(
@@ -339,8 +400,6 @@ fn init_instanced_text_pipeline(mut commands: Commands, asset_server: Res<AssetS
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 pub struct InstancedTextPipelineKey {
-    /// Color target format of the view this batch renders into. Bevy 0.19 drops
-    /// the `hdr: bool` flag in favor of the view's concrete `target_format`.
     pub target_format: TextureFormat,
     pub msaa_samples: u32,
 }
@@ -349,8 +408,6 @@ impl SpecializedRenderPipeline for InstancedTextPipeline {
     type Key = InstancedTextPipelineKey;
 
     fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
-        // Per-glyph instance attributes; locations match `GlyphInstance`'s
-        // field order in `view::render`.
         let instance_layout = VertexBufferLayout {
             array_stride: std::mem::size_of::<GlyphInstance>() as u64,
             step_mode: VertexStepMode::Instance,
@@ -429,7 +486,6 @@ impl SpecializedRenderPipeline for InstancedTextPipeline {
                 cull_mode: None,
                 ..default()
             },
-            // UI pass uses no depth attachment (see `UiPassNode::run`).
             depth_stencil: None,
             multisample: MultisampleState {
                 count: key.msaa_samples,
@@ -443,7 +499,10 @@ impl SpecializedRenderPipeline for InstancedTextPipeline {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Bevy render queue systems bind several distinct ECS resources"
+)]
 fn queue_instanced_text(
     transparent_ui_draw_functions: Res<DrawFunctions<TransparentUi>>,
     instanced_text_pipeline: Res<InstancedTextPipeline>,
@@ -464,11 +523,10 @@ fn queue_instanced_text(
         .read()
         .id::<DrawInstancedText>();
 
-    let ui_view_keys: Vec<bevy::render::view::RetainedViewEntity> =
-        transparent_render_phases.keys().copied().collect();
-
-    let mut by_main_camera: EntityHashMap<(bevy::render::view::RetainedViewEntity, TextureFormat)> =
-        EntityHashMap::default();
+    let mut by_main_camera: HashMap<
+        Entity,
+        (bevy::render::view::RetainedViewEntity, TextureFormat),
+    > = HashMap::default();
     for (main_render_entity, ui_camera_view) in &main_views {
         if let Ok(view) = ui_views.get(ui_camera_view.0) {
             by_main_camera.insert(
@@ -478,17 +536,12 @@ fn queue_instanced_text(
         }
     }
 
-    // Archetype-timing fallback for the first few frames before the main
-    // camera's `UiCameraView` is visible to our query: target every UI
-    // view that has a `TransparentUi` phase. Single-camera apps (the common
-    // case) route to the only available view; multi-camera apps overshoot
-    // for a frame or two, then converge.
     let fallback_views: Vec<(bevy::render::view::RetainedViewEntity, TextureFormat)> =
         if by_main_camera.is_empty() {
             ui_views
                 .iter()
                 .map(|view| (view.retained_view_entity, view.target_format))
-                .filter(|(rve, _)| ui_view_keys.contains(rve))
+                .filter(|(rve, _)| transparent_render_phases.contains_key(rve))
                 .collect()
         } else {
             Vec::new()
@@ -499,18 +552,18 @@ fn queue_instanced_text(
             continue;
         }
 
-        let routes: Vec<(bevy::render::view::RetainedViewEntity, TextureFormat)> =
-            match resolved_cam.and_then(|c| by_main_camera.get(&c.0).copied()) {
-                Some(route) => vec![route],
-                None => fallback_views.clone(),
-            };
+        let single_route = resolved_cam.and_then(|c| by_main_camera.get(&c.0).copied());
+        let routes: &[(bevy::render::view::RetainedViewEntity, TextureFormat)] = match &single_route
+        {
+            Some(route) => core::slice::from_ref(route),
+            None => &fallback_views,
+        };
 
-        for (retained_view, target_format) in routes {
+        for &(retained_view, target_format) in routes {
             let Some(transparent_phase) = transparent_render_phases.get_mut(&retained_view) else {
                 continue;
             };
 
-            // UI pass is MSAA=1 (see `UiPassNode::run`).
             let pipeline_id = pipelines.specialize(
                 &pipeline_cache,
                 &instanced_text_pipeline,
@@ -568,21 +621,22 @@ impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetAtlasBindGroup<I> {
 struct SetBatchUniformBindGroup<const I: usize>;
 
 impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetBatchUniformBindGroup<I> {
-    type Param = ();
+    type Param = SRes<BatchTransformUniforms>;
     type ViewQuery = ();
-    type ItemQuery = Read<BatchUniformBindGroup>;
+    type ItemQuery = Read<BatchUniformOffset>;
 
     fn render<'w>(
         _item: &P,
         _view: (),
-        batch_bind_group: Option<&'w BatchUniformBindGroup>,
-        _param: SystemParamItem<'w, '_, Self::Param>,
+        batch_offset: Option<&'w BatchUniformOffset>,
+        uniforms: SystemParamItem<'w, '_, Self::Param>,
         pass: &mut TrackedRenderPass<'w>,
     ) -> RenderCommandResult {
-        let Some(bg) = batch_bind_group else {
+        let (Some(offset), Some((_, bg))) = (batch_offset, &uniforms.into_inner().bind_group)
+        else {
             return RenderCommandResult::Skip;
         };
-        pass.set_bind_group(I, &bg.bind_group, &[bg.offset]);
+        pass.set_bind_group(I, bg, &[offset.0]);
         RenderCommandResult::Success
     }
 }
@@ -608,11 +662,22 @@ impl<P: PhaseItem> RenderCommand<P> for DrawTextInstanced {
             return RenderCommandResult::Skip;
         }
 
-        // 6 vertices per glyph — the shader expands a unit quad from
-        // `vertex_index`, no mesh asset is bound.
         pass.set_vertex_buffer(0, instance_buffer.buffer.slice(..));
         pass.draw(0..6, 0..instance_buffer.length as u32);
 
         RenderCommandResult::Success
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BatchUniform;
+    use bevy::render::render_resource::ShaderType;
+
+    #[test]
+    fn batch_uniform_matches_wgsl_stride() {
+        // Two vec3<f32> (12B + 4B align padding each), two vec2<f32> (8B each),
+        // u32 clip_enabled (4B), and 12B tail align padding -> 64B uniform block.
+        assert_eq!(BatchUniform::min_size().get(), 64);
     }
 }

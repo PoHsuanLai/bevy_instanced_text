@@ -1,17 +1,14 @@
-//! Text View Demo — standalone `InstancedTextPlugins` without any editor.
+//! Text View Demo — standalone `InstancedTextPlugins` + `SelectionHighlight`.
 //!
-//! Demonstrates that the engine's `InstancedTextPlugins` (GPU + view systems)
-//! can render styled text independently, without `CodeEditorPlugin`, cursor,
-//! selection, syntax highlighting, or keybindings.
-//!
-//! `InstancedTextInteractionPlugin::<String>` is added for mouse-wheel
-//! scrolling — it routes `Pointer<Scroll>` events to the hovered text view
-//! automatically, so no custom system is needed.
+//! Demonstrates that `InstancedTextPlugins` renders multi-style text in one
+//! instanced draw call, and `InstancedTextInteractionPlugin::<String>` provides
+//! `PointerScroll` wheel scrolling plus opt-in drag selection (`SelectionHighlight`)
+//! and `Cmd/Ctrl+C` clipboard copy.
 
 use bevy::prelude::*;
 use bevy::text::TextFont;
 use bevy_instanced_text::prelude::*;
-use bevy_instanced_text_interaction::InstancedTextInteractionPlugin;
+use bevy_instanced_text_interaction::{InstancedTextInteractionPlugin, SelectionHighlight};
 
 fn main() {
     let mut app = App::new();
@@ -41,15 +38,7 @@ fn setup_camera(mut commands: Commands) {
     commands.spawn(Camera2d);
 }
 
-fn setup_text_view(
-    mut commands: Commands,
-    asset_server: Res<AssetServer>,
-    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
-) {
-    let Ok(window) = windows.single() else {
-        return;
-    };
-
+fn setup_text_view(mut commands: Commands, asset_server: Res<AssetServer>) {
     // Bevy introduction content from https://bevy.org/learn/quick-start/introduction/
     let h1 = Color::srgb(1.0, 1.0, 1.0);
     let h2 = Color::srgb(0.9, 0.75, 0.4);
@@ -172,62 +161,50 @@ fn setup_text_view(
         colored_line("benefits with greater feature completeness.", dim),
     ];
 
-    // Build rope text from the styled lines.
     let mut full_text = String::new();
-    for (i, (text, _)) in lines.iter().enumerate() {
-        full_text.push_str(text);
-        if i < lines.len() - 1 {
+    let mut by_line = bevy::platform::collections::HashMap::new();
+    for (i, (text, row_spans)) in lines.into_iter().enumerate() {
+        if i > 0 {
             full_text.push('\n');
         }
-    }
-
-    // Build LineStyles from the per-line runs.
-    let mut by_line = std::collections::HashMap::new();
-    for (i, (_text, runs)) in lines.iter().enumerate() {
-        let row_runs: Vec<FormattedSpan> = runs
-            .iter()
-            .map(|r| FormattedSpan {
-                text: _text.clone(),
-                format: r.clone(),
-                is_virtual: false,
-            })
-            .collect();
-        by_line.insert(i as u32, row_runs);
+        full_text.push_str(&text);
+        if !row_spans.is_empty() {
+            by_line.insert(i as u32, row_spans);
+        }
     }
     let line_styles = LineStyles::new(by_line);
 
     commands.spawn((
-        InstancedText::<String>::new(full_text.clone()),
+        InstancedText::<String>::new(full_text),
         line_styles,
+        SelectionHighlight,
         TextFont::from_font_size(16.0).with_font(asset_server.load("fonts/FiraMono-Regular.ttf")),
         MonoFontFaces::default().with_bold(asset_server.load("fonts/FiraMono-Medium.ttf")),
-        // Val::Px so Bevy UI layout resolves size without needing a UI camera.
+        MonoCellWidth::from_font_size(16.0),
         Node {
-            width: Val::Px(window.width()),
-            height: Val::Px(window.height()),
+            width: Val::Percent(100.0),
+            height: Val::Percent(100.0),
             padding: UiRect::all(Val::Px(16.0)),
+            overflow: Overflow::clip(),
             ..default()
         },
     ));
 }
 
-fn colored_line(text: &str, color: Color) -> (String, Vec<TextFormat>) {
-    (text.to_string(), vec![TextFormat::fg(0..text.len(), color)])
+fn colored_line(text: &str, color: Color) -> (String, Vec<FormattedSpan>) {
+    (text.to_string(), vec![span(text, fg(color))])
 }
 
-fn plain_line(text: &str) -> (String, Vec<TextFormat>) {
+fn plain_line(text: &str) -> (String, Vec<FormattedSpan>) {
     (text.to_string(), vec![])
 }
 
-fn multi_segment_line(segments: Vec<(&str, Color)>) -> (String, Vec<TextFormat>) {
+fn multi_segment_line(segments: Vec<(&str, Color)>) -> (String, Vec<FormattedSpan>) {
     let mut text = String::new();
-    let mut runs = Vec::with_capacity(segments.len());
-    let mut byte_cursor = 0;
+    let mut spans = Vec::with_capacity(segments.len());
     for (t, c) in segments {
-        let len = t.len();
         text.push_str(t);
-        runs.push(TextFormat::fg(byte_cursor..byte_cursor + len, c));
-        byte_cursor += len;
+        spans.push(span(t, fg(c)));
     }
-    (text, runs)
+    (text, spans)
 }

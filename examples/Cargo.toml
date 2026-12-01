@@ -27,7 +27,7 @@ bevy = { version = "0.20", default-features = false, features = [
 ] }
 
 bevy_instanced_text = { path = "../crates/bevy_instanced_text" }
-bevy_instanced_text_interaction = { path = "../crates/bevy_instanced_text_interaction", features = ["arboard"] }
+bevy_instanced_text_interaction = { path = "../crates/bevy_instanced_text_interaction", features = ["system_clipboard"] }
 
 [[example]]
 name = "text_view"

@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use super::glyph::ShapedLine;
 
-/// Per-entity rendering snapshot. Written by `display_map::build_display_layout`
-/// (or `trivial_layout`); read-only for the renderer.
+/// Per-entity rendering snapshot. Written by [`crate::view::text_access::produce_layouts`];
+/// read-only for the renderer.
 // Not Reflect: contains Arc<Vec<ShapedLine>> with GlyphKey leaves
 // that don't impl Reflect, and would be stale anyway (rebuilt every frame).
 #[derive(Component, Clone)]
@@ -50,6 +50,24 @@ impl Default for DisplayLayout {
 }
 
 impl DisplayLayout {
+    /// Look up a `ShapedLine` by `display_row` in O(1) when rows are contiguous
+    /// (falling back to binary search otherwise).
+    pub(crate) fn find_line(&self, display_row: u32) -> Option<&ShapedLine> {
+        if self.lines.is_empty() {
+            return None;
+        }
+        if let Some(offset) = display_row.checked_sub(self.visible_rows.start)
+            && let Some(candidate) = self.lines.get(offset as usize)
+            && candidate.display_row == display_row
+        {
+            return Some(candidate);
+        }
+        self.lines
+            .binary_search_by_key(&display_row, |l| l.display_row)
+            .ok()
+            .map(|idx| &self.lines[idx])
+    }
+
     /// Cheap nothing-changed check via pointer equality.
     pub fn lines_unchanged(&self, other: &DisplayLayout) -> bool {
         Arc::ptr_eq(&self.lines, &other.lines)
@@ -83,7 +101,7 @@ impl DisplayLayout {
     ///
     /// Returns `None` if `display_row` is not in this layout's visible window.
     pub fn x_at_byte(&self, display_row: u32, byte: usize) -> Option<f32> {
-        let line = self.lines.iter().find(|l| l.display_row == display_row)?;
+        let line = self.find_line(display_row)?;
         let concat = line.concat_byte_for_source_byte(byte);
         Some(line_x_at_byte(line, concat, self.char_width))
     }
@@ -102,9 +120,10 @@ impl DisplayLayout {
     /// gives the correct rendered span for the source bytes themselves,
     /// excluding any adjacent virtual decoration.
     ///
-    /// Source bytes are contiguous in concat space (virtuals can only sit
-    /// between source bytes, not inside them), so the concat range is just
-    /// `[concat_for(start), concat_for(start) + (end - start))`.
+    /// Advances `end_byte` past any virtual spans strictly preceding it
+    /// (`range.start < concat`) so interior virtual runs inside `[start_byte,
+    /// end_byte)` are covered while any virtual span anchored *at* `end_byte`
+    /// remains excluded.
     ///
     /// Returns `None` if `display_row` is not in this layout's visible window.
     pub fn x_after_source_range(
@@ -113,9 +132,18 @@ impl DisplayLayout {
         start_byte: usize,
         end_byte: usize,
     ) -> Option<f32> {
-        let line = self.lines.iter().find(|l| l.display_row == display_row)?;
-        let concat_start = line.concat_byte_for_source_byte(start_byte);
-        let concat_end = concat_start + end_byte.saturating_sub(start_byte);
+        if end_byte <= start_byte {
+            return self.x_at_byte(display_row, start_byte);
+        }
+        let line = self.find_line(display_row)?;
+        let mut concat_end = end_byte;
+        for range in &line.virtual_byte_ranges {
+            if range.start < concat_end {
+                concat_end += range.end - range.start;
+            } else {
+                break;
+            }
+        }
         Some(line_x_at_byte(line, concat_end, self.char_width))
     }
 
@@ -130,9 +158,9 @@ impl DisplayLayout {
     ///
     /// Returns `None` if `display_row` is not in this layout's visible window.
     pub fn byte_at_x(&self, display_row: u32, x: f32) -> Option<usize> {
-        let line = self.lines.iter().find(|l| l.display_row == display_row)?;
+        let line = self.find_line(display_row)?;
         let concat = line_byte_at_x(line, x, self.char_width);
-        Some(concat_to_source_with_snap(line, concat, x))
+        Some(concat_to_source_with_snap(line, concat, x, self.char_width))
     }
 
     /// Layout-local pixel position `(x, y_top)` of the given byte within
@@ -151,7 +179,7 @@ impl DisplayLayout {
     ///
     /// Returns `None` if `display_row` is not in this layout's visible window.
     pub fn pos_at_byte(&self, display_row: u32, byte: usize) -> Option<Vec2> {
-        let line = self.lines.iter().find(|l| l.display_row == display_row)?;
+        let line = self.find_line(display_row)?;
         let concat = line.concat_byte_for_source_byte(byte);
         let x = line.x_offset + line_x_at_byte(line, concat, self.char_width);
         Some(Vec2::new(x, line.y_top))
@@ -174,8 +202,19 @@ impl DisplayLayout {
             }
         }
         let line = best?;
+        let virtual_bytes: usize = line
+            .virtual_byte_ranges
+            .iter()
+            .map(|r| r.end - r.start)
+            .sum();
+        let source_len = line
+            .text
+            .strip_suffix('\n')
+            .unwrap_or(&line.text)
+            .len()
+            .saturating_sub(virtual_bytes);
         let local = byte_in_line.saturating_sub(line.buffer_byte_offset);
-        Some((line.display_row, local.min(line.text.len())))
+        Some((line.display_row, local.min(source_len)))
     }
 }
 
@@ -185,11 +224,15 @@ impl DisplayLayout {
 /// Snap direction: if `x_for_snap` is in the left half of the virtual
 /// run, the click is closer to its left edge — return the source byte at
 /// that edge. Otherwise return the source byte at the right edge.
-fn concat_to_source_with_snap(line: &ShapedLine, concat_byte: usize, x_for_snap: f32) -> usize {
+fn concat_to_source_with_snap(
+    line: &ShapedLine,
+    concat_byte: usize,
+    x_for_snap: f32,
+    char_width_fallback: f32,
+) -> usize {
     let Some(range) = line.virtual_range_at_concat_byte(concat_byte) else {
         return line.source_byte_for_concat_byte(concat_byte, false);
     };
-    // Find the x extent of the virtual range from shaped glyphs.
     let (range_left_x, range_right_x) = if let Some(shape) = &line.shape {
         let left = shape
             .glyphs
@@ -205,9 +248,10 @@ fn concat_to_source_with_snap(line: &ShapedLine, concat_byte: usize, x_for_snap:
             .unwrap_or(shape.width);
         (left, right)
     } else {
-        // Fallback: treat each byte as char_width-wide (rough but only used
-        // when no shape is attached, which is itself an approximation).
-        (range.start as f32, range.end as f32)
+        (
+            line_x_at_byte(line, range.start, char_width_fallback),
+            line_x_at_byte(line, range.end, char_width_fallback),
+        )
     };
     let mid = (range_left_x + range_right_x) * 0.5;
     let snap_right = x_for_snap >= mid;
@@ -219,8 +263,6 @@ fn concat_to_source_with_snap(line: &ShapedLine, concat_byte: usize, x_for_snap:
 /// positions and background widths.
 pub(crate) fn line_x_at_byte(line: &ShapedLine, byte: usize, char_width_fallback: f32) -> f32 {
     if let Some(shape) = &line.shape {
-        // Linear scan is fine — visible lines are short. Cluster starts are
-        // monotonic for LTR; BiDi isn't rendered yet so scanning is correct.
         for g in &shape.glyphs {
             if g.byte_index >= byte {
                 return g.x;
@@ -228,7 +270,12 @@ pub(crate) fn line_x_at_byte(line: &ShapedLine, byte: usize, char_width_fallback
         }
         return shape.width;
     }
-    let prefix = line.text.get(..byte).unwrap_or("");
+    let clamped = byte.min(line.text.len());
+    let safe = (0..=clamped)
+        .rev()
+        .find(|&i| line.text.is_char_boundary(i))
+        .unwrap_or(0);
+    let prefix = &line.text[..safe];
     let mut x = 0.0;
     for ch in prefix.chars() {
         if ch == '\t' {
@@ -242,9 +289,14 @@ pub(crate) fn line_x_at_byte(line: &ShapedLine, byte: usize, char_width_fallback
 
 /// Inverse of [`line_x_at_byte`]: snap a line-local pixel x to the nearest cluster boundary.
 pub(crate) fn line_byte_at_x(line: &ShapedLine, x: f32, char_width_fallback: f32) -> usize {
+    let trimmed_len = line.text.strip_suffix('\n').unwrap_or(&line.text).len();
     if let Some(shape) = &line.shape {
-        if x <= 0.0 {
-            return shape.glyphs.first().map(|g| g.byte_index).unwrap_or(0);
+        if shape.glyphs.is_empty() || x <= 0.0 {
+            return shape
+                .glyphs
+                .first()
+                .map(|g| g.byte_index.min(trimmed_len))
+                .unwrap_or(0);
         }
         for window in shape.glyphs.windows(2) {
             let cur = &window[0];
@@ -258,23 +310,35 @@ pub(crate) fn line_byte_at_x(line: &ShapedLine, x: f32, char_width_fallback: f32
                 };
             }
         }
-        return line.text.len();
+        // Check the last glyph's midpoint (`[last.x, shape.width]`), handling single-glyph lines too.
+        let last = shape.glyphs.last().expect("non-empty checked above");
+        let last_end_x = shape.width.max(last.x);
+        let mid = (last.x + last_end_x) * 0.5;
+        return if x < mid {
+            last.byte_index.min(trimmed_len)
+        } else {
+            trimmed_len
+        };
     }
-    if char_width_fallback <= 0.0 {
+    if char_width_fallback <= 0.0 || x <= 0.0 {
         return 0;
     }
-    let col = (x / char_width_fallback).max(0.0) as usize;
     let mut byte = 0;
-    let mut current_col = 0;
+    let mut current_x = 0.0;
     for ch in line.text.chars() {
-        if current_col >= col || ch == '\n' || ch == '\r' {
+        if ch == '\n' || ch == '\r' {
             break;
         }
-        if ch == '\t' {
-            current_col += 4;
+        let adv = if ch == '\t' {
+            char_width_fallback * 4.0
         } else {
-            current_col += 1;
+            char_width_fallback
+        };
+        let mid = current_x + adv * 0.5;
+        if x < mid {
+            return byte;
         }
+        current_x += adv;
         byte += ch.len_utf8();
     }
     byte
@@ -307,11 +371,58 @@ mod tests {
         assert_eq!(layout.scroll_to_bottom_target(100.0), 0.0);
     }
 
-    /// Overflowing content pins the last row to the viewport bottom.
     #[test]
     fn scroll_to_bottom_pins_last_row() {
         let layout = layout_with(20, 20.0); // 400 px content
         // Viewport 100 px — bottom 100 px shows last 5 rows, so scroll target = 300.
         assert!((layout.scroll_to_bottom_target(100.0) - 300.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn byte_at_x_snaps_single_and_last_glyph_midpoint_without_newline() {
+        use crate::gpu::{GlyphInfo, GlyphKey};
+        use crate::view::glyph::{LineShape, ShapedGlyph, ShapedLine};
+        let key = GlyphKey {
+            texture: bevy::asset::AssetId::default(),
+            info: GlyphInfo {
+                uv_min: Vec2::ZERO,
+                uv_max: Vec2::ZERO,
+                size: Vec2::ZERO,
+                offset: Vec2::ZERO,
+                advance: 0.0,
+            },
+        };
+        let shape = Arc::new(LineShape {
+            glyphs: vec![ShapedGlyph {
+                x: 0.0,
+                byte_index: 0,
+                cache_key: key,
+            }],
+            width: 10.0,
+            font_size: 16.0,
+        });
+        let layout = DisplayLayout {
+            lines: Arc::new(vec![ShapedLine {
+                display_row: 0,
+                buffer_row: 0,
+                buffer_byte_offset: 0,
+                is_wrap_continuation: false,
+                y_top: 0.0,
+                x_offset: 0.0,
+                text: "a\n".to_string(),
+                runs: Vec::new(),
+                line_bg: None,
+                line_height: None,
+                padding_top: 0.0,
+                padding_bottom: 0.0,
+                shape: Some(shape),
+                virtual_byte_ranges: Vec::new(),
+            }]),
+            visible_rows: 0..1,
+            total_display_rows: 1,
+            ..default()
+        };
+        assert_eq!(layout.byte_at_x(0, 2.0), Some(0));
+        assert_eq!(layout.byte_at_x(0, 8.0), Some(1));
     }
 }

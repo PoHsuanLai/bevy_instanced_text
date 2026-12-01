@@ -1,16 +1,16 @@
 //! Plain-data Components that plug into `produce_layouts`.
 //!
-//! The engine's layout system queries each `TextView` entity for these
+//! The engine's layout system queries each `InstancedText<T>` entity for these
 //! components. They're optional: an entity without [`HiddenLines`] shows every
 //! line; one without [`LineStyles`] renders with `DisplayLayout::default_fg`.
 
+use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::glyph::TextFormat;
 
-/// Optional Component on a `TextView` entity selecting which buffer lines
+/// Optional Component on an `InstancedText<T>` entity selecting which buffer lines
 /// the engine renders. Absent ⇒ every line is visible.
 ///
 /// `Arc<HashSet>` so cloning during change-detection is cheap. Producers
@@ -28,7 +28,7 @@ impl HiddenLines {
     }
 }
 
-/// Optional Component on a `TextView` entity carrying styled runs per
+/// Optional Component on an `InstancedText<T>` entity carrying styled runs per
 /// buffer line. Absent ⇒ every line renders with `default_fg`.
 ///
 /// Producers (e.g. the editor's syntax-styling system) compute styled runs

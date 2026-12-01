@@ -8,7 +8,7 @@
 //!
 //! ## Concepts
 //!
-//! A text view entity is a standard Bevy UI `Node` carrying a [`InstancedText<T>`].
+//! A text view entity is a standard Bevy UI `Node` carrying an [`InstancedText<T>`].
 //! Size it with `Node::width`/`height`; add `Node::padding` to inset the text
 //! area from the node edges. Everything else is standard Bevy UI — hit-testing,
 //! picking, and layout are all handled by the UI system automatically.
@@ -44,20 +44,18 @@
 //! no extra configuration needed.
 //!
 //! For split-pane layouts, give each camera a `Camera::viewport` rect (in
-//! physical pixels) so it only renders into its portion of the window. Each
-//! `TextView` entity uses `RenderLayers` to target the right camera:
+//! physical pixels) so it only renders into its portion of the window, and pair
+//! the root UI container or text view with [`UiTargetCamera`](bevy::ui::UiTargetCamera):
 //!
 //! ```rust,no_run
 //! # use bevy::prelude::*;
-//! # use bevy::camera::visibility::RenderLayers;
-//! # fn setup(mut commands: Commands, window: Query<&Window>) {
-//! let window = window.single().unwrap();
+//! # fn setup(mut commands: Commands, window: Single<&Window>) {
 //! let scale = window.scale_factor();
 //! let half_w = (window.width() * scale / 2.0) as u32;
 //! let full_h = (window.height() * scale) as u32;
 //!
 //! // Left camera.
-//! commands.spawn((
+//! let left_cam = commands.spawn((
 //!     Camera2d,
 //!     Camera {
 //!         viewport: Some(bevy::camera::Viewport {
@@ -67,14 +65,13 @@
 //!         }),
 //!         ..default()
 //!     },
-//!     RenderLayers::layer(0),
-//! ));
+//! )).id();
 //!
 //! // Left text view — sized to half the window in logical pixels.
 //! commands.spawn((
 //!     bevy_instanced_text::InstancedText::<String>::new("left pane"),
 //!     Node { width: Val::Px(window.width() / 2.0), height: Val::Px(window.height()), ..default() },
-//!     RenderLayers::layer(0),
+//!     UiTargetCamera(left_cam),
 //! ));
 //! # }
 //! ```

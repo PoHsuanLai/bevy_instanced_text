@@ -1,4 +1,4 @@
-//! Per-`TextView` rendering performance knobs.
+//! Per-`InstancedText` rendering performance knobs.
 //!
 //! Defaults are tuned for a typical desktop IDE on a 1080p–4K monitor.
 //! Override per-entity to suit unusual workloads — chat panels, log
@@ -6,15 +6,15 @@
 //!
 //! ```rust,ignore
 //! commands.spawn((
-//!     TextView,
+//!     InstancedText::<String>::new("..."),
 //!     LayoutTuning { viewport_buffer_lines: 8 },
 //!     // ...font, viewport, etc
 //! ));
 //! ```
 //!
-//! Cascaded by `TextView`'s `#[require]`, so leaving it off uses the
-//! defaults. The atlas-side shape-cache cap is a separate process-wide
-//! concern — see [`crate::gpu::DEFAULT_SHAPE_CACHE_CAPACITY`] and
+//! Leaving it off uses the defaults in [`LayoutTuning::default`]. The
+//! atlas-side shape-cache cap is a separate process-wide concern — see
+//! [`crate::gpu::DEFAULT_SHAPE_CACHE_CAPACITY`] and
 //! [`crate::gpu::GlyphAtlas::new_with_capacity`].
 
 use bevy::prelude::*;

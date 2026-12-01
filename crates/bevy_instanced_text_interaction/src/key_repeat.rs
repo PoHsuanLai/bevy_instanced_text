@@ -1,12 +1,5 @@
-//! Generic key-repeat plumbing for action enums.
-//!
-//! Lives here (not in `bevy_instanced_text`) because key-repeat is an input-
-//! timing concern, and the engine doc is explicit: "knows nothing about
-//! input." Both editor and terminal want this — both have a leafwing
-//! `Action` enum dispatched to typed editing/terminal events, and both
-//! want held-key auto-repeat without redoing the timing logic.
+//! Generic key-repeat plumbing for action enums driven by Bevy [`Time`].
 
-use bevy::platform::time::Instant;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -29,56 +22,48 @@ impl Default for KeyRepeatSettings {
     }
 }
 
-/// Per-input-manager key-repeat state. `Instant`s aren't `Reflect`; only
-/// the action enum is observable through reflection.
-///
-/// Generic over the action enum so editor + terminal can each instantiate
-/// `KeyRepeatState<EditorAction>` / `KeyRepeatState<TerminalAction>`.
+/// Per-input-manager key-repeat state tracking elapsed seconds (`Time::elapsed_secs_f64()`).
 #[derive(Component, Reflect)]
 #[reflect(Component)]
 pub struct KeyRepeatState<A: Send + Sync + Clone + Copy + Reflect + 'static> {
     pub current_action: Option<A>,
-    #[reflect(ignore)]
-    pub press_start: Option<Instant>,
-    #[reflect(ignore)]
-    pub last_repeat: Option<Instant>,
+    pub press_start_secs: Option<f64>,
+    pub last_repeat_secs: Option<f64>,
 }
 
 impl<A: Send + Sync + Clone + Copy + Reflect + 'static> Default for KeyRepeatState<A> {
     fn default() -> Self {
         Self {
             current_action: None,
-            press_start: None,
-            last_repeat: None,
+            press_start_secs: None,
+            last_repeat_secs: None,
         }
     }
 }
 
 impl<A: Send + Sync + Clone + Copy + Reflect + 'static> KeyRepeatState<A> {
-    /// Mark `action` as freshly pressed and start its repeat clock.
-    pub fn arm(&mut self, action: A, now: Instant) {
+    /// Mark `action` as freshly pressed at `now_secs` (`time.elapsed_secs_f64()`).
+    pub fn arm(&mut self, action: A, now_secs: f64) {
         self.current_action = Some(action);
-        self.press_start = Some(now);
-        self.last_repeat = None;
+        self.press_start_secs = Some(now_secs);
+        self.last_repeat_secs = None;
     }
 
-    /// If the held action's repeat clock says fire now, return the action
-    /// and update internal state. Returns `None` if no repeat is due.
-    pub fn tick(&mut self, now: Instant, settings: &KeyRepeatSettings) -> Option<A> {
+    /// Fire the held action when its repeat interval elapses at `now_secs`.
+    pub fn tick(&mut self, now_secs: f64, settings: &KeyRepeatSettings) -> Option<A> {
         let action = self.current_action?;
-        let press_start = self.press_start?;
+        let press_start = self.press_start_secs?;
         let initial = settings.initial_delay_ms as f64 / 1000.0;
         let interval = settings.repeat_delay_ms as f64 / 1000.0;
-        let elapsed = now.duration_since(press_start).as_secs_f64();
-        if elapsed < initial {
+        if now_secs - press_start < initial {
             return None;
         }
-        let should_repeat = match self.last_repeat {
-            Some(last) => now.duration_since(last).as_secs_f64() >= interval,
+        let should_repeat = match self.last_repeat_secs {
+            Some(last) => now_secs - last >= interval,
             None => true,
         };
         if should_repeat {
-            self.last_repeat = Some(now);
+            self.last_repeat_secs = Some(now_secs);
             Some(action)
         } else {
             None
@@ -88,7 +73,33 @@ impl<A: Send + Sync + Clone + Copy + Reflect + 'static> KeyRepeatState<A> {
     /// Action no longer held — stop tracking.
     pub fn release(&mut self) {
         self.current_action = None;
-        self.press_start = None;
-        self.last_repeat = None;
+        self.press_start_secs = None;
+        self.last_repeat_secs = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
+    enum Action {
+        Left,
+    }
+
+    #[test]
+    fn deterministic_repeat_timing_over_f64_seconds() {
+        let settings = KeyRepeatSettings {
+            initial_delay_ms: 500,
+            repeat_delay_ms: 50,
+        };
+        let mut state = KeyRepeatState::default();
+        state.arm(Action::Left, 1.0);
+        assert_eq!(state.tick(1.4, &settings), None);
+        assert_eq!(state.tick(1.5, &settings), Some(Action::Left));
+        assert_eq!(state.tick(1.52, &settings), None);
+        assert_eq!(state.tick(1.56, &settings), Some(Action::Left));
+        state.release();
+        assert_eq!(state.tick(2.0, &settings), None);
     }
 }
