@@ -20,8 +20,9 @@ mod sync;
 use bevy::prelude::*;
 
 pub use batch::{
-    BatchDrawData, BatchTier, FontFaces, GlyphBatch, PreparedBatch, TextBatchContext,
-    TextQuadInstance, build_layout_glyph_batches, build_overlay_batches, build_text_batches,
+    BatchDrawData, BatchTier, FontFaces, GlyphBatch, PreparedBatch, SelectedRowSpan, SelectedText,
+    TextBatchContext, TextQuadInstance, ViewTextStyle, build_layout_glyph_batches,
+    build_overlay_batches, build_text_batches,
 };
 pub use selection::{SelectionRenderPlugin, SelectionRenderSystems, render_selection_underlays};
 pub use sync::{BatchOf, TextViewBatches, TextViewRenderSystems};

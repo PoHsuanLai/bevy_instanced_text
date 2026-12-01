@@ -10,6 +10,7 @@ use bevy::math::Affine2;
 use bevy::prelude::*;
 use bevy::text::{FontAtlasSet, FontSource, FontWeight};
 use bevy::ui::ComputedNode;
+use bevy::ui::widget::TextShadow;
 
 /// Resolve the strong `Handle<Image>` for an atlas texture in `font_atlas_set`.
 fn atlas_image_handle(font_atlas_set: &FontAtlasSet, id: AssetId<Image>) -> Option<Handle<Image>> {
@@ -26,10 +27,11 @@ fn atlas_image_handle(font_atlas_set: &FontAtlasSet, id: AssetId<Image>) -> Opti
 use bevy_instanced_text_core::atlas::{
     FontStyleFlags, GlyphAtlas, GlyphInfo, SolidQuadTexture, TextPipelineEnv, UvRect,
 };
+use bevy_instanced_text_core::view::DisplayRow;
 use bevy_instanced_text_core::view::{
     BoldSynthesis, CornerRadii, DisplayLayout, FontSynthesis, ItalicSynthesis, LayoutRow,
     LineShape, RowByte, RowRect, RowSpanX, RowVertical, ShapedGlyph, StyledRun, TextDecoration,
-    line_x_at_byte, row_band_metrics,
+    TextStyle, line_x_at_byte, row_band_metrics,
 };
 
 /// Resolved font faces for one render call.
@@ -144,12 +146,58 @@ pub struct BatchDrawData {
 
 #[derive(Clone, Debug)]
 pub struct TextBatchContext {
+    /// View-level defaults from Bevy's text decoration components.
+    pub view_style: ViewTextStyle,
+    /// Selected glyph color and the selected row spans (see [`SelectedText`]).
+    pub selected: Option<SelectedText>,
     pub content_start_x: f32,
     pub content_end_inset_x: f32,
     pub horizontal_scroll_offset: f32,
     pub font_size: f32,
     pub faces: FontFaces,
     pub justify: bevy::text::Justify,
+}
+
+/// View-level text styling resolved from Bevy's own components on an
+/// `InstancedText` entity: [`TextBackgroundColor`],
+/// [`Underline`] / [`UnderlineColor`],
+/// [`Strikethrough`] /
+/// [`StrikethroughColor`] and
+/// [`TextShadow`].
+///
+/// Plain data gathered from those components by the sync system (they are not
+/// duplicated as components). They act as defaults for every run: a run's own
+/// [`TextStyle`] `bg` wins over the view background, and run decoration flags
+/// are added to the view's.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ViewTextStyle {
+    pub background: Option<Color>,
+    pub underline: bool,
+    pub underline_color: Option<Color>,
+    pub strikethrough: bool,
+    pub strikethrough_color: Option<Color>,
+    pub shadow: Option<TextShadow>,
+}
+
+/// One selected horizontal span on a display row, in row-local pixels (the same
+/// space as [`RowSpanX::Range`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SelectedRowSpan {
+    pub display_row: DisplayRow,
+    pub x0: f32,
+    pub x1: f32,
+}
+
+/// Glyphs inside these spans render in `color` (Bevy's
+/// `TextCursorStyle::selected_text_color`). `rows` is sorted by `display_row`.
+/// Maintained by the selection renderer for views whose cursor style sets a
+/// selected text color; a change rebuilds only the text batches. Bevy has no
+/// equivalent component (it keeps selection rects in `TextLayoutInfo`, which
+/// this crate does not produce).
+#[derive(Component, Clone, Debug, PartialEq)]
+pub struct SelectedText {
+    pub color: Color,
+    pub rows: Arc<[SelectedRowSpan]>,
 }
 
 /// Render layer ordering within a text view.
@@ -341,7 +389,12 @@ pub fn build_layout_glyph_batches(
     let solid_uv = solid.uv;
     let solid_id = solid.texture.id();
     let mut text_bucket = TierBucket::default();
+    let mut shadow_bucket = TierBucket::default();
     let mut line_below_bucket = TierBucket::default();
+    let view = &ctx.view_style;
+    let shadow = view.shadow.map(|s| (s.offset, linear_rgba(s.color)));
+    let selected_color = ctx.selected.as_ref().map(|s| linear_rgba(s.color));
+    let selected_rows: &[SelectedRowSpan] = ctx.selected.as_ref().map_or(&[], |s| &s.rows);
 
     for line in layout.lines.iter() {
         let line_height = line.line_height.unwrap_or(default_line_height);
@@ -406,143 +459,171 @@ pub fn build_layout_glyph_batches(
                 })
             });
 
-        if line.runs.is_empty() {
-            let style = RunStyle {
-                color: linear_rgba(layout.default_fg),
-                skew: 0.0,
-                stroke_offset_px: 0.0,
-            };
-            if let Some(shape) = shape_usable {
-                emit_shaped_run_glyphs(
-                    &shape.glyphs,
-                    RowByte(0)..RowByte(line.text.len()),
-                    anchor,
-                    style,
-                    &mut text_bucket,
+        let selected = selected_color.map(|color| {
+            let lo = selected_rows.partition_point(|r| r.display_row < line.display_row);
+            let hi = selected_rows.partition_point(|r| r.display_row <= line.display_row);
+            SelectedRun {
+                color,
+                spans: &selected_rows[lo..hi],
+            }
+        });
+
+        // Unstyled rows paint as one run in the default foreground.
+        let plain_run;
+        let runs: &[StyledRun] = if line.runs.is_empty() {
+            plain_run = [StyledRun::new(
+                RowByte(0)..RowByte(line.text.len()),
+                TextStyle::fg(layout.default_fg),
+            )];
+            &plain_run
+        } else {
+            &line.runs
+        };
+
+        for run in runs {
+            let raw_range = run.byte_range.start.0..run.byte_range.end.0;
+            if line.text.get(raw_range.clone()).is_none() {
+                warn!(
+                    "skipping StyledRun with invalid byte_range {:?} for row len {}",
+                    raw_range,
+                    line.text.len()
                 );
-            } else {
-                emit_unshaped_run_glyphs(
+                continue;
+            }
+
+            let seg_x_start = line_x_at_byte(line, run.byte_range.start, char_width);
+            let seg_x_end = line_x_at_byte(line, run.byte_range.end, char_width);
+
+            let bold = run_is_bold(run);
+            let italic = run.style.italic;
+            let (synth_bold, synth_italic) =
+                ctx.faces
+                    .needs_synth(bold, italic, run.style.font.is_some());
+            let face = RunFace {
+                source: if let Some(ref handle) = run.style.font {
+                    FontSource::Handle(handle.clone())
+                } else {
+                    ctx.faces.pick(bold, italic)
+                },
+                flags: FontStyleFlags {
+                    bold: bold && !synth_bold,
+                    italic: italic && !synth_italic,
+                },
+            };
+
+            let effective_skew = run.style.skew.unwrap_or(match ctx.faces.synthesis.italic {
+                ItalicSynthesis::Skew(s) if synth_italic => s,
+                _ => 0.0,
+            });
+            let stroke_offset_px = match ctx.faces.synthesis.bold {
+                BoldSynthesis::FauxStroke { offset_px } if synth_bold && offset_px > 0.0 => {
+                    offset_px
+                }
+                _ => 0.0,
+            };
+            let style = RunStyle {
+                color: linear_rgba(run.style.fg),
+                skew: effective_skew,
+                stroke_offset_px,
+                selected,
+            };
+            let seg_font_size = ctx.font_size * run.style.font_scale.unwrap_or(1.0);
+            let paint = RunPaint {
+                anchor,
+                style,
+                face,
+                seg_x_start,
+                seg_font_size,
+            };
+
+            let decor = resolve_run_decor(&run.style, view);
+
+            if let Some(bg) = decor.background
+                && line.line_bg != Some(bg)
+            {
+                emit_run_with_bg(
                     line,
-                    0..line.text.len(),
-                    &RunPaint {
-                        anchor,
-                        style,
-                        face: RunFace {
-                            source: ctx.faces.regular.clone(),
-                            flags: FontStyleFlags::default(),
-                        },
-                        seg_x_start: 0.0,
-                        seg_font_size: ctx.font_size,
+                    run,
+                    &paint,
+                    BgBand {
+                        seg_x_end,
+                        line_height,
+                        baseline_offset,
+                        color: bg,
                     },
+                    solid,
                     atlas,
                     env,
+                    shape_usable,
+                    RenderTargets {
+                        below: &mut line_below_bucket,
+                        text: &mut text_bucket,
+                    },
+                );
+            } else {
+                emit_run_glyphs_only(
+                    line,
+                    run,
+                    &paint,
+                    atlas,
+                    env,
+                    shape_usable,
                     &mut text_bucket,
                 );
             }
-        } else {
-            for run in &line.runs {
-                let raw_range = run.byte_range.start.0..run.byte_range.end.0;
-                if line.text.get(raw_range.clone()).is_none() {
-                    warn!(
-                        "skipping StyledRun with invalid byte_range {:?} for row len {}",
-                        raw_range,
-                        line.text.len()
-                    );
-                    continue;
-                }
 
-                let seg_x_start = line_x_at_byte(line, run.byte_range.start, char_width);
-                let seg_x_end = line_x_at_byte(line, run.byte_range.end, char_width);
+            let band = RowBand {
+                anchor,
+                line_height,
+                baseline_offset,
+                x_start: seg_x_start,
+                x_end: seg_x_end,
+            };
+            if !decor.decoration.is_empty() {
+                emit_run_decoration(
+                    decor.decoration,
+                    decor.colors,
+                    band,
+                    solid_uv,
+                    solid_id,
+                    &mut text_bucket,
+                );
+            }
 
-                let bold = run_is_bold(run);
-                let italic = run.style.italic;
-                let (synth_bold, synth_italic) =
-                    ctx.faces
-                        .needs_synth(bold, italic, run.style.font.is_some());
-                let face = RunFace {
-                    source: if let Some(ref handle) = run.style.font {
-                        FontSource::Handle(handle.clone())
-                    } else {
-                        ctx.faces.pick(bold, italic)
+            if let Some((offset, color)) = shadow {
+                let shadow_anchor = RowAnchor {
+                    line_x: anchor.line_x + offset.x,
+                    base_y: anchor.base_y + offset.y,
+                };
+                let shadow_paint = RunPaint {
+                    anchor: shadow_anchor,
+                    style: RunStyle {
+                        color,
+                        selected: None,
+                        ..paint.style
                     },
-                    flags: FontStyleFlags {
-                        bold: bold && !synth_bold,
-                        italic: italic && !synth_italic,
-                    },
+                    ..paint
                 };
-
-                let effective_skew = run.style.skew.unwrap_or(match ctx.faces.synthesis.italic {
-                    ItalicSynthesis::Skew(s) if synth_italic => s,
-                    _ => 0.0,
-                });
-                let stroke_offset_px = match ctx.faces.synthesis.bold {
-                    BoldSynthesis::FauxStroke { offset_px } if synth_bold && offset_px > 0.0 => {
-                        offset_px
-                    }
-                    _ => 0.0,
-                };
-                let style = RunStyle {
-                    color: linear_rgba(run.style.fg),
-                    skew: effective_skew,
-                    stroke_offset_px,
-                };
-                let seg_font_size = ctx.font_size * run.style.font_scale.unwrap_or(1.0);
-                let paint = RunPaint {
-                    anchor,
-                    style,
-                    face,
-                    seg_x_start,
-                    seg_font_size,
-                };
-
-                if let Some(bg) = run.style.bg
-                    && line.line_bg != Some(bg)
-                {
-                    emit_run_with_bg(
-                        line,
-                        run,
-                        &paint,
-                        BgBand {
-                            seg_x_end,
-                            line_height,
-                            baseline_offset,
-                            color: bg,
-                        },
-                        solid,
-                        atlas,
-                        env,
-                        shape_usable,
-                        RenderTargets {
-                            below: &mut line_below_bucket,
-                            text: &mut text_bucket,
-                        },
-                    );
-                } else {
-                    emit_run_glyphs_only(
-                        line,
-                        run,
-                        &paint,
-                        atlas,
-                        env,
-                        shape_usable,
-                        &mut text_bucket,
-                    );
-                }
-
-                if !run.style.decoration.is_empty() {
+                emit_run_glyphs_only(
+                    line,
+                    run,
+                    &shadow_paint,
+                    atlas,
+                    env,
+                    shape_usable,
+                    &mut shadow_bucket,
+                );
+                if !decor.decoration.is_empty() {
                     emit_run_decoration(
-                        run.style.decoration,
-                        run.style.fg,
+                        decor.decoration,
+                        DecorColors::all(color),
                         RowBand {
-                            anchor,
-                            line_height,
-                            baseline_offset,
-                            x_start: seg_x_start,
-                            x_end: seg_x_end,
+                            anchor: shadow_anchor,
+                            ..band
                         },
                         solid_uv,
                         solid_id,
-                        &mut text_bucket,
+                        &mut shadow_bucket,
                     );
                 }
             }
@@ -551,6 +632,8 @@ pub fn build_layout_glyph_batches(
 
     let mut batches = Vec::new();
     line_below_bucket.into_batches(BatchTier::Below, solid, env.font_atlas_set, &mut batches);
+    // Shadows first so they sit under every glyph batch of the text layer.
+    shadow_bucket.into_batches(BatchTier::Text, solid, env.font_atlas_set, &mut batches);
     text_bucket.into_batches(BatchTier::Text, solid, env.font_atlas_set, &mut batches);
     batches
 }
@@ -561,14 +644,47 @@ struct RowAnchor {
     base_y: f32,
 }
 
+/// Selected spans of one row plus the color glyphs inside them take.
 #[derive(Clone, Copy)]
-struct RunStyle {
+struct SelectedRun<'a> {
+    color: [f32; 4],
+    spans: &'a [SelectedRowSpan],
+}
+
+#[derive(Clone, Copy)]
+struct RunStyle<'a> {
     color: [f32; 4],
     skew: f32,
     stroke_offset_px: f32,
+    selected: Option<SelectedRun<'a>>,
 }
 
-fn glyph_quad(info: GlyphInfo, pen_x: f32, anchor: RowAnchor, style: RunStyle) -> TextQuadInstance {
+impl RunStyle<'_> {
+    /// Color for the glyph whose pen starts at `pen_x` (row-local). A glyph is
+    /// selected when its start lies in a selected span.
+    fn glyph_color(&self, pen_x: f32) -> [f32; 4] {
+        const EPS: f32 = 0.01;
+        match self.selected {
+            Some(sel)
+                if sel
+                    .spans
+                    .iter()
+                    .any(|s| pen_x >= s.x0 - EPS && pen_x < s.x1 - EPS) =>
+            {
+                sel.color
+            }
+            _ => self.color,
+        }
+    }
+}
+
+fn glyph_quad(
+    info: GlyphInfo,
+    pen_x: f32,
+    anchor: RowAnchor,
+    style: RunStyle<'_>,
+    color: [f32; 4],
+) -> TextQuadInstance {
     let node_x = anchor.line_x + pen_x + info.offset.x;
     let node_y = anchor.base_y - info.offset.y;
     TextQuadInstance {
@@ -576,7 +692,7 @@ fn glyph_quad(info: GlyphInfo, pen_x: f32, anchor: RowAnchor, style: RunStyle) -
         uv_min: info.uv.min,
         uv_max: info.uv.max,
         size: info.size,
-        color: style.color,
+        color,
         z_index: 0.0,
         corner_radii: CornerRadii::ZERO,
         skew: style.skew,
@@ -589,14 +705,15 @@ fn push_glyph(
     texture: AssetId<Image>,
     pen_x: f32,
     anchor: RowAnchor,
-    style: RunStyle,
+    style: RunStyle<'_>,
     out: &mut TierBucket,
 ) {
-    out.push(texture, glyph_quad(info, pen_x, anchor, style));
+    let color = style.glyph_color(pen_x);
+    out.push(texture, glyph_quad(info, pen_x, anchor, style, color));
     if style.stroke_offset_px > 0.0 {
         out.push(
             texture,
-            glyph_quad(info, pen_x + style.stroke_offset_px, anchor, style),
+            glyph_quad(info, pen_x + style.stroke_offset_px, anchor, style, color),
         );
     }
 }
@@ -605,7 +722,7 @@ fn emit_shaped_run_glyphs(
     glyphs: &[ShapedGlyph],
     range: Range<RowByte>,
     anchor: RowAnchor,
-    style: RunStyle,
+    style: RunStyle<'_>,
     out: &mut TierBucket,
 ) {
     for g in glyphs {
@@ -630,9 +747,9 @@ struct RunFace {
 }
 
 #[derive(Clone)]
-struct RunPaint {
+struct RunPaint<'a> {
     anchor: RowAnchor,
-    style: RunStyle,
+    style: RunStyle<'a>,
     face: RunFace,
     seg_x_start: f32,
     seg_font_size: f32,
@@ -827,9 +944,53 @@ struct RowBand {
     x_end: f32,
 }
 
+/// Underline and strikethrough colors for one run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DecorColors {
+    underline: Color,
+    strikethrough: Color,
+}
+
+impl DecorColors {
+    fn all(color: [f32; 4]) -> Self {
+        let c = Color::linear_rgba(color[0], color[1], color[2], color[3]);
+        Self {
+            underline: c,
+            strikethrough: c,
+        }
+    }
+}
+
+/// A run's effective background and decorations after layering the view-level
+/// Bevy components under the run's own [`TextStyle`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RunDecor {
+    background: Option<Color>,
+    decoration: TextDecoration,
+    colors: DecorColors,
+}
+
+fn resolve_run_decor(style: &TextStyle, view: &ViewTextStyle) -> RunDecor {
+    let mut decoration = style.decoration;
+    if view.underline {
+        decoration |= TextDecoration::UNDERLINE;
+    }
+    if view.strikethrough {
+        decoration |= TextDecoration::STRIKETHROUGH;
+    }
+    RunDecor {
+        background: style.bg.or(view.background),
+        decoration,
+        colors: DecorColors {
+            underline: view.underline_color.unwrap_or(style.fg),
+            strikethrough: view.strikethrough_color.unwrap_or(style.fg),
+        },
+    }
+}
+
 fn emit_run_decoration(
     decoration: TextDecoration,
-    fg: Color,
+    colors: DecorColors,
     band: RowBand,
     solid_uv: UvRect,
     solid_id: AssetId<Image>,
@@ -843,14 +1004,14 @@ fn emit_run_decoration(
         x_end,
     } = band;
     let thickness = (line_height * 0.07).max(1.0);
-    let color = linear_rgba(fg);
     let width = (x_end - x_start).max(1.0);
     let node_x = anchor.line_x + x_start;
 
     let y_top = anchor.base_y - line_height * 0.5 - baseline_offset;
     let rb = row_band_metrics(line_height, baseline_offset);
 
-    let mut push = |center_y_offset: f32| {
+    let mut push = |center_y_offset: f32, color: Color| {
+        let color = linear_rgba(color);
         let node_y = y_top + center_y_offset - thickness * 0.5;
         out.push(
             solid_id,
@@ -869,9 +1030,154 @@ fn emit_run_decoration(
     };
 
     if decoration.contains(TextDecoration::STRIKETHROUGH) {
-        push(rb.baseline_y_offset - rb.cap_to_descender * 0.4);
+        push(
+            rb.baseline_y_offset - rb.cap_to_descender * 0.4,
+            colors.strikethrough,
+        );
     }
     if decoration.contains(TextDecoration::UNDERLINE) {
-        push(rb.baseline_y_offset + thickness);
+        push(rb.baseline_y_offset + thickness, colors.underline);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_instanced_text_core::atlas::GlyphAtlasEntry;
+
+    const RED: Color = Color::srgb(1.0, 0.0, 0.0);
+    const GREEN: Color = Color::srgb(0.0, 1.0, 0.0);
+    const BLUE: Color = Color::srgb(0.0, 0.0, 1.0);
+
+    fn all_instances(bucket: &TierBucket) -> Vec<TextQuadInstance> {
+        bucket
+            .buckets
+            .iter()
+            .flat_map(|(_, v)| v.iter().copied())
+            .collect()
+    }
+
+    #[test]
+    fn view_style_is_default_and_run_style_overrides() {
+        let view = ViewTextStyle {
+            background: Some(RED),
+            underline: true,
+            underline_color: Some(GREEN),
+            ..default()
+        };
+        let plain = resolve_run_decor(&TextStyle::fg(BLUE), &view);
+        assert_eq!(plain.background, Some(RED));
+        assert_eq!(plain.decoration, TextDecoration::UNDERLINE);
+        assert_eq!(plain.colors.underline, GREEN);
+        // Strikethrough color falls back to the text color.
+        assert_eq!(plain.colors.strikethrough, BLUE);
+
+        let own = resolve_run_decor(
+            &TextStyle::fg(BLUE).with_bg(BLUE),
+            &ViewTextStyle {
+                strikethrough: true,
+                ..view
+            },
+        );
+        assert_eq!(own.background, Some(BLUE));
+        assert_eq!(
+            own.decoration,
+            TextDecoration::UNDERLINE | TextDecoration::STRIKETHROUGH
+        );
+
+        let none = resolve_run_decor(&TextStyle::fg(BLUE), &ViewTextStyle::default());
+        assert_eq!(none.background, None);
+        assert!(none.decoration.is_empty());
+    }
+
+    #[test]
+    fn decoration_quads_use_their_own_colors() {
+        let solid_id = AssetId::<Image>::default();
+        let mut bucket = TierBucket::default();
+        emit_run_decoration(
+            TextDecoration::UNDERLINE | TextDecoration::STRIKETHROUGH,
+            DecorColors {
+                underline: GREEN,
+                strikethrough: RED,
+            },
+            RowBand {
+                anchor: RowAnchor {
+                    line_x: 0.0,
+                    base_y: 10.0,
+                },
+                line_height: 20.0,
+                baseline_offset: 0.0,
+                x_start: 5.0,
+                x_end: 25.0,
+            },
+            UvRect {
+                min: Vec2::ZERO,
+                max: Vec2::ONE,
+            },
+            solid_id,
+            &mut bucket,
+        );
+        let quads = all_instances(&bucket);
+        assert_eq!(quads.len(), 2);
+        // Strikethrough is pushed first and sits above the underline.
+        assert_eq!(quads[0].color, linear_rgba(RED));
+        assert_eq!(quads[1].color, linear_rgba(GREEN));
+        assert!(quads[0].position.y < quads[1].position.y);
+        assert!(
+            quads
+                .iter()
+                .all(|q| q.size.x == 20.0 && q.position.x == 5.0)
+        );
+    }
+
+    fn shaped(x: f32, byte: usize) -> ShapedGlyph {
+        ShapedGlyph {
+            x,
+            byte_index: RowByte(byte),
+            atlas_entry: GlyphAtlasEntry {
+                texture: AssetId::default(),
+                info: GlyphInfo {
+                    uv: UvRect {
+                        min: Vec2::ZERO,
+                        max: Vec2::ONE,
+                    },
+                    size: Vec2::splat(8.0),
+                    offset: Vec2::ZERO,
+                },
+            },
+        }
+    }
+
+    #[test]
+    fn selected_glyphs_take_selected_color() {
+        let glyphs: Vec<_> = (0..4).map(|i| shaped(i as f32 * 10.0, i)).collect();
+        let spans = [SelectedRowSpan {
+            display_row: DisplayRow(0),
+            x0: 10.0,
+            x1: 30.0,
+        }];
+        let style = RunStyle {
+            color: linear_rgba(BLUE),
+            skew: 0.0,
+            stroke_offset_px: 0.0,
+            selected: Some(SelectedRun {
+                color: linear_rgba(RED),
+                spans: &spans,
+            }),
+        };
+        let mut bucket = TierBucket::default();
+        emit_shaped_run_glyphs(
+            &glyphs,
+            RowByte(0)..RowByte(4),
+            RowAnchor {
+                line_x: 0.0,
+                base_y: 0.0,
+            },
+            style,
+            &mut bucket,
+        );
+        let colors: Vec<_> = all_instances(&bucket).iter().map(|q| q.color).collect();
+        let (blue, red) = (linear_rgba(BLUE), linear_rgba(RED));
+        assert_eq!(colors, [blue, red, red, blue]);
     }
 }
