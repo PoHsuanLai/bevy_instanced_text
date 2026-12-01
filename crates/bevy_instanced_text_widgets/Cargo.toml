@@ -31,10 +31,13 @@ bevy = { version = "0.20", default-features = false, features = [
     "bevy_input_focus",
     "bevy_text",
     "bevy_ui",
+    "bevy_ui_widgets",
     "bevy_window",
     "ui_picking",
 ] }
 bevy_clipboard = { version = "0.20", default-features = false }
+# Same version as bevy_a11y 0.20 (`bevy::a11y`, from the `bevy_window` feature), which does not re-export it.
+accesskit = { version = "0.24", default-features = false }
 
 serde = { version = "1.0", features = ["derive"], optional = true }
 
