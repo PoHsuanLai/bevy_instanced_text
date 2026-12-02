@@ -45,3 +45,7 @@ path = "ui_inspector.rs"
 [[example]]
 name = "perf_scenarios"
 path = "perf_scenarios.rs"
+
+[[example]]
+name = "render_check"
+path = "render_check.rs"

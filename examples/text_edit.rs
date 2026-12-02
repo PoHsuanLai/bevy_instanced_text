@@ -122,7 +122,7 @@ fn draw_caret(mut views: Query<CaretView>) {
         let head = selection.selections.primary().head_offset();
         let caret = blink
             .is_visible()
-            .then(|| caret_position(&**content, layout, head, preedit))
+            .then(|| caret_position(content, layout, head, preedit))
             .flatten()
             .map(|(row, x)| caret_overlay(row, x, settings, Color::WHITE));
         overlays.0.clear();

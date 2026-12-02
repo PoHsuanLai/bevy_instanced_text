@@ -7,7 +7,8 @@
 //! PERF_SCENARIO=typing cargo run --release -p examples --example perf_scenarios
 //! ```
 //!
-//! Scenarios: `idle`, `scroll`, `scroll_wrap`, `append`, `typing`,
+//! Scenarios: `idle`, `scroll`, `scroll_wrap`, `scroll_dense` and `typing_dense`
+//! (6 px font: ~200 rows of ~100 glyphs), `append`, `typing`,
 //! `labels_static`, `labels_changing`, `bevy_labels_static`,
 //! `bevy_labels_changing`, `select_all_idle`, `select_all_scroll`,
 //! `select_head_move`. Prints mean / p50 / p95 frame time in milliseconds
@@ -36,6 +37,8 @@ enum Scenario {
     Idle,
     Scroll,
     ScrollWrap,
+    ScrollDense,
+    TypingDense,
     Append,
     Typing,
     LabelsStatic,
@@ -53,6 +56,8 @@ impl Scenario {
             "idle" => Self::Idle,
             "scroll" => Self::Scroll,
             "scroll_wrap" => Self::ScrollWrap,
+            "scroll_dense" => Self::ScrollDense,
+            "typing_dense" => Self::TypingDense,
             "append" => Self::Append,
             "typing" => Self::Typing,
             "labels_static" => Self::LabelsStatic,
@@ -83,6 +88,7 @@ struct Bench {
     frame: usize,
     last: Option<Instant>,
     samples_ms: Vec<f64>,
+    cpu_at_start: f64,
     doc_chars: usize,
 }
 
@@ -144,6 +150,7 @@ fn main() {
         frame: 0,
         last: None,
         samples_ms: Vec::new(),
+        cpu_at_start: 0.0,
         doc_chars: 0,
     })
     .add_systems(Startup, setup)
@@ -154,7 +161,15 @@ fn main() {
 
 fn setup(mut commands: Commands, mut bench: ResMut<Bench>, asset_server: Res<AssetServer>) {
     commands.spawn(Camera2d);
-    let font = TextFont::from_font_size(FONT_SIZE)
+    let font_size = if matches!(
+        bench.scenario,
+        Scenario::ScrollDense | Scenario::TypingDense
+    ) {
+        6.0
+    } else {
+        FONT_SIZE
+    };
+    let font = TextFont::from_font_size(font_size)
         .with_font(asset_server.load("fonts/FiraMono-Regular.ttf"));
     let root = commands
         .spawn(Node {
@@ -214,7 +229,7 @@ fn setup(mut commands: Commands, mut bench: ResMut<Bench>, asset_server: Res<Ass
                 indent_px: 0.0,
             });
         }
-        Scenario::Typing => {
+        Scenario::Typing | Scenario::TypingDense => {
             doc.insert(TextEditable::default());
         }
         Scenario::SelectAllIdle | Scenario::SelectAllScroll | Scenario::SelectHeadMove => {
@@ -270,6 +285,24 @@ fn spawn_labels(commands: &mut Commands, root: Entity, scenario: Scenario, font:
     }
 }
 
+/// CPU time used by all threads of this process, in seconds (10 ms resolution).
+fn process_cpu_seconds() -> f64 {
+    let Ok(stat) = std::fs::read_to_string("/proc/self/stat") else {
+        return 0.0;
+    };
+    // Fields after the parenthesised command name; utime and stime are the 12th and 13th.
+    let after_name = stat.rsplit_once(')').map_or("", |(_, rest)| rest);
+    let mut fields = after_name.split_whitespace().skip(11);
+    let mut next = || {
+        fields
+            .next()
+            .and_then(|f| f.parse::<f64>().ok())
+            .unwrap_or(0.0)
+    };
+    let (utime, stime) = (next(), next());
+    (utime + stime) / 100.0
+}
+
 fn record_frame(mut bench: ResMut<Bench>, mut exit: MessageWriter<AppExit>) {
     let now = Instant::now();
     if let Some(last) = bench.last.replace(now)
@@ -285,12 +318,14 @@ fn record_frame(mut bench: ResMut<Bench>, mut exit: MessageWriter<AppExit>) {
         sorted.sort_by(f64::total_cmp);
         let mean = sorted.iter().sum::<f64>() / sorted.len() as f64;
         let pct = |p: f64| sorted[((sorted.len() - 1) as f64 * p).round() as usize];
+        let cpu_ms = (process_cpu_seconds() - bench.cpu_at_start) * 1e3 / sorted.len() as f64;
         println!(
-            "{:?}: mean {:.2} ms | p50 {:.2} ms | p95 {:.2} ms ({} frames)",
+            "{:?}: mean {:.2} ms | p50 {:.2} ms | p95 {:.2} ms | cpu {:.2} ms/frame ({} frames)",
             bench.scenario,
             mean,
             pct(0.5),
             pct(0.95),
+            cpu_ms,
             sorted.len()
         );
         exit.write(AppExit::Success);
@@ -307,7 +342,10 @@ fn drive(
 ) {
     let frame = bench.frame;
     match bench.scenario {
-        Scenario::Scroll | Scenario::ScrollWrap | Scenario::SelectAllScroll => {
+        Scenario::Scroll
+        | Scenario::ScrollWrap
+        | Scenario::ScrollDense
+        | Scenario::SelectAllScroll => {
             if let Ok((_, mut scroll, _, sel, _)) = doc.single_mut() {
                 scroll.y = (frame * 30) as f32;
                 if frame == 0
@@ -328,7 +366,7 @@ fn drive(
                 scroll.y = 1.0e9;
             }
         }
-        Scenario::Typing => {
+        Scenario::Typing | Scenario::TypingDense => {
             if let Ok((_, mut scroll, queue, sel, cursor)) = doc.single_mut() {
                 scroll.y = 1.0e9;
                 if frame == 0 {
