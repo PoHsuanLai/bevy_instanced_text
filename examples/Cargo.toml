@@ -49,3 +49,7 @@ path = "perf_scenarios.rs"
 [[example]]
 name = "render_check"
 path = "render_check.rs"
+
+[[example]]
+name = "stress"
+path = "stress.rs"
