@@ -22,6 +22,7 @@ use crate::observers::{
     on_copy_shortcut, on_pointer_cancel, on_pointer_drag, on_pointer_drag_end, on_pointer_press,
     on_pointer_release, on_pointer_scroll, on_select_all_shortcut,
 };
+use crate::scroll::{autoscroll_selection_drag, scroll_caret_into_view};
 use crate::select_all::{
     QueuedSelectAll, apply_queued_select_all, on_focus_lost_clear_queued, on_focus_select_all,
     on_pointer_cancel_clear_queued,
@@ -35,8 +36,10 @@ use crate::select_all::{
 ///
 /// * `PreUpdate`: [`ImeToggle`](Self::ImeToggle) then [`ImeEvents`](Self::ImeEvents),
 ///   both after `InputSystems` and `InputFocusSystems::Dispatch`.
-/// * `PostUpdate`: [`ImePosition`](Self::ImePosition) after `UiSystems::PostLayout`
-///   and the text layout; the core crate's
+/// * `PostUpdate`: [`DragAutoScroll`](Self::DragAutoScroll) before the text
+///   layout, then [`CaretScroll`](Self::CaretScroll) and
+///   [`ImePosition`](Self::ImePosition) after `UiSystems::PostLayout` and the
+///   text layout; the core crate's
 ///   [`TextEditSystems::ApplyEdits`] is additionally ordered after
 ///   `InputFocusSystems::FocusChangeEvents`.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -48,6 +51,15 @@ pub enum TextInteractionSystems {
     /// Sets `Window::ime_position` from the focused view's caret (`PostUpdate`,
     /// after layout).
     ImePosition,
+    /// Scrolls editable views so their caret stays visible after the selection
+    /// changed (`PostUpdate`, after layout and before
+    /// [`ImePosition`](Self::ImePosition)). Views the caret is not in the laid-out
+    /// window of are approached over a few frames.
+    CaretScroll,
+    /// Scrolls views while a pointer selection drag is held outside them and
+    /// extends the selection (`PostUpdate`, after
+    /// [`TextEditSystems::ApplyEdits`] and before [`TextLayoutSystems`]).
+    DragAutoScroll,
 }
 
 /// Picking, keyboard, clipboard and IME interaction for text-view entities of
@@ -120,6 +132,19 @@ impl<T: TextContent> Plugin for InstancedTextWidgetsPlugin<T> {
                 .in_set(TextInteractionSystems::ImePosition)
                 .after(UiSystems::PostLayout)
                 .after(TextLayoutSystems),
+        );
+
+        app.add_systems(
+            PostUpdate,
+            (
+                scroll_caret_into_view::<T>
+                    .in_set(TextInteractionSystems::CaretScroll)
+                    .after(TextLayoutSystems),
+                autoscroll_selection_drag::<T>
+                    .in_set(TextInteractionSystems::DragAutoScroll)
+                    .after(TextEditSystems::ApplyEdits)
+                    .before(TextLayoutSystems),
+            ),
         );
 
         app.add_observer(on_pointer_press::<T>);
@@ -199,7 +224,10 @@ impl Plugin for SharedInteractionPlugin {
 
         app.configure_sets(
             PostUpdate,
-            TextEditSystems::ApplyEdits.after(InputFocusSystems::FocusChangeEvents),
+            (
+                TextEditSystems::ApplyEdits.after(InputFocusSystems::FocusChangeEvents),
+                TextInteractionSystems::CaretScroll.before(TextInteractionSystems::ImePosition),
+            ),
         );
     }
 }

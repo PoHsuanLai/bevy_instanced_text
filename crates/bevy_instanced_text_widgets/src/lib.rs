@@ -23,6 +23,7 @@ mod interaction_states;
 mod keyboard;
 mod observers;
 mod plugin;
+mod scroll;
 mod select_all;
 
 pub use a11y::{AccessibleTextSettings, FULL_TEXT_LIMIT};
