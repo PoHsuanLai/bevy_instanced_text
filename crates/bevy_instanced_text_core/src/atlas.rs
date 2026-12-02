@@ -579,8 +579,9 @@ impl GlyphAtlas {
     ///
     /// Each word (with the spaces after it) is cached on its own, so editing
     /// one word of a line reshapes only that word. The glyphs match shaping the
-    /// whole line for monospaced fonts; disable it for proportional fonts
-    /// that kern or substitute across a space.
+    /// whole line for monospaced fonts. Views with explicit `font_features` or
+    /// `font_variations` always shape whole lines; disable this for fonts that
+    /// kern or substitute across a space.
     pub fn shape_by_word(&self) -> bool {
         self.shape_by_word
     }
@@ -849,7 +850,11 @@ mod shaping {
                 return Ok(cached);
             }
 
-            let shape = if self.shape_by_word && is_word_splittable(text) {
+            // Explicit OpenType features or variations may form ligatures or
+            // contextual forms across spaces, so they keep whole-line shaping.
+            let word_safe = settings.font_features == FontFeatures::default()
+                && settings.font_variations == FontVariations::default();
+            let shape = if self.shape_by_word && word_safe && is_word_splittable(text) {
                 self.shape_words(text, font_size, font_source, style, settings, env)?
             } else {
                 self.drive_pipeline(text, font_size, font_source, style, settings, env)?
