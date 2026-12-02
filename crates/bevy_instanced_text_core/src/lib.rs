@@ -83,6 +83,6 @@ pub mod prelude {
         Selection, SelectionCollection, SelectionHighlight, SelectionId, SelectionMode,
         SelectionState, TextCursorColor, TextEditFilter, TextEditKind, TextEditQueue,
         TextEditSystems, TextEditable, TextEditingPlugin, TextSelectionColor, caret_color,
-        caret_overlay, copy_selection, selection_color, selection_text,
+        caret_overlay, caret_position, copy_selection, selection_color, selection_text,
     };
 }

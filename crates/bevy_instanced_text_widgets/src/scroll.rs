@@ -541,7 +541,6 @@ mod tests {
                 },
                 ContentMetrics {
                     max_content_width: 100.0,
-                    ..default()
                 },
                 SelectionState::default(),
                 CursorState::default(),
