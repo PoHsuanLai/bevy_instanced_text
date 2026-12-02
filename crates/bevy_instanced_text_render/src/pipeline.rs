@@ -21,7 +21,7 @@ use bevy::{
         },
         render_resource::{
             BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
-            BlendState, Buffer, BufferId, BufferInitDescriptor, BufferUsages, ColorTargetState,
+            BlendState, Buffer, BufferDescriptor, BufferId, BufferUsages, ColorTargetState,
             ColorWrites, DynamicUniformBuffer, FragmentState, MultisampleState, PipelineCache,
             PrimitiveState, PrimitiveTopology, RenderPipelineDescriptor, SamplerBindingType,
             ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines,
@@ -291,6 +291,9 @@ fn prepare_batch_uniforms(
     }
 }
 
+/// Smallest instance buffer allocated, in bytes.
+const MIN_INSTANCE_BUFFER_BYTES: u64 = 4096;
+
 type PrepareInstanceQuery = (
     Entity,
     Ref<'static, GlyphBatch>,
@@ -335,15 +338,20 @@ fn prepare_instance_buffers(
                     existing.instance_count = instance_count;
                 }
                 _ => {
-                    let buffer = render_device.create_buffer_with_data(&BufferInitDescriptor {
+                    // Leave headroom so a growing view reuses the buffer; only the used bytes
+                    // are ever written or drawn.
+                    let byte_capacity = byte_len.saturating_mul(2).max(MIN_INSTANCE_BUFFER_BYTES);
+                    let buffer = render_device.create_buffer(&BufferDescriptor {
                         label: Some("glyph_instance_buffer"),
-                        contents,
+                        size: byte_capacity,
                         usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
                     });
+                    render_queue.write_buffer(&buffer, 0, contents);
                     commands.entity(entity).insert(InstanceBuffer {
                         buffer,
                         instance_count,
-                        byte_capacity: byte_len,
+                        byte_capacity,
                     });
                 }
             }
@@ -691,7 +699,12 @@ impl<P: PhaseItem> RenderCommand<P> for DrawGlyphInstances {
             return RenderCommandResult::Skip;
         }
 
-        pass.set_vertex_buffer(0, instance_buffer.buffer.slice(..));
+        pass.set_vertex_buffer(
+            0,
+            instance_buffer.buffer.slice(
+                ..u64::from(instance_buffer.instance_count) * size_of::<TextQuadInstance>() as u64,
+            ),
+        );
         pass.draw(0..6, 0..instance_buffer.instance_count);
 
         RenderCommandResult::Success
