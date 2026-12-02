@@ -495,8 +495,22 @@ mod tests {
         }
     }
 
+    /// A patched index and its widths equal ones built from scratch for the
+    /// same content.
+    fn assert_index_is_fresh(text: &InstancedText<String>) {
+        if let Some((body, index)) = text.indexed() {
+            assert_eq!(*index, LineIndex::build(body));
+        }
+        if let Some(widths) = text.line_widths() {
+            let fresh = (0..text.content.line_count())
+                .map(|i| LineWidth::of(&text.line(i)))
+                .collect::<Vec<_>>();
+            assert_eq!(widths, fresh.as_slice());
+        }
+    }
+
     #[test]
-    fn line_index_matches_naive_through_every_mutation_path() {
+    fn line_index_is_patched_correctly_through_every_mutation_path() {
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
         let mut text = InstancedText::<String>::new(random_text(&mut rng, 3000));
         assert_matches_naive(&text);
@@ -536,7 +550,7 @@ mod tests {
                     }
                 }
             }
-            assert_matches_naive(&text);
+            assert_index_is_fresh(&text);
         }
     }
 
