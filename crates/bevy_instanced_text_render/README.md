@@ -1,5 +1,8 @@
 # bevy_instanced_text_render
 
+[![crates.io](https://img.shields.io/crates/v/bevy_instanced_text_render.svg)](https://crates.io/crates/bevy_instanced_text_render)
+[![docs.rs](https://docs.rs/bevy_instanced_text_render/badge.svg)](https://docs.rs/bevy_instanced_text_render)
+
 GPU renderer for [`bevy_instanced_text`](https://crates.io/crates/bevy_instanced_text).
 
 `InstancedTextRenderPlugin` builds instanced glyph/decoration batches from the `DisplayLayout` produced by `bevy_instanced_text_core`, keeps them in sync with UI transforms, clips, cameras and visibility, and draws them in the render world. `SelectionRenderPlugin<T>` paints `SelectionState` ranges into `SelectionUnderlays`, drawn above the host's `TextUnderlays`.

@@ -1,5 +1,8 @@
 # bevy_instanced_text_core
 
+[![crates.io](https://img.shields.io/crates/v/bevy_instanced_text_core.svg)](https://crates.io/crates/bevy_instanced_text_core)
+[![docs.rs](https://docs.rs/bevy_instanced_text_core/badge.svg)](https://docs.rs/bevy_instanced_text_core)
+
 Model, layout, CPU glyph atlas and editing model for [`bevy_instanced_text`](https://crates.io/crates/bevy_instanced_text). No `bevy_render`, no `bevy_input`, no `bevy_window`.
 
 - `InstancedText<T>`, `DisplayLayout`, styling, soft wrap, overlays/underlays.

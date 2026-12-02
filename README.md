@@ -1,5 +1,11 @@
 # bevy_instanced_text
 
+[![crates.io](https://img.shields.io/crates/v/bevy_instanced_text.svg)](https://crates.io/crates/bevy_instanced_text)
+[![docs.rs](https://docs.rs/bevy_instanced_text/badge.svg)](https://docs.rs/bevy_instanced_text)
+[![CI](https://github.com/PoHsuanLai/bevy_instanced_text/actions/workflows/ci.yml/badge.svg)](https://github.com/PoHsuanLai/bevy_instanced_text/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/PoHsuanLai/bevy_instanced_text#license)
+[![Bevy](https://img.shields.io/badge/Bevy-0.20-blue)](https://bevyengine.org)
+
 GPU-instanced text rendering for the [Bevy](https://bevyengine.org) game engine, plus the editing model and input layer (selection, clipboard, caret, picking, IME) that sit on top.
 
 It is designed to mirror Bevy UI's `Text` API as closely as possible, so moving a label, log panel, or text-heavy widget over is mostly a one-line swap. You keep spawning a `Node`, you keep using Bevy's own `TextFont` / `TextColor` / `TextLayout` components — only the content component changes. The engine then shapes and draws the whole view in **one instanced GPU draw call** instead of one quad per glyph, which is what makes it scale to editor- and terminal-sized content.
