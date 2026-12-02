@@ -155,6 +155,21 @@ pub struct LineShape {
     /// Font size at which shaping was performed. Renderer compares against its own
     /// font_size and falls back to the char_width path on mismatch.
     pub font_size: f32,
+    /// The font's underline and strikethrough metrics, from the first shaped
+    /// run. `None` for empty or unshaped lines.
+    pub decoration: Option<DecorationMetrics>,
+}
+
+/// A font's underline and strikethrough placement in logical pixels, as parley
+/// reports it for a run. Offsets are from the baseline to the top of the
+/// decoration, positive upward.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+#[reflect(Debug, Default, PartialEq)]
+pub struct DecorationMetrics {
+    pub underline_offset: f32,
+    pub underline_size: f32,
+    pub strikethrough_offset: f32,
+    pub strikethrough_size: f32,
 }
 
 bitflags::bitflags! {
@@ -195,6 +210,9 @@ pub struct TextStyle {
     pub font: Option<Handle<Font>>,
     /// Decorations drawn alongside the text.
     pub decoration: TextDecoration,
+    /// View-level decorations (Bevy's `Underline` / `Strikethrough` on the
+    /// view) this run opts out of.
+    pub without_decoration: TextDecoration,
     /// URL or anchor target if this run is a link.
     #[reflect(ignore)]
     pub link: Option<Arc<str>>,
@@ -220,6 +238,7 @@ impl TextStyle {
             italic: false,
             font: None,
             decoration: TextDecoration::empty(),
+            without_decoration: TextDecoration::empty(),
             link: None,
         }
     }
@@ -261,6 +280,12 @@ impl TextStyle {
 
     pub fn with_decoration(mut self, decoration: TextDecoration) -> Self {
         self.decoration = decoration;
+        self
+    }
+
+    /// Opt this run out of the view-level decorations in `decoration`.
+    pub fn without_decoration(mut self, decoration: TextDecoration) -> Self {
+        self.without_decoration = decoration;
         self
     }
 

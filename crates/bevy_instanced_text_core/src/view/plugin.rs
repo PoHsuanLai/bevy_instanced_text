@@ -57,6 +57,7 @@ impl Plugin for InstancedTextPlugin {
             .register_type::<RowVertical>()
             .register_type::<TextWrap>()
             .register_type::<TextUnderlays>()
+            .register_type::<super::overlay::SelectionUnderlays>()
             .register_type::<TextOverlays>()
             .register_type::<ContentMetrics>();
 

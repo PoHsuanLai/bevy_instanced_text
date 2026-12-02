@@ -61,6 +61,8 @@ pub struct GlyphInfo {
     /// Offset from the baseline in logical pixels (`offset.x` = left bearing,
     /// `offset.y` = distance from baseline to glyph top, positive = up).
     pub offset: Vec2,
+    /// `false` for color glyphs (emoji), which are drawn untinted.
+    pub is_alpha_mask: bool,
 }
 
 /// Monotonic generation counter bumped whenever [`GlyphAtlas`] invalidates its cache.
@@ -621,6 +623,7 @@ mod shaping {
             ) {
                 Ok(shape) => shape,
                 Err(ShapeLineError::FontNotLoaded) => Arc::new(LineShape {
+                    decoration: None,
                     glyphs: Vec::new(),
                     width: 0.0,
                     font_size,
@@ -628,6 +631,7 @@ mod shaping {
                 Err(err) => {
                     warn!("shape_line_with_source failed: {err}");
                     Arc::new(LineShape {
+                        decoration: None,
                         glyphs: Vec::new(),
                         width: 0.0,
                         font_size,
@@ -696,6 +700,7 @@ mod shaping {
         ) -> Result<LineShape, ShapeLineError> {
             if text.is_empty() {
                 return Ok(LineShape {
+                    decoration: None,
                     glyphs: Vec::new(),
                     width: 0.0,
                     font_size,
@@ -766,12 +771,23 @@ mod shaping {
 
             let mut cluster_byte_starts: Vec<usize> =
                 Vec::with_capacity(scratch.layout_info.glyphs.len());
+            let mut decoration: Option<crate::view::DecorationMetrics> = None;
             for line in scratch.computed.buffer().lines() {
                 let mut last_run_range: Option<core::ops::Range<usize>> = None;
                 let mut run_glyph_cursor = 0usize;
                 for item in line.items() {
                     if let parley::PositionedLayoutItem::GlyphRun(glyph_run) = item {
                         let run = glyph_run.run();
+                        if decoration.is_none() {
+                            let m = run.metrics();
+                            let inv = 1.0 / scale;
+                            decoration = Some(crate::view::DecorationMetrics {
+                                underline_offset: m.underline_offset * inv,
+                                underline_size: m.underline_size * inv,
+                                strikethrough_offset: m.strikethrough_offset * inv,
+                                strikethrough_size: m.strikethrough_size * inv,
+                            });
+                        }
                         let run_range = run.text_range();
                         if last_run_range.as_ref() != Some(&run_range) {
                             last_run_range = Some(run_range);
@@ -830,6 +846,7 @@ mod shaping {
                     size: size_phys * inv,
                     // Bevy offset = (left, -top); the crate wants (left, top).
                     offset: Vec2::new(atlas.offset.x * inv, -atlas.offset.y * inv),
+                    is_alpha_mask: atlas.is_alpha_mask,
                 };
 
                 let byte_index = cluster_byte_starts
@@ -854,6 +871,7 @@ mod shaping {
                 glyphs,
                 width,
                 font_size,
+                decoration,
             })
         }
     }
