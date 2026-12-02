@@ -569,6 +569,11 @@ fn sync_atlas_scale(
     else {
         return;
     };
+    // Compare first: `set_raster_scale` goes through `DerefMut`, which would flag
+    // the atlas as changed every frame.
+    if (atlas.raster_scale() - scale).abs() < f32::EPSILON {
+        return;
+    }
     if let Err(err) = atlas.set_raster_scale(scale) {
         warn!("ignoring invalid UI render target scale factor: {err}");
     }

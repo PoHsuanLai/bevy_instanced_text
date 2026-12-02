@@ -172,6 +172,8 @@ pub(crate) fn sync_text_views(
             strikethrough_color: row.strikethrough_color.map(|c| c.0),
             shadow: row.shadow.copied(),
         };
+        // `AppliedViewTextStyle` is inserted by the first pass over a view, so it
+        // also records that the view was built once, even when that produced no batches.
         let view_style_changed = row
             .applied_style
             .is_none_or(|applied| applied.0 != view_style);
@@ -185,7 +187,6 @@ pub(crate) fn sync_text_views(
             || view_style_changed
             || row.selected.as_ref().is_some_and(|s| s.is_changed())
             || faces_removed
-            || row.batches.is_none()
             || row.layout.is_changed()
             || row.computed.is_changed()
             || row.font.is_changed()
@@ -693,5 +694,45 @@ mod tests {
         assert!(scroll_y_resolved.max.x.is_finite());
         assert_eq!(scroll_y_resolved.min.y, 15.0);
         assert_eq!(scroll_y_resolved.max.y, 205.0);
+    }
+
+    #[test]
+    fn view_without_glyphs_is_not_rebuilt_on_idle_frames() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            bevy::image::ImagePlugin::default(),
+            bevy::text::TextPlugin,
+            bevy_instanced_text_core::GlyphAtlasPlugin,
+            bevy_instanced_text_core::InstancedTextPlugin,
+            crate::InstancedTextRenderPlugin,
+        ));
+        let view = app
+            .world_mut()
+            .spawn((
+                bevy_instanced_text_core::InstancedText::<String>::new(""),
+                ComputedNode {
+                    size: Vec2::new(200.0, 100.0),
+                    inverse_scale_factor: 1.0,
+                    ..default()
+                },
+            ))
+            .id();
+        for _ in 0..4 {
+            app.update();
+        }
+        assert!(app.world().get::<DisplayLayout>(view).is_some());
+        assert!(app.world().get::<TextViewBatches>(view).is_none());
+
+        let built_at = app.world().resource_ref::<GlyphAtlas>().last_changed();
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(
+            app.world().resource_ref::<GlyphAtlas>().last_changed(),
+            built_at,
+            "an idle view that produced no batches must not rebuild its glyph batches"
+        );
     }
 }
