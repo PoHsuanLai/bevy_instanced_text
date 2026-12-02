@@ -23,11 +23,14 @@ use super::glyph::{
     shaping_text, trim_line_end,
 };
 use super::measurement::LayoutTuning;
+use super::preedit::{PreeditAt, splice_preedit};
 use super::text::{ContentMetrics, InstancedText, TextContent};
 use super::text_style::{FormattedSpan, HiddenLines, LineStyles, TextWrap};
 use crate::atlas::{
     AtlasGeneration, BevyTextParams, FontStyleFlags, GlyphAtlas, ShapeSettings, TextPipelineEnv,
 };
+use crate::edit::ImePreedit;
+use crate::text_state::SelectionState;
 
 /// Default extra rows kept above and below the visible window.
 pub const VIEWPORT_BUFFER_LINES: u32 = 4;
@@ -286,6 +289,8 @@ pub struct LayoutQuery<T: TextContent> {
     text_layout: Option<&'static TextLayout>,
     tuning: Option<&'static LayoutTuning>,
     text_color: &'static bevy::text::TextColor,
+    preedit: Option<&'static ImePreedit>,
+    selection: Option<&'static SelectionState>,
 }
 
 type LayoutChanged<T> = Or<(
@@ -303,7 +308,7 @@ type LayoutChanged<T> = Or<(
     Changed<TextWrap>,
     Changed<TextLayout>,
     Changed<LayoutTuning>,
-    Changed<bevy::text::TextColor>,
+    Or<(Changed<bevy::text::TextColor>, Changed<ImePreedit>)>,
 )>;
 
 type LayoutQuerySet<'w, 's, T> = ParamSet<
@@ -370,6 +375,16 @@ pub fn produce_layouts<T: TextContent>(
         }
         let shape_settings =
             ShapeSettings::from_view(row.font, row.letter_spacing, row.hinting, env.rem_size);
+        let preedit = row
+            .preedit
+            .zip(row.selection)
+            .and_then(|(preedit, selection)| {
+                PreeditAt::new(
+                    &**row.buffer,
+                    selection.selections.primary().head_offset(),
+                    preedit,
+                )
+            });
         let new_layout = build_display_layout_with_env(
             &**row.buffer,
             LayoutInputs {
@@ -388,6 +403,7 @@ pub fn produce_layouts<T: TextContent>(
                 font_source: &row.font.font,
                 shape_settings: &shape_settings,
                 buffer_lines,
+                preedit,
             },
             &mut row.metrics,
             row.viewport,
@@ -457,6 +473,7 @@ pub(crate) struct LayoutInputs<'a> {
     pub font_source: &'a bevy::text::FontSource,
     pub shape_settings: &'a ShapeSettings,
     pub buffer_lines: u32,
+    pub preedit: Option<PreeditAt<'a>>,
 }
 
 /// Build a [`DisplayLayout`] for the visible viewport.
@@ -480,6 +497,7 @@ pub(crate) fn build_display_layout_with_env(
         font_source,
         shape_settings,
         buffer_lines,
+        preedit,
     } = inputs;
 
     let TextWrap {
@@ -582,7 +600,7 @@ pub(crate) fn build_display_layout_with_env(
         let styled: &[FormattedSpan] = styles.and_then(|s| s.get(buffer_row)).unwrap_or(&[]);
         let line_bg = styled.iter().find_map(|s| s.style.bg);
 
-        let (render_text, runs, virtual_ranges) = if !styled.is_empty() {
+        let (mut render_text, mut runs, mut virtual_ranges) = if !styled.is_empty() {
             let mut runs: Vec<StyledRun> = Vec::with_capacity(styled.len());
             let mut byte_cursor = 0usize;
             let mut concat = String::new();
@@ -605,6 +623,16 @@ pub(crate) fn build_display_layout_with_env(
             let raw = buffer.line(buffer_line).into_owned();
             (raw, Vec::new(), Vec::new())
         };
+        if let Some(at) = preedit.filter(|at| at.line == buffer_line) {
+            splice_preedit(
+                &mut render_text,
+                &mut runs,
+                &mut virtual_ranges,
+                at.byte_in_line,
+                at.text,
+                default_fg,
+            );
+        }
 
         let shape: Option<Arc<LineShape>> = if let Some((ref mut atlas, ref mut env)) = shaper {
             let _shape_span = bevy::prelude::info_span!("shape_line").entered();
@@ -1001,6 +1029,7 @@ mod tests {
                 font_source: &font.font,
                 shape_settings: &ShapeSettings::default(),
                 buffer_lines: VIEWPORT_BUFFER_LINES,
+                preedit: None,
             },
             &mut metrics,
             &test_computed(),
@@ -1136,6 +1165,7 @@ mod tests {
                 font_source: &font.font,
                 shape_settings: &ShapeSettings::default(),
                 buffer_lines: VIEWPORT_BUFFER_LINES,
+                preedit: None,
             },
             &mut metrics,
             &test_computed(),
@@ -1173,6 +1203,56 @@ mod tests {
         assert_eq!(row.runs[0].byte_range, RowByte(0)..RowByte(7));
         assert_eq!(row.runs[1].byte_range, RowByte(7)..RowByte(16));
         assert_eq!(row.runs[2].byte_range, RowByte(16)..RowByte(19));
+    }
+
+    #[test]
+    fn preedit_is_laid_out_inline_as_an_underlined_virtual_span() {
+        use super::super::glyph::TextDecoration;
+        let text = "abc\ndef\n";
+        let mut metrics = ContentMetrics::default();
+        let font = test_font();
+        let layout = build_display_layout_with_env(
+            &text.to_owned(),
+            LayoutInputs {
+                scroll_y: 0.0,
+                font_px: 14.0,
+                line_height: test_line_height(),
+                char_width: test_mono().resolve(0.0),
+                wrap: TextWrap::default(),
+                linebreak: LineBreak::WordBoundary,
+                default_fg: Color::WHITE,
+                font_source: &font.font,
+                shape_settings: &ShapeSettings::default(),
+                buffer_lines: VIEWPORT_BUFFER_LINES,
+                preedit: Some(PreeditAt {
+                    line: 1,
+                    byte_in_line: 1,
+                    text: "XY",
+                }),
+            },
+            &mut metrics,
+            &test_computed(),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(layout.lines[0].text, "abc\n");
+        let row = &layout.lines[1];
+        assert_eq!(row.text, "dXYef\n");
+        assert_eq!(row.virtual_byte_ranges, vec![RowByte(1)..RowByte(3)]);
+        let preedit_run = row
+            .runs
+            .iter()
+            .find(|r| r.byte_range == (RowByte(1)..RowByte(3)))
+            .expect("run for the preedit");
+        assert!(
+            preedit_run
+                .style
+                .decoration
+                .contains(TextDecoration::UNDERLINE)
+        );
+        // The caret of source byte 1 sits after the composition.
+        assert_eq!(row.concat_byte_for_source_byte(SourceByte(1)), RowByte(3));
     }
 
     #[test]
@@ -1305,6 +1385,7 @@ mod tests {
                 font_source: &font.font,
                 shape_settings: &ShapeSettings::default(),
                 buffer_lines: VIEWPORT_BUFFER_LINES,
+                preedit: None,
             },
             &mut metrics,
             &ComputedNode {

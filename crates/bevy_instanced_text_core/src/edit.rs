@@ -35,8 +35,11 @@
 //! # Semantics and limits
 //!
 //! * Offsets are Unicode scalar values (`char`s), not grapheme clusters.
-//! * `Up`/`Down` and line start/end operate on buffer (hard) lines; there is no
-//!   soft-wrap awareness and no sticky column.
+//! * `Up`/`Down` and `LineStart`/`LineEnd` move by display row (soft wrap
+//!   included) and keep a preferred x position, see [`PreferredCaretX`], when
+//!   the view has a current [`DisplayLayout`]. [`apply_text_edit`] itself has no
+//!   layout and falls back to buffer (hard) lines and char columns, which
+//!   `HardLineStart`/`HardLineEnd` always use.
 //! * Any command collapses secondary cursors to the primary selection.
 //! * Word motion looks at most 256 chars away.
 
@@ -44,7 +47,10 @@ use core::ops::Range;
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use crate::view::{InstancedText, TextContent, TextLayoutSystems, is_line_break_char};
+use crate::view::{
+    DisplayLayout, InstancedText, TextContent, TextLayoutSystems, is_line_break_char,
+};
+use crate::visual_motion::{PreferredCaretX, apply_visual_motion};
 use bevy::clipboard::{Clipboard, ClipboardPlugin, ClipboardRead};
 use bevy::prelude::*;
 use bevy::text::{TextEdit, TextReadWriteMode};
@@ -93,7 +99,13 @@ pub struct ContentMutator<T: TextContent>(pub(crate) Option<ReplaceChars<T>>);
 /// Editing can be restricted per entity with Bevy's [`TextReadWriteMode`].
 #[derive(Component, Clone, Copy, Debug, Reflect)]
 #[reflect(Component, Default, Debug)]
-#[require(SelectableText, TextEditQueue, ImePreedit, crate::CursorState)]
+#[require(
+    SelectableText,
+    TextEditQueue,
+    ImePreedit,
+    crate::CursorState,
+    crate::PreferredCaretX
+)]
 pub struct TextEditable {
     /// Whether newlines may be entered. Gates the Enter key and rejects
     /// `Insert` / `Paste` / `ImeCommit` text containing a line break
@@ -215,7 +227,9 @@ impl TextEditQueue {
     }
 }
 
-/// In-progress IME composition (excluded from the content, like Bevy's preedit).
+/// In-progress IME composition. It is excluded from the content, like Bevy's
+/// preedit, and drawn underlined at the caret as a virtual inline span of the
+/// layout; [`caret_position`](crate::caret_position) places the caret within it.
 #[derive(Component, Default, Clone, Debug, PartialEq, Eq)]
 pub struct ImePreedit {
     /// Preedit string; empty when not composing.
@@ -688,6 +702,8 @@ type EditRow<T> = (
     Option<&'static mut CursorBlink>,
     Option<&'static TextEditable>,
     Option<&'static TextEditFilter>,
+    Option<&'static DisplayLayout>,
+    Option<&'static mut PreferredCaretX>,
 );
 
 /// Drain every [`TextEditQueue`] and apply its commands.
@@ -712,6 +728,8 @@ pub fn apply_text_edit_queue<T: TextContent>(
         mut blink,
         editable,
         filter,
+        layout,
+        mut preferred,
     ) in &mut views
     {
         if queue.is_empty() {
@@ -730,6 +748,7 @@ pub fn apply_text_edit_queue<T: TextContent>(
         let mut moved = false;
         let mode = mode.copied().unwrap_or_default();
         let mut local_preedit = ImePreedit::default();
+        let preedit_before = preedit.as_deref().cloned();
         let queue = &mut *queue;
 
         // Resume a paste that was still pending on an earlier frame; edits queued
@@ -742,7 +761,10 @@ pub fn apply_text_edit_queue<T: TextContent>(
                         &mut content.bypass_change_detection().0,
                         mutator.0,
                         &mut sel,
-                        preedit.as_deref_mut().unwrap_or(&mut local_preedit),
+                        preedit
+                            .as_mut()
+                            .map(|p| p.bypass_change_detection())
+                            .unwrap_or(&mut local_preedit),
                         &mut clipboard,
                         mode,
                         &mut None,
@@ -765,12 +787,32 @@ pub fn apply_text_edit_queue<T: TextContent>(
         let edits = core::mem::take(&mut queue.pending);
         let mut iter = edits.into_iter();
         while let Some(edit) = iter.next() {
+            // The layout describes the content as of the last layout pass, so it
+            // is only trusted until the text changes.
+            if !text_changed
+                && !content.is_changed()
+                && mode != TextReadWriteMode::Static
+                && let Some(layout) = layout
+                && apply_visual_motion(
+                    &edit,
+                    &**content,
+                    &mut sel,
+                    layout,
+                    preferred.as_deref_mut(),
+                )
+            {
+                moved = true;
+                continue;
+            }
             let outcome = apply_text_edit(
                 &edit,
                 &mut content.bypass_change_detection().0,
                 mutator.0,
                 &mut sel,
-                preedit.as_deref_mut().unwrap_or(&mut local_preedit),
+                preedit
+                    .as_mut()
+                    .map(|p| p.bypass_change_detection())
+                    .unwrap_or(&mut local_preedit),
                 &mut clipboard,
                 mode,
                 &mut queue.pending_paste,
@@ -784,6 +826,15 @@ pub fn apply_text_edit_queue<T: TextContent>(
             if queue.pending_paste.is_some() {
                 queue.pending.extend(iter);
                 break;
+            }
+        }
+        // Layout reacts to changes of the composition, so only flag real ones.
+        if let Some(preedit) = preedit.as_mut()
+            && Some(&**preedit) != preedit_before.as_ref()
+        {
+            preedit.set_changed();
+            if let (Some(blink), Some(settings)) = (blink.as_deref_mut(), settings) {
+                blink.reset_on_move(settings);
             }
         }
         if text_changed || moved {
@@ -884,6 +935,7 @@ impl Plugin for TextEditingTypesPlugin {
             .register_type::<CursorStyle>()
             .register_type::<CursorBlink>()
             .register_type::<CursorState>()
+            .register_type::<PreferredCaretX>()
             .register_type::<SelectionState>()
             .register_type::<TextCursorColor>()
             .register_type::<TextSelectionColor>()

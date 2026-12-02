@@ -19,9 +19,9 @@ use bevy::text::{RemSize, TextLayout};
 use bevy::ui::ui_transform::UiGlobalTransform;
 use bevy::ui::{ComputedNode, ComputedUiRenderTargetInfo, ComputedUiTargetCamera, ScrollPosition};
 use bevy_instanced_text_core::{
-    CharOffset, ContentMetrics, CopySelectionError, CursorState, DisplayLayout, InstancedText,
-    MonoCellWidth, SelectableText, Selection, SelectionMode, SelectionState, TextContent,
-    TextEditable, copy_selection, resolve_line_height_with,
+    CharOffset, ContentMetrics, CopySelectionError, CursorBlink, CursorSettings, CursorState,
+    DisplayLayout, InstancedText, MonoCellWidth, SelectableText, Selection, SelectionMode,
+    SelectionState, TextContent, TextEditable, copy_selection, resolve_line_height_with,
 };
 
 use crate::bindings::TextInteractionBindings;
@@ -62,28 +62,55 @@ pub struct HitGeometryQuery<T: TextContent> {
 
 impl<T: TextContent> HitGeometryQueryItem<'_, '_, T> {
     pub(crate) fn hit_metrics(&self, rem_size: RemSize) -> HitTestMetrics {
-        let inv = self.computed.inverse_scale_factor();
-        let target_logical = self
-            .target_info
-            .map(|i| i.logical_size())
-            .unwrap_or_else(|| self.computed.size() * inv);
-        let line_height = self.layout.map(|l| l.line_height).unwrap_or_else(|| {
-            resolve_line_height_with(*self.lh, self.font.font_size, target_logical, rem_size)
-        });
-        let inset = self.computed.content_inset();
-        let min_inset = inset.min_inset * inv;
-        HitTestMetrics {
-            text_area_origin: min_inset,
-            scroll: self.scroll.0,
-            line_height,
-            cell_width: self.layout.map(|l| l.char_width).unwrap_or_else(|| {
-                self.mono
-                    .pitch_for_view(self.font, self.letter_spacing, target_logical, rem_size)
-            }),
-            justify: self.text_layout.map(|t| t.justify).unwrap_or_default(),
-            content_width: ((self.computed.size().x - inset.min_inset.x - inset.max_inset.x) * inv)
-                .max(0.0),
-        }
+        hit_test_metrics(
+            self.scroll.0,
+            self.font,
+            *self.lh,
+            *self.mono,
+            self.letter_spacing,
+            self.computed,
+            self.target_info,
+            self.layout,
+            self.text_layout,
+            rem_size,
+        )
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Each argument is one component of the view the metrics are read from"
+)]
+pub(crate) fn hit_test_metrics(
+    scroll: Vec2,
+    font: &TextFont,
+    lh: bevy::text::LineHeight,
+    mono: MonoCellWidth,
+    letter_spacing: Option<&bevy::text::LetterSpacing>,
+    computed: &ComputedNode,
+    target_info: Option<&ComputedUiRenderTargetInfo>,
+    layout: Option<&DisplayLayout>,
+    text_layout: Option<&TextLayout>,
+    rem_size: RemSize,
+) -> HitTestMetrics {
+    let inv = computed.inverse_scale_factor();
+    let target_logical = target_info
+        .map(|i| i.logical_size())
+        .unwrap_or_else(|| computed.size() * inv);
+    let line_height = layout
+        .map(|l| l.line_height)
+        .unwrap_or_else(|| resolve_line_height_with(lh, font.font_size, target_logical, rem_size));
+    let inset = computed.content_inset();
+    let min_inset = inset.min_inset * inv;
+    HitTestMetrics {
+        text_area_origin: min_inset,
+        scroll,
+        line_height,
+        cell_width: layout
+            .map(|l| l.char_width)
+            .unwrap_or_else(|| mono.pitch_for_view(font, letter_spacing, target_logical, rem_size)),
+        justify: text_layout.map(|t| t.justify).unwrap_or_default(),
+        content_width: ((computed.size().x - inset.min_inset.x - inset.max_inset.x) * inv).max(0.0),
     }
 }
 
@@ -96,6 +123,8 @@ type PressQuery<'w, 's, T> = Query<
         Option<&'static mut SelectionState>,
         Option<&'static mut CursorState>,
         Option<&'static MultiClickSettings>,
+        Option<&'static mut CursorBlink>,
+        Option<&'static CursorSettings>,
     ),
     (With<DisplayLayout>, With<SelectableText>),
 >;
@@ -110,6 +139,8 @@ type DragQuery<'w, 's, T> = Query<
         Option<&'static ComputedUiTargetCamera>,
         Option<&'static mut SelectionState>,
         Option<&'static mut CursorState>,
+        Option<&'static mut CursorBlink>,
+        Option<&'static CursorSettings>,
     ),
     (With<DisplayLayout>, With<SelectableText>),
 >;
@@ -222,7 +253,9 @@ pub fn on_pointer_press<T: TextContent>(
     {
         return;
     }
-    let Ok((mut drag_state, geom, sel, cursor, settings)) = views.get_mut(entity) else {
+    let Ok((mut drag_state, geom, sel, cursor, settings, blink, cursor_settings)) =
+        views.get_mut(entity)
+    else {
         return;
     };
 
@@ -285,6 +318,9 @@ pub fn on_pointer_press<T: TextContent>(
     if let Some(mut cursor) = cursor {
         cursor.position = char_pos;
     }
+    if let Some((mut blink, settings)) = blink.zip(cursor_settings) {
+        blink.reset_on_move(settings);
+    }
 
     drag_state.drag = DragPhase::Active {
         anchor_offset: char_pos,
@@ -306,7 +342,8 @@ pub fn on_pointer_drag<T: TextContent>(
     {
         return;
     }
-    let Ok((mut drag_state, geom, ui_transform, target_cam, sel, cursor)) = views.get_mut(entity)
+    let Ok((mut drag_state, geom, ui_transform, target_cam, sel, cursor, blink, cursor_settings)) =
+        views.get_mut(entity)
     else {
         return;
     };
@@ -330,11 +367,50 @@ pub fn on_pointer_drag<T: TextContent>(
         return;
     }
 
-    let inv_scale = geom.computed.inverse_scale_factor();
+    let Some(local_pos) = viewport_to_local(
+        pointer_pos,
+        geom.computed,
+        ui_transform,
+        target_cam,
+        &cameras,
+    ) else {
+        return;
+    };
+
+    let rem = rem_size.as_deref().copied().unwrap_or_default();
+    let char_pos = local_pos_to_char_offset(
+        local_pos,
+        &**geom.buffer,
+        geom.layout,
+        geom.hit_metrics(rem),
+    );
+
+    extend_drag_selection(
+        sel,
+        cursor,
+        blink.zip(cursor_settings),
+        &**geom.buffer,
+        anchor_offset,
+        mode,
+        char_pos,
+    );
+    *last_viewport_pos = pointer_pos;
+}
+
+/// Node-local logical position of a pointer at `pointer_pos` (viewport logical
+/// pixels), or `None` for a degenerate node transform.
+pub(crate) fn viewport_to_local(
+    pointer_pos: Vec2,
+    computed: &ComputedNode,
+    ui_transform: &UiGlobalTransform,
+    target_cam: Option<&ComputedUiTargetCamera>,
+    cameras: &Query<&Camera>,
+) -> Option<Vec2> {
+    let inv_scale = computed.inverse_scale_factor();
     let scale = if inv_scale > 0.0 {
         1.0 / inv_scale
     } else {
-        debug!("on_pointer_drag: non-positive inverse_scale_factor on {entity:?}; using 1.0");
+        debug!("viewport_to_local: non-positive inverse_scale_factor; using 1.0");
         1.0
     };
     let viewport_origin_logical = target_cam
@@ -345,18 +421,22 @@ pub fn on_pointer_drag<T: TextContent>(
         .unwrap_or(Vec2::ZERO);
     let cursor_viewport_phys = (pointer_pos - viewport_origin_logical) * scale;
     let local_from_center_phys = ui_transform
-        .inverse()
+        .try_inverse()?
         .transform_point2(cursor_viewport_phys);
-    let local_pos = (local_from_center_phys + geom.computed.size() * 0.5) * inv_scale;
+    Some((local_from_center_phys + computed.size() * 0.5) * inv_scale)
+}
 
-    let rem = rem_size.as_deref().copied().unwrap_or_default();
-    let char_pos = local_pos_to_char_offset(
-        local_pos,
-        &**geom.buffer,
-        geom.layout,
-        geom.hit_metrics(rem),
-    );
-
+/// Move the primary selection of a drag that started at `anchor_offset` to
+/// `char_pos`, and restart the caret blink.
+pub(crate) fn extend_drag_selection<T: TextContent>(
+    sel: Option<Mut<SelectionState>>,
+    cursor: Option<Mut<CursorState>>,
+    blink: Option<(Mut<CursorBlink>, &CursorSettings)>,
+    content: &T,
+    anchor_offset: CharOffset,
+    mode: SelectionMode,
+    char_pos: CharOffset,
+) {
     if let Some(mut sel) = sel {
         if anchor_offset == char_pos && mode == SelectionMode::Simple {
             sel.selections.set_cursor(char_pos);
@@ -364,10 +444,10 @@ pub fn on_pointer_drag<T: TextContent>(
             let mut s = Selection::with_mode(char_pos, anchor_offset, mode);
             match mode {
                 SelectionMode::Semantic => {
-                    s.expand_word(&**geom.buffer);
+                    s.expand_word(content);
                 }
                 SelectionMode::Line => {
-                    s.expand_to_lines(&**geom.buffer);
+                    s.expand_to_lines(content);
                 }
                 SelectionMode::Simple | SelectionMode::Block => {}
             }
@@ -378,7 +458,9 @@ pub fn on_pointer_drag<T: TextContent>(
     if let Some(mut cursor) = cursor {
         cursor.position = char_pos;
     }
-    *last_viewport_pos = pointer_pos;
+    if let Some((mut blink, settings)) = blink {
+        blink.reset_on_move(settings);
+    }
 }
 
 fn end_drag_on_entity(
@@ -578,6 +660,70 @@ mod tests {
                 .unwrap()
                 .is_dragging()
         );
+    }
+
+    #[test]
+    fn pointer_press_and_drag_restart_the_caret_blink() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            bevy::image::ImagePlugin::default(),
+            bevy::text::TextPlugin,
+            bevy::input::InputPlugin,
+            bevy::input_focus::InputFocusPlugin,
+            bevy::input_focus::InputDispatchPlugin,
+            bevy::picking::PickingPlugin,
+            bevy_instanced_text_core::GlyphAtlasPlugin,
+            bevy_instanced_text_core::InstancedTextPlugin,
+            crate::InstancedTextWidgetsPlugin::<String>::editable(),
+        ));
+        app.update();
+        let view = app
+            .world_mut()
+            .spawn((
+                InstancedText::<String>::new("hello world"),
+                TextEditable::default(),
+                ComputedNode {
+                    size: Vec2::new(200.0, 40.0),
+                    inverse_scale_factor: 1.0,
+                    ..default()
+                },
+            ))
+            .id();
+        app.update();
+        let hidden = CursorBlink::Blinking {
+            elapsed: core::time::Duration::from_millis(300),
+            visible: false,
+        };
+        let expected = CursorBlink::PauseAfterMove {
+            remaining: app.world().get::<CursorSettings>(view).unwrap().blink_pause,
+        };
+        *app.world_mut().get_mut::<CursorBlink>(view).unwrap() = hidden;
+        let pointer = bevy::picking::events::Pointer::new(
+            bevy::picking::pointer::PointerId::Mouse,
+            bevy::picking::pointer::Location {
+                target: bevy::camera::NormalizedRenderTarget::None {
+                    width: 800,
+                    height: 600,
+                },
+                position: Vec2::new(50.0, 10.0),
+            },
+        );
+        app.world_mut().commands().trigger(PointerPress {
+            entity: view,
+            pointer,
+            button: PointerButton::Primary,
+            hit: bevy::picking::backend::HitData::new(
+                view,
+                0.0,
+                Some(Vec3::new(0.0, 0.0, 0.0)),
+                None,
+            ),
+            count: 1,
+        });
+        app.update();
+        assert_eq!(*app.world().get::<CursorBlink>(view).unwrap(), expected);
     }
 
     #[test]
