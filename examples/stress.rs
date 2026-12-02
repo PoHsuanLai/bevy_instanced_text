@@ -11,7 +11,7 @@
 //! `Space` switches both panes between two implementations of the same
 //! content:
 //!
-//! 1. `InstancedText<IndexedLines>` (a `TextContent` with O(1) line access, see below) with per-line colored runs (`LineStyles`). Only
+//! 1. `InstancedText<String>` (a `TextContent` with O(1) line access, see below) with per-line colored runs (`LineStyles`). Only
 //!    the rows near the viewport are styled; the layout and draw cost is
 //!    proportional to what is on screen.
 //! 2. Bevy's `Text` with one `TextSpan` child entity per colored run, inside a
@@ -26,9 +26,8 @@
 //! * `STRESS_BEVY_LINES` — cap on lines in either pane in Bevy `Text` mode
 //!   (default: no cap, same content as the instanced mode)
 //! * `STRESS_LOG_RATE` — log lines appended per frame (default 300)
-//! * `STRESS_LOG_CAP` — log history in lines (default 20000). The library re-measures
-//!   a view's whole buffer (O(total chars)) whenever it changes, so a log that is
-//!   appended every frame gets slower as this grows (about 23 ms/frame at 100000)
+//! * `STRESS_LOG_CAP` — log history in lines (default 200000); the oldest 12.5 percent
+//!   is dropped in one chunk whenever the history overshoots the cap
 //! * `STRESS_START_BEVY=1` — start in the Bevy `Text` mode
 //! * `STRESS_BENCH=1` — headless-ish benchmark: print a markdown table and exit.
 //!   `STRESS_BENCH_SIZES` (comma separated, default `1000,10000,100000,1000000`),
@@ -91,7 +90,7 @@ impl Config {
         Self {
             code_lines,
             bevy_lines: env_usize("STRESS_BEVY_LINES").unwrap_or(usize::MAX),
-            log_cap: env_usize("STRESS_LOG_CAP").unwrap_or(20_000),
+            log_cap: env_usize("STRESS_LOG_CAP").unwrap_or(200_000),
             log_rate: env_usize("STRESS_LOG_RATE").unwrap_or(300),
             bench: env_flag("STRESS_BENCH"),
             record: std::env::var_os("STRESS_RECORD")
@@ -878,64 +877,6 @@ fn sanitize(line: &str) -> String {
     s
 }
 
-/// A `TextContent` over one `String` plus a table of line start offsets.
-///
-/// `String`'s own `TextContent` impl finds line `i` by scanning from the start
-/// of the buffer, so reading a visible row deep into a long document costs
-/// O(bytes before it). A host that shows long documents keeps its own line
-/// index (as a rope would), which is all this is.
-#[derive(Default)]
-struct IndexedLines {
-    text: String,
-    /// Byte offset where each line starts.
-    starts: Vec<usize>,
-}
-
-impl IndexedLines {
-    fn from_text(text: String) -> Self {
-        let mut starts = vec![0];
-        starts.extend(text.match_indices('\n').map(|(p, _)| p + 1));
-        Self { text, starts }
-    }
-
-    fn push_line(&mut self, line: &str) {
-        if self.starts.is_empty() {
-            self.starts.push(0);
-        } else {
-            self.text.push('\n');
-            self.starts.push(self.text.len());
-        }
-        self.text.push_str(line);
-    }
-
-    fn drop_front(&mut self, lines: usize) {
-        let cut = self.starts.get(lines).copied().unwrap_or(self.text.len());
-        self.text.drain(..cut);
-        self.starts.drain(..lines);
-        for s in &mut self.starts {
-            *s -= cut;
-        }
-    }
-}
-
-impl TextContent for IndexedLines {
-    fn line_count(&self) -> usize {
-        self.starts.len().max(1)
-    }
-
-    fn line(&self, i: usize) -> std::borrow::Cow<'_, str> {
-        let Some(&start) = self.starts.get(i) else {
-            return "".into();
-        };
-        let end = self.starts.get(i + 1).copied().unwrap_or(self.text.len());
-        self.text[start..end].into()
-    }
-
-    fn as_contiguous_str(&self) -> Option<&str> {
-        Some(&self.text)
-    }
-}
-
 /// The log history, shared by both modes. Instanced mode's buffer mirrors it
 /// exactly; Bevy mode renders its tail.
 #[derive(Resource)]
@@ -1069,7 +1010,6 @@ fn main() {
     )
     .add_plugins(FrameTimeDiagnosticsPlugin::default())
     .add_plugins(InstancedTextPlugins)
-    .add_plugins(TextContentPlugin::<IndexedLines>::default())
     .insert_resource(ClearColor(hex(pal::BG)))
     .insert_resource(config.clone())
     .insert_resource(mode)
@@ -1342,7 +1282,7 @@ fn spawn_pane(
         })
         .with_children(|body| {
             body.spawn((
-                InstancedText::<IndexedLines>::new(IndexedLines::default()),
+                InstancedText::<String>::default(),
                 LineStyles::default(),
                 StyledWindow::default(),
                 InstancedView,
@@ -1444,7 +1384,7 @@ fn sync_views(
     mut instanced: Query<
         (
             &Pane,
-            &mut InstancedText<IndexedLines>,
+            &mut InstancedText<String>,
             &mut StyledWindow,
             &mut Node,
         ),
@@ -1481,15 +1421,18 @@ fn sync_views(
         }
         match pane {
             Pane::Code if code_changed => {
-                buf.0 = IndexedLines::from_text(code.text(code_lines));
+                *buf = InstancedText::new(code.text(code_lines));
                 *window = StyledWindow::default();
             }
             Pane::Log if log_changed => {
-                let mut lines = IndexedLines::default();
-                for l in &stream.ring {
-                    lines.push_line(l);
+                let mut text = String::new();
+                for (i, l) in stream.ring.iter().enumerate() {
+                    if i > 0 {
+                        text.push('\n');
+                    }
+                    text.push_str(l);
                 }
-                buf.0 = lines;
+                *buf = InstancedText::new(text);
                 *window = StyledWindow::default();
             }
             _ => {}
@@ -1610,7 +1553,7 @@ fn append_log(
     mut stream: ResMut<LogStream>,
     mut state: ResMut<ViewState>,
     mut instanced: Query<
-        (&Pane, &mut InstancedText<IndexedLines>, &mut StyledWindow),
+        (&Pane, &mut InstancedText<String>, &mut StyledWindow),
         With<InstancedView>,
     >,
     roots: Query<(Entity, &Pane, Option<&Children>), With<BevyTextRoot>>,
@@ -1627,16 +1570,28 @@ fn append_log(
                 return;
             };
             if !new_lines.is_empty() {
-                for l in &new_lines {
-                    buf.0.push_line(l);
+                let mut chunk = String::new();
+                for (i, l) in new_lines.iter().enumerate() {
+                    if i > 0 || !stream.ring.is_empty() {
+                        chunk.push('\n');
+                    }
+                    chunk.push_str(l);
                 }
+                buf.push_str(&chunk);
             }
             stream.ring.extend(new_lines);
             if stream.needs_trim(config.log_cap) {
                 let drop = stream.ring.len() - config.log_cap;
+                // Remove the dropped lines and their newlines; the index is patched.
+                let chars: usize = stream
+                    .ring
+                    .iter()
+                    .take(drop)
+                    .map(|l| l.chars().count() + 1)
+                    .sum();
                 stream.ring.drain(..drop);
                 stream.trim_epoch += 1;
-                buf.0.drop_front(drop);
+                buf.replace_chars(0..chars, "");
                 window.range = 0..0;
             }
             state.log_lines = stream.ring.len();
@@ -1930,7 +1885,7 @@ impl Bench {
             measure_start: Instant::now(),
             rows: Vec::new(),
             skipped: sizes.iter().copied().filter(|&s| s > bevy_max).collect(),
-            base_log_cap: env_usize("STRESS_LOG_CAP").unwrap_or(20_000),
+            base_log_cap: env_usize("STRESS_LOG_CAP").unwrap_or(200_000),
             warm_start: Instant::now(),
         }
     }
