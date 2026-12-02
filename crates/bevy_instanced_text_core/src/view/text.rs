@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use bevy::prelude::*;
 use bevy::text::{LineHeight as BevyLineHeight, TextColor, TextFont, TextLayout};
 
-use super::font::MonoCellWidth;
+use super::font::{AutoCellWidth, MonoCellWidth};
 use super::overlay::{TextOverlays, TextUnderlays};
 
 /// Read-only buffer contract between [`InstancedText<T>`] and the layout /
@@ -204,6 +204,7 @@ impl TextContent for String {
     TextLayout,
     BevyLineHeight = BevyLineHeight::RelativeToFont(1.5),
     MonoCellWidth,
+    AutoCellWidth,
     ContentMetrics,
     TextUnderlays,
     TextOverlays,
