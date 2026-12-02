@@ -20,6 +20,7 @@ use super::font::{
 };
 use super::glyph::{
     BufferLine, DisplayRow, LayoutRow, LineShape, RowByte, ShapedGlyph, SourceByte, StyledRun,
+    shaping_text,
 };
 use super::measurement::LayoutTuning;
 use super::text::{ContentMetrics, InstancedText, TextContent};
@@ -604,9 +605,9 @@ pub(crate) fn build_display_layout_with_env(
 
         let shape: Option<Arc<LineShape>> = if let Some((ref mut atlas, ref mut env)) = shaper {
             let _shape_span = bevy::prelude::info_span!("shape_line").entered();
-            let shape_text = render_text.strip_suffix('\n').unwrap_or(&render_text);
+            let shape_text = shaping_text(&render_text);
             Some(atlas.shape_line_with_source(
-                shape_text,
+                &shape_text,
                 font_px,
                 font_source,
                 FontStyleFlags::default(),

@@ -9,6 +9,7 @@ use bevy_instanced_text_core::{
     CornerRadii, DisplayLayout, DisplayRow, InstancedText, MonoCellWidth, RowRect, RowSpanX,
     RowVertical, SelectionHighlight, SelectionMode, SelectionState, SelectionUnderlays, SourceByte,
     TextContent, TextEditSystems, TextLayoutSystems, TextSelectionColor, selection_color,
+    trim_line_end,
 };
 
 use crate::batch::{SelectedRowSpan, SelectedText};
@@ -279,10 +280,7 @@ fn selection_segments<T: TextContent>(
             .iter()
             .map(|r| r.end.0 - r.start.0)
             .sum();
-        let trimmed_len = line
-            .text
-            .strip_suffix('\n')
-            .unwrap_or(&line.text)
+        let trimmed_len = trim_line_end(&line.text)
             .len()
             .saturating_sub(virtual_bytes);
         let row_src_start = line.buffer_byte_offset.0;
@@ -294,7 +292,7 @@ fn selection_segments<T: TextContent>(
                     Some((r, s, e)) if r == brow => (s, e),
                     _ => {
                         let buf_line = buffer.line(brow);
-                        let trimmed = buf_line.strip_suffix('\n').unwrap_or(&buf_line);
+                        let trimmed = trim_line_end(&buf_line);
                         let s = char_to_byte_offset(trimmed, col_lo);
                         let e = char_to_byte_offset(trimmed, col_hi);
                         cached_block_bytes = Some((brow, s, e));

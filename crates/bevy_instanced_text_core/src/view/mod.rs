@@ -22,7 +22,8 @@ pub use font::{
 };
 pub use glyph::{
     BufferLine, DecorationMetrics, DisplayRow, LayoutRow, LineShape, RowByte, ShapedGlyph,
-    SourceByte, StyledRun, TextDecoration, TextStyle,
+    SourceByte, StyledRun, TextDecoration, TextStyle, is_line_break_char, shaping_text,
+    trim_line_end,
 };
 pub use layout_produce::{TextLayoutSystems, ViewportScroll, visible_buffer_range};
 pub use measurement::LayoutTuning;

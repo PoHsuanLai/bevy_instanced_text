@@ -4,7 +4,7 @@ use bevy::platform::sync::Arc;
 use bevy::prelude::*;
 use core::ops::Range;
 
-use super::glyph::{BufferLine, DisplayRow, LayoutRow, RowByte, SourceByte};
+use super::glyph::{BufferLine, DisplayRow, LayoutRow, RowByte, SourceByte, trim_line_end};
 
 /// Tab stop width in monospace cells used by unshaped fallback and measure paths.
 pub const TAB_WIDTH_CELLS: usize = 4;
@@ -161,10 +161,7 @@ impl DisplayLayout {
             .iter()
             .map(|r| r.end.0 - r.start.0)
             .sum();
-        let source_len = line
-            .text
-            .strip_suffix('\n')
-            .unwrap_or(&line.text)
+        let source_len = trim_line_end(&line.text)
             .len()
             .saturating_sub(virtual_bytes);
         let local = byte_in_line.0.saturating_sub(line.buffer_byte_offset.0);
@@ -242,7 +239,7 @@ pub fn line_x_at_byte(line: &LayoutRow, byte: RowByte, char_width_fallback: f32)
 
 /// Inverse of [`line_x_at_byte`]: snap a line-local pixel x to the nearest cluster boundary.
 pub(crate) fn line_byte_at_x(line: &LayoutRow, x: f32, char_width_fallback: f32) -> RowByte {
-    let trimmed_len = line.text.strip_suffix('\n').unwrap_or(&line.text).len();
+    let trimmed_len = trim_line_end(&line.text).len();
     if let Some(shape) = &line.shape {
         if shape.glyphs.is_empty() || x <= 0.0 {
             return RowByte(
@@ -375,5 +372,68 @@ mod tests {
         };
         assert_eq!(layout.byte_at_x(0u32, 2.0), Some(SourceByte(0)));
         assert_eq!(layout.byte_at_x(0u32, 8.0), Some(SourceByte(1)));
+    }
+
+    fn two_glyph_layout(text: &str) -> DisplayLayout {
+        use crate::atlas::{GlyphAtlasEntry, GlyphInfo, UvRect};
+        use crate::view::glyph::{LineShape, ShapedGlyph};
+        let entry = GlyphAtlasEntry {
+            texture: bevy::asset::AssetId::default(),
+            info: GlyphInfo {
+                uv: UvRect::default(),
+                size: Vec2::ZERO,
+                offset: Vec2::ZERO,
+                is_alpha_mask: true,
+            },
+        };
+        let glyph = |x: f32, byte: usize| ShapedGlyph {
+            x,
+            byte_index: RowByte(byte),
+            atlas_entry: entry,
+        };
+        let shape = Arc::new(LineShape {
+            decoration: None,
+            glyphs: vec![glyph(0.0, 0), glyph(10.0, 1)],
+            width: 20.0,
+            font_size: 16.0,
+        });
+        DisplayLayout {
+            lines: Arc::new(vec![LayoutRow {
+                display_row: DisplayRow(0),
+                buffer_row: BufferLine(0),
+                buffer_byte_offset: SourceByte::ZERO,
+                is_wrap_continuation: false,
+                y_top: 0.0,
+                x_offset: 0.0,
+                text: text.to_string(),
+                runs: Vec::new(),
+                line_bg: None,
+                line_height: None,
+                shape: Some(shape),
+                virtual_byte_ranges: Vec::new(),
+            }]),
+            visible_rows: 0..1,
+            total_display_rows: 1,
+            ..default()
+        }
+    }
+
+    #[test]
+    fn byte_at_x_past_crlf_line_end_stays_before_the_terminator() {
+        for text in ["ab\r\n", "ab\n", "ab\r", "ab"] {
+            let layout = two_glyph_layout(text);
+            assert_eq!(
+                layout.byte_at_x(0u32, 500.0),
+                Some(SourceByte(2)),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn buffer_to_display_clamps_to_crlf_trimmed_length() {
+        let layout = two_glyph_layout("ab\r\n");
+        let (_, byte) = layout.buffer_to_display(0u32, SourceByte(3)).unwrap();
+        assert_eq!(byte, SourceByte(2));
     }
 }

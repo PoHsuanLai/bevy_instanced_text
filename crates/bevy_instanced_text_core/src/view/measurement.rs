@@ -13,7 +13,7 @@ use bevy::ui::{
 
 use super::display_layout::TAB_WIDTH_CELLS;
 use super::font::{MonoCellWidth, resolve_line_height_with};
-use super::glyph::BufferLine;
+use super::glyph::{BufferLine, trim_line_end};
 use super::text::{InstancedText, TextContent};
 use super::text_style::{HiddenLines, TextWrap};
 
@@ -179,13 +179,13 @@ fn intrinsic_widths<T: TextContent>(
     match buffer.as_contiguous_str() {
         Some(body) => {
             for (idx, trimmed) in body.split('\n').enumerate() {
-                measure_line(idx, trimmed);
+                measure_line(idx, trim_line_end(trimmed));
             }
         }
         None => {
             for i in 0..buffer.line_count() {
                 let line = buffer.line(i);
-                measure_line(i, line.strip_suffix('\n').unwrap_or(&line));
+                measure_line(i, trim_line_end(&line));
             }
         }
     }

@@ -9,6 +9,7 @@ use bevy::prelude::*;
 use bevy::text::FontWeight;
 use core::fmt;
 use core::ops::Range;
+use std::borrow::Cow;
 
 /// Zero-based index of a logical line in the source [`super::text::TextContent`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Reflect)]
@@ -356,6 +357,44 @@ pub struct LayoutRow {
     pub virtual_byte_ranges: Vec<Range<RowByte>>,
 }
 
+/// Strip one trailing line terminator (`"\n"`, `"\r\n"` or a lone `"\r"`)
+/// from a line of text.
+pub fn trim_line_end(text: &str) -> &str {
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    text.strip_suffix('\r').unwrap_or(text)
+}
+
+/// Whether `ch` breaks a line in Unicode terms: CR, LF, VT, FF, NEL, LS or PS.
+pub fn is_line_break_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
+/// The text to hand to the shaper for a row: the line terminator is removed
+/// and every other line-break character is replaced by a blank of the same
+/// UTF-8 length, so byte offsets into the result equal byte offsets into
+/// `text` and the shaper never starts a new line inside a row.
+pub fn shaping_text(text: &str) -> Cow<'_, str> {
+    let text = trim_line_end(text);
+    if !text.chars().any(is_line_break_char) {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(
+        text.chars()
+            .map(|c| match c {
+                c if !is_line_break_char(c) => c,
+                _ => match c.len_utf8() {
+                    1 => ' ',
+                    2 => '\u{a0}',
+                    _ => '\u{2003}',
+                },
+            })
+            .collect(),
+    )
+}
+
 impl LayoutRow {
     /// Translate a source-byte offset (a byte the cursor can occupy — one
     /// that exists in the source buffer, not inserted by a virtual span)
@@ -473,5 +512,20 @@ mod tests {
             Some(RowByte(5)..RowByte(10))
         );
         assert_eq!(row.virtual_range_at_concat_byte(RowByte(10)), None);
+    }
+
+    #[test]
+    fn shaping_text_keeps_byte_offsets_and_removes_breaks() {
+        assert_eq!(trim_line_end("ab\r\n"), "ab");
+        assert_eq!(trim_line_end("ab\r"), "ab");
+        assert_eq!(trim_line_end("ab\n"), "ab");
+        assert_eq!(shaping_text("ab\r\n"), "ab");
+        for ch in ['\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'] {
+            let input = format!("a{ch}b");
+            let out = shaping_text(&input);
+            assert_eq!(out.len(), input.len(), "{ch:?}");
+            assert!(!out.chars().any(is_line_break_char), "{ch:?}");
+            assert!(out.starts_with('a') && out.ends_with('b'));
+        }
     }
 }

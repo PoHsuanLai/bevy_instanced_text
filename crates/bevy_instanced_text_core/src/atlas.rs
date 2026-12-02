@@ -1381,7 +1381,6 @@ mod tests {
         assert!(matches!(err, ShapeLineError::FontNotLoaded));
     }
 
-
     fn font_size_env() -> (HeadlessTextEnv, bevy::prelude::Handle<bevy::text::Font>) {
         let mut env = HeadlessTextEnv::new();
         let bytes = include_bytes!("../../../examples/assets/fonts/FiraMono-Regular.ttf");

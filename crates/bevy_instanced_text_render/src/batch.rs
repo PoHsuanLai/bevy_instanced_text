@@ -31,7 +31,7 @@ use bevy_instanced_text_core::view::DisplayRow;
 use bevy_instanced_text_core::view::{
     BoldSynthesis, CornerRadii, DecorationMetrics, DisplayLayout, FontSynthesis, ItalicSynthesis,
     LayoutRow, LineShape, RowByte, RowRect, RowSpanX, RowVertical, ShapedGlyph, StyledRun,
-    TextDecoration, TextStyle, line_x_at_byte, row_band_metrics,
+    TextDecoration, TextStyle, line_x_at_byte, row_band_metrics, shaping_text,
 };
 
 /// Resolved font faces for one render call.
@@ -806,9 +806,9 @@ fn emit_unshaped_run_glyphs(
     let Some(slice) = line.text.get(range) else {
         return;
     };
-    let shape_text = slice.strip_suffix('\n').unwrap_or(slice);
+    let shape_text = shaping_text(slice);
     let shape = atlas.shape_line_with_source(
-        shape_text,
+        &shape_text,
         paint.seg_font_size,
         &paint.face.source,
         paint.face.flags,
