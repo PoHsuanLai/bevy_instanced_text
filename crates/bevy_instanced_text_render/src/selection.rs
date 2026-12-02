@@ -16,6 +16,7 @@ use crate::sync::TextViewRenderSystems;
 
 /// System sets registered by [`SelectionRenderPlugin`].
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum SelectionRenderSystems {
     /// Paints selection highlights into `SelectionUnderlays`, after layout and
     /// before [`TextViewRenderSystems`].

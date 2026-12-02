@@ -280,6 +280,7 @@ impl ImePreedit {
 
 /// Result of applying one command.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EditOutcome {
     /// The content text was mutated.
     pub text_changed: bool,
@@ -886,6 +887,7 @@ pub fn apply_text_edit_queue<T: TextContent>(
 
 /// System sets registered by [`TextEditingPlugin`].
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum TextEditSystems {
     /// Applies every [`TextEditQueue`] to content + selection, in `PostUpdate`
     /// before [`TextLayoutSystems`]. Input crates

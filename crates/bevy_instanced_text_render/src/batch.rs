@@ -317,6 +317,7 @@ impl BatchTier {
 
 /// CPU-prepared batch ready to sync into a [`GlyphBatch`] entity.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct PreparedBatch {
     /// Which tier the batch belongs to.
     pub tier: BatchTier,

@@ -44,6 +44,7 @@ use crate::select_all::{
 ///   [`TextEditSystems::ApplyEdits`] is additionally ordered after
 ///   `InputFocusSystems::FocusChangeEvents`.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum TextInteractionSystems {
     /// Enables / disables `Window::ime_enabled` based on focus.
     ImeToggle,

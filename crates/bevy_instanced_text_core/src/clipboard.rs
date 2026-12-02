@@ -9,6 +9,7 @@ use crate::text_state::SelectionState;
 
 /// Typed failure returned by [`copy_selection`].
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum CopySelectionError {
     /// There is no non-empty selection to copy.
     #[error("no non-empty selection to copy")]

@@ -15,6 +15,7 @@ use super::text::{InstancedText, TextContent};
 
 /// Column addressing unit for [`BufferAnchorParam::at_buffer_pos`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum LineColumn {
     /// Zero-based UTF-8 byte offset within the buffer line.
     Byte(usize),
@@ -24,6 +25,7 @@ pub enum LineColumn {
 
 /// How accurately [`AnchorPoint`] was resolved relative to rendered glyph metrics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum AnchorPrecision {
     /// Mapped through [`DisplayLayout`](super::display_layout::DisplayLayout) using shaped/laid-out row coordinates.
     Shaped,
@@ -36,6 +38,7 @@ pub enum AnchorPrecision {
 /// Resolved coordinates for a buffer position, in node-local logical
 /// pixels (top-left origin, +Y down) — the same space `Node::top` / `Node::left` consume.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct AnchorPoint {
     /// Display row containing the position.
     pub display_row: DisplayRow,

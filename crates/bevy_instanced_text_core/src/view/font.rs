@@ -259,6 +259,7 @@ pub fn font_size_px_with(font_size: FontSize, viewport_size: Vec2, rem_size: Rem
 /// Shared by `RowMetrics::row_glyph_band_with_height` and the render crate's batch
 /// builder. Low-level: exposed for `bevy_instanced_text_render`.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct RowBandMetrics {
     /// Baseline distance from the row top.
     pub baseline_y_offset: f32,
