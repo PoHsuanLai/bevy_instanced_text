@@ -44,14 +44,14 @@ impl From<CharOffset> for usize {
 impl Add<usize> for CharOffset {
     type Output = Self;
     fn add(self, rhs: usize) -> Self {
-        Self(self.0 + rhs)
+        Self(self.0.saturating_add(rhs))
     }
 }
 
 impl Sub<usize> for CharOffset {
     type Output = Self;
     fn sub(self, rhs: usize) -> Self {
-        Self(self.0 - rhs)
+        Self(self.0.saturating_sub(rhs))
     }
 }
 
@@ -534,5 +534,11 @@ mod tests {
                 old_end: CharOffset(2),
             }
         );
+    }
+
+    #[test]
+    fn char_offset_sub_saturates() {
+        assert_eq!(CharOffset(3) - 5, CharOffset(0));
+        assert_eq!(CharOffset(usize::MAX) + 5, CharOffset(usize::MAX));
     }
 }
