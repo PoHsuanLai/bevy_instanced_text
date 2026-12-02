@@ -456,38 +456,28 @@ impl SpecializedRenderPipeline for InstancedTextPipeline {
                 },
                 VertexAttribute {
                     format: VertexFormat::Float32x2,
-                    offset: offset_of!(TextQuadInstance, uv_min) as u64,
+                    offset: offset_of!(TextQuadInstance, size) as u64,
                     shader_location: 1,
                 },
                 VertexAttribute {
-                    format: VertexFormat::Float32x2,
-                    offset: offset_of!(TextQuadInstance, uv_max) as u64,
+                    format: VertexFormat::Unorm16x4,
+                    offset: offset_of!(TextQuadInstance, uv) as u64,
                     shader_location: 2,
                 },
                 VertexAttribute {
-                    format: VertexFormat::Float32x2,
-                    offset: offset_of!(TextQuadInstance, size) as u64,
+                    format: VertexFormat::Unorm8x4,
+                    offset: offset_of!(TextQuadInstance, color) as u64,
                     shader_location: 3,
                 },
                 VertexAttribute {
-                    format: VertexFormat::Float32x4,
-                    offset: offset_of!(TextQuadInstance, color) as u64,
+                    format: VertexFormat::Uint16x4,
+                    offset: offset_of!(TextQuadInstance, corner_radii) as u64,
                     shader_location: 4,
                 },
                 VertexAttribute {
-                    format: VertexFormat::Float32x4,
-                    offset: offset_of!(TextQuadInstance, corner_radii) as u64,
+                    format: VertexFormat::Sint16x2,
+                    offset: offset_of!(TextQuadInstance, z_skew) as u64,
                     shader_location: 5,
-                },
-                VertexAttribute {
-                    format: VertexFormat::Float32,
-                    offset: offset_of!(TextQuadInstance, z_index) as u64,
-                    shader_location: 6,
-                },
-                VertexAttribute {
-                    format: VertexFormat::Float32,
-                    offset: offset_of!(TextQuadInstance, skew) as u64,
-                    shader_location: 7,
                 },
             ],
         };

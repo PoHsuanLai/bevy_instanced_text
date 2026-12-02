@@ -32,18 +32,34 @@ struct VertexOutput {
     @location(4) corner_radii: vec4<f32>,
 }
 
+// Inverse sRGB transfer function.
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let low = c / 12.92;
+    let high = pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    return select(high, low, c <= vec3<f32>(0.04045));
+}
+
 @vertex
 fn vertex(
     @builtin(vertex_index) vertex_index: u32,
     @location(0) quad_position: vec2<f32>,
-    @location(1) uv_min: vec2<f32>,
-    @location(2) uv_max: vec2<f32>,
-    @location(3) size: vec2<f32>,
-    @location(4) color: vec4<f32>,
-    @location(5) corner_radii: vec4<f32>,
-    @location(6) z_index: f32,
-    @location(7) skew: f32,
+    @location(1) size: vec2<f32>,
+    // Atlas UV rectangle: (min.x, min.y, max.x, max.y), unorm16.
+    @location(2) uv_rect: vec4<f32>,
+    // sRGB red/green/blue and linear alpha, unorm8.
+    @location(3) packed_color: vec4<f32>,
+    // Corner radii in 1/32 px.
+    @location(4) packed_radii: vec4<u32>,
+    // Draw-order bias (whole units) and skew (1/4096 units).
+    @location(5) z_skew: vec2<i32>,
 ) -> VertexOutput {
+    let uv_min = uv_rect.xy;
+    let uv_max = uv_rect.zw;
+    let color = vec4<f32>(srgb_to_linear(packed_color.rgb), packed_color.a);
+    let corner_radii = vec4<f32>(packed_radii) * (1.0 / 32.0);
+    let z_index = f32(z_skew.x);
+    let skew = f32(z_skew.y) * (1.0 / 4096.0);
+
     // Unit-quad corners in triangle-list order with +Y down.
     var corners = array<vec2<f32>, 6>(
         vec2<f32>(0.0, 1.0),
