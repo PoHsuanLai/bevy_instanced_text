@@ -17,12 +17,12 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 pub mod a11y;
 pub mod bindings;
-pub mod hit_test;
-pub mod ime;
-pub mod interaction_states;
-pub mod keyboard;
-pub mod observers;
-pub mod plugin;
+mod hit_test;
+mod ime;
+mod interaction_states;
+mod keyboard;
+mod observers;
+mod plugin;
 mod select_all;
 
 pub use a11y::{AccessibleTextSettings, FULL_TEXT_LIMIT};
@@ -32,11 +32,7 @@ pub use interaction_states::{
     ClickKind, ClickTracker, DragPhase, LastPress, MultiClickSettings, PointerDragState,
     ScrollDisabled,
 };
-pub use keyboard::{key_to_edit, on_focused_text_edit_keyboard};
-pub use observers::{
-    on_copy_shortcut, on_pointer_cancel, on_pointer_drag, on_pointer_drag_end, on_pointer_press,
-    on_pointer_release, on_pointer_scroll, on_select_all_shortcut,
-};
+pub use keyboard::key_to_edit;
 pub use plugin::{InstancedTextWidgetsPlugin, TextInteractionSystems};
 
 pub mod prelude {
