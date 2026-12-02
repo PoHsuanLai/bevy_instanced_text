@@ -17,12 +17,15 @@ use std::borrow::Cow;
 pub struct BufferLine(pub u32);
 
 impl BufferLine {
+    /// Line zero.
     pub const ZERO: Self = Self(0);
 
+    /// Wrap a raw line index.
     pub const fn new(index: u32) -> Self {
         Self(index)
     }
 
+    /// The index as a `usize`.
     pub const fn as_usize(self) -> usize {
         self.0 as usize
     }
@@ -61,12 +64,15 @@ impl fmt::Display for BufferLine {
 pub struct DisplayRow(pub u32);
 
 impl DisplayRow {
+    /// Row zero.
     pub const ZERO: Self = Self(0);
 
+    /// Wrap a raw row index.
     pub const fn new(index: u32) -> Self {
         Self(index)
     }
 
+    /// The index as a `usize`.
     pub const fn as_usize(self) -> usize {
         self.0 as usize
     }
@@ -97,6 +103,7 @@ impl fmt::Display for DisplayRow {
 pub struct SourceByte(pub usize);
 
 impl SourceByte {
+    /// Byte offset zero.
     pub const ZERO: Self = Self(0);
 }
 
@@ -114,6 +121,7 @@ impl fmt::Display for SourceByte {
 pub struct RowByte(pub usize);
 
 impl RowByte {
+    /// Byte offset zero.
     pub const ZERO: Self = Self(0);
 }
 
@@ -172,9 +180,13 @@ pub struct LineShape {
 #[reflect(Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct DecorationMetrics {
+    /// Offset from the baseline to the top of the underline.
     pub underline_offset: f32,
+    /// Underline thickness.
     pub underline_size: f32,
+    /// Offset from the baseline to the top of the strikethrough.
     pub strikethrough_offset: f32,
+    /// Strikethrough thickness.
     pub strikethrough_size: f32,
 }
 
@@ -184,7 +196,9 @@ bitflags::bitflags! {
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
     #[reflect(opaque, Default, Debug, PartialEq)]
     pub struct TextDecoration: u8 {
+        /// Underline.
         const UNDERLINE      = 0b001;
+        /// Strikethrough.
         const STRIKETHROUGH  = 0b010;
         /// Wavy underline (typically for diagnostics).
         const SQUIGGLE       = 0b100;
@@ -198,7 +212,9 @@ bitflags::bitflags! {
 #[reflect(Debug, PartialEq)]
 #[non_exhaustive]
 pub struct TextStyle {
+    /// Foreground (glyph) color.
     pub fg: Color,
+    /// Background color behind the glyphs, if any.
     pub bg: Option<Color>,
     /// Relative font scale (e.g. `1.3` for headings). `None` = layout default (`1.0`).
     pub font_scale: Option<f32>,
@@ -206,6 +222,7 @@ pub struct TextStyle {
     /// `Some(0.0)` forces upright glyphs even when `italic = true` without an italic face;
     /// `None` uses the layout/synthesis default when `italic = true`.
     pub skew: Option<f32>,
+    /// Corner radius of the background rectangle, in pixels.
     pub corner_radius: f32,
     /// Font weight (`100..=1000`). `None` = layout default. Weights `>= FontWeight::SEMIBOLD`
     /// select the entity's bold face when loaded, or synthesize bold if configured.
@@ -250,41 +267,49 @@ impl TextStyle {
         }
     }
 
+    /// Set the background color.
     pub fn with_bg(mut self, bg: Color) -> Self {
         self.bg = Some(bg);
         self
     }
 
+    /// Set the relative font scale.
     pub fn with_scale(mut self, font_scale: f32) -> Self {
         self.font_scale = Some(font_scale);
         self
     }
 
+    /// Set the horizontal skew applied to glyphs.
     pub fn with_skew(mut self, skew: f32) -> Self {
         self.skew = Some(skew);
         self
     }
 
+    /// Set the background corner radius, in pixels.
     pub fn with_corner_radius(mut self, corner_radius: f32) -> Self {
         self.corner_radius = corner_radius;
         self
     }
 
+    /// Set the font weight.
     pub fn with_weight(mut self, font_weight: FontWeight) -> Self {
         self.font_weight = Some(font_weight);
         self
     }
 
+    /// Mark the run italic.
     pub fn italic(mut self) -> Self {
         self.italic = true;
         self
     }
 
+    /// Use `font` for this run instead of the view's font.
     pub fn with_font(mut self, font: Handle<Font>) -> Self {
         self.font = Some(font);
         self
     }
 
+    /// Set the decorations (underline, strikethrough, squiggle) drawn on this run.
     pub fn with_decoration(mut self, decoration: TextDecoration) -> Self {
         self.decoration = decoration;
         self
@@ -296,6 +321,7 @@ impl TextStyle {
         self
     }
 
+    /// Attach a link target to this run.
     pub fn with_link(mut self, link: impl Into<Arc<str>>) -> Self {
         self.link = Some(link.into());
         self
@@ -310,10 +336,12 @@ impl TextStyle {
 pub struct StyledRun {
     /// Byte range within the parent [`LayoutRow::text`].
     pub byte_range: Range<RowByte>,
+    /// Styling of the run.
     pub style: TextStyle,
 }
 
 impl StyledRun {
+    /// Create a run covering `byte_range` with `style`.
     pub fn new(byte_range: Range<RowByte>, style: TextStyle) -> Self {
         Self { byte_range, style }
     }

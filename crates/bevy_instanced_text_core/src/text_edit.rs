@@ -18,12 +18,15 @@ use thiserror::Error;
 pub struct CharOffset(pub usize);
 
 impl CharOffset {
+    /// Offset zero, the start of the content.
     pub const ZERO: Self = Self(0);
 
+    /// Wrap a raw offset.
     pub const fn new(offset: usize) -> Self {
         Self(offset)
     }
 
+    /// The offset as a plain `usize`.
     pub const fn as_usize(self) -> usize {
         self.0
     }
@@ -74,6 +77,7 @@ pub struct AnchorId(pub u64);
 pub struct EditVersion(pub u64);
 
 impl EditVersion {
+    /// Version zero, the initial revision.
     pub const ZERO: Self = Self(0);
 }
 
@@ -81,8 +85,10 @@ impl EditVersion {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Reflect)]
 #[reflect(Default, Debug, PartialEq)]
 pub enum AnchorBias {
+    /// The anchor stays before text inserted at its position.
     #[default]
     Left,
+    /// The anchor moves after text inserted at its position.
     Right,
 }
 
@@ -110,7 +116,9 @@ pub struct CharAnchor {
     /// Assigned by the owning [`AnchorSet`] on [`AnchorSet::insert`];
     /// `AnchorId(0)` for anchors not (yet) stored in a set.
     pub id: AnchorId,
+    /// Character offset of the anchor.
     pub offset: CharOffset,
+    /// How the anchor behaves on insertion at its own offset.
     pub bias: AnchorBias,
     /// Buffer version when last updated; stale if edits occurred since.
     pub version: EditVersion,
@@ -140,10 +148,12 @@ impl CharAnchor {
         }
     }
 
+    /// An anchor at `offset` with [`AnchorBias::Left`].
     pub fn at(offset: impl Into<CharOffset>) -> Self {
         Self::new(offset, AnchorBias::Left)
     }
 
+    /// An anchor at `offset` with [`AnchorBias::Right`].
     pub fn at_right(offset: impl Into<CharOffset>) -> Self {
         Self::new(offset, AnchorBias::Right)
     }
@@ -173,9 +183,12 @@ impl Ord for CharAnchor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum InvalidTextEditError {
+    /// The edit's start offset is past its old end offset.
     #[error("edit start {start} exceeds old_end {old_end}")]
     InvertedRange {
+        /// The edit's start offset.
         start: CharOffset,
+        /// The edit's old end offset.
         old_end: CharOffset,
     },
 }
@@ -184,9 +197,13 @@ pub enum InvalidTextEditError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TextEditKind {
+    /// Text was inserted and none removed.
     Insert,
+    /// Text was removed and none inserted.
     Delete,
+    /// Text was removed and other text inserted in its place.
     Replace,
+    /// Nothing was removed or inserted.
     NoOp,
 }
 
@@ -275,22 +292,27 @@ impl EditDelta {
         }
     }
 
+    /// Offset where the edit begins.
     pub const fn start(&self) -> CharOffset {
         self.start
     }
 
+    /// End of the replaced range in the old content.
     pub const fn old_end(&self) -> CharOffset {
         self.old_end
     }
 
+    /// End of the inserted range in the new content.
     pub const fn new_end(&self) -> CharOffset {
         self.new_end
     }
 
+    /// Net change in length, in characters.
     pub fn delta(&self) -> isize {
         self.new_end.0 as isize - self.old_end.0 as isize
     }
 
+    /// Classify the edit.
     pub fn kind(&self) -> TextEditKind {
         match (self.old_end > self.start, self.new_end > self.start) {
             (false, true) => TextEditKind::Insert,
@@ -300,10 +322,12 @@ impl EditDelta {
         }
     }
 
+    /// Whether text is inserted without removing any.
     pub fn is_insertion(&self) -> bool {
         self.kind() == TextEditKind::Insert
     }
 
+    /// Whether text is removed without inserting any.
     pub fn is_deletion(&self) -> bool {
         self.kind() == TextEditKind::Delete
     }
@@ -321,6 +345,7 @@ pub struct AnchorSet {
 }
 
 impl AnchorSet {
+    /// Create an empty set.
     pub fn new() -> Self {
         Self::default()
     }
@@ -342,6 +367,7 @@ impl AnchorSet {
         id
     }
 
+    /// Create and store an anchor at `offset` with `bias`, returning it.
     pub fn anchor_at(&mut self, offset: impl Into<CharOffset>, bias: AnchorBias) -> CharAnchor {
         let mut anchor = CharAnchor::new(offset, bias);
         anchor.id = self.insert(anchor);
@@ -349,19 +375,23 @@ impl AnchorSet {
         anchor
     }
 
+    /// Remove the anchor with `id`, returning it if present.
     pub fn remove(&mut self, id: AnchorId) -> Option<CharAnchor> {
         let pos = self.anchors.iter().position(|a| a.id == id)?;
         Some(self.anchors.remove(pos))
     }
 
+    /// The stored anchor with `id`, if any.
     pub fn get(&self, id: AnchorId) -> Option<&CharAnchor> {
         self.anchors.iter().find(|a| a.id == id)
     }
 
+    /// The stored anchor with `id`, mutably, if any.
     pub fn get_mut(&mut self, id: AnchorId) -> Option<&mut CharAnchor> {
         self.anchors.iter_mut().find(|a| a.id == id)
     }
 
+    /// Current offset of `anchor`, adjusted for edits recorded since it was last updated.
     pub fn resolve(&self, anchor: &CharAnchor) -> CharOffset {
         let mut offset = anchor.offset;
         // Only edits recorded after the anchor's version apply to it, exactly as
@@ -380,11 +410,13 @@ impl AnchorSet {
         offset
     }
 
+    /// Record an edit; anchors are adjusted lazily by [`apply_pending_edits`](Self::apply_pending_edits).
     pub fn record_edit(&mut self, edit: EditDelta) {
         self.pending_edits.push(edit);
         self.version.0 += 1;
     }
 
+    /// Apply all recorded edits to the stored anchors.
     pub fn apply_pending_edits(&mut self) {
         if self.pending_edits.is_empty() {
             return;
@@ -407,6 +439,7 @@ impl AnchorSet {
         self.anchors.sort();
     }
 
+    /// Offset `offset` with `bias` after applying `edit`.
     pub fn adjust_offset(
         offset: impl Into<CharOffset>,
         bias: AnchorBias,
@@ -431,23 +464,28 @@ impl AnchorSet {
         }
     }
 
+    /// Remove every anchor and pending edit.
     pub fn clear(&mut self) {
         self.anchors.clear();
         self.pending_edits.clear();
     }
 
+    /// Number of stored anchors.
     pub fn len(&self) -> usize {
         self.anchors.len()
     }
 
+    /// Whether the set holds no anchors.
     pub fn is_empty(&self) -> bool {
         self.anchors.is_empty()
     }
 
+    /// Iterate over the stored anchors.
     pub fn iter(&self) -> impl Iterator<Item = &CharAnchor> {
         self.anchors.iter()
     }
 
+    /// Iterate over the anchors with offsets in `start..=end`.
     pub fn anchors_in_range(
         &self,
         start: impl Into<CharOffset>,
@@ -460,6 +498,7 @@ impl AnchorSet {
             .filter(move |a| a.offset >= start && a.offset <= end)
     }
 
+    /// Version counter, bumped on every recorded edit.
     pub fn version(&self) -> EditVersion {
         self.version
     }

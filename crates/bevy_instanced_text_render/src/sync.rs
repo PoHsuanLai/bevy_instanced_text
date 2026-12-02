@@ -48,6 +48,7 @@ pub struct BatchOf(#[entities] pub Entity);
 pub struct TextViewBatches(#[entities] Vec<Entity>);
 
 impl TextViewBatches {
+    /// The batch entities of the view.
     pub fn entities(&self) -> &[Entity] {
         &self.0
     }

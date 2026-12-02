@@ -38,10 +38,15 @@ use bevy_instanced_text_core::view::{
 /// Resolved font faces for one render call.
 #[derive(Clone, Debug, Default)]
 pub struct FontFaces {
+    /// Face used for regular text.
     pub regular: FontSource,
+    /// Bold face, if loaded.
     pub bold: Option<Handle<Font>>,
+    /// Italic face, if loaded.
     pub italic: Option<Handle<Font>>,
+    /// Bold italic face, if loaded.
     pub bold_italic: Option<Handle<Font>>,
+    /// Synthesis applied when a face is missing.
     pub synthesis: FontSynthesis,
 }
 
@@ -115,6 +120,7 @@ fn run_is_bold(run: &StyledRun) -> bool {
 pub struct TextQuadInstance {
     /// Top-left corner in node-local logical pixels.
     pub position: Vec2,
+    /// Size in logical pixels.
     pub size: Vec2,
     /// Atlas UV rectangle `[min.x, min.y, max.x, max.y]` as unorm16.
     pub(crate) uv: [u16; 4],
@@ -181,7 +187,9 @@ impl TextQuadInstance {
 /// instance buffers.
 #[derive(Component, Clone, Debug, PartialEq)]
 pub struct GlyphBatch {
+    /// The quad instances.
     pub instances: Arc<[TextQuadInstance]>,
+    /// The atlas image the instances sample.
     pub atlas_texture: Handle<Image>,
 }
 
@@ -190,13 +198,19 @@ pub struct GlyphBatch {
 #[reflect(Component, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct BatchDrawData {
+    /// Transform from node-local to render space.
     pub affine: Affine2,
+    /// Clip rectangle, if any.
     pub clip: Option<Rect>,
+    /// UI stacking index.
     pub stack_index: u32,
+    /// The camera the batch renders through.
     pub target_camera: Option<Entity>,
+    /// Ordering among batches of the same view.
     pub sub_order: f32,
 }
 
+/// Everything the batch builder needs to turn a view's layout into instances.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct TextBatchContext {
@@ -204,13 +218,19 @@ pub struct TextBatchContext {
     pub view_style: ViewTextStyle,
     /// Selected glyph color and the selected row spans (see [`SelectedText`]).
     pub selected: Option<SelectedText>,
+    /// Left edge of the content area.
     pub content_start_x: f32,
+    /// Inset from the right edge of the content area.
     pub content_end_inset_x: f32,
+    /// Horizontal scroll offset in logical pixels.
     pub horizontal_scroll_offset: f32,
+    /// Font size in logical pixels.
     pub font_size: f32,
+    /// Resolved font faces.
     pub faces: FontFaces,
     /// Shaping settings (weight/width/style/features/variations/spacing/hinting/smoothing).
     pub shape: ShapeSettings,
+    /// Horizontal justification of rows.
     pub justify: bevy::text::Justify,
 }
 
@@ -228,11 +248,17 @@ pub struct TextBatchContext {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct ViewTextStyle {
+    /// View-wide background color.
     pub background: Option<Color>,
+    /// Whether the view is underlined.
     pub underline: bool,
+    /// Color of the view-wide underline.
     pub underline_color: Option<Color>,
+    /// Whether the view is struck through.
     pub strikethrough: bool,
+    /// Color of the view-wide strikethrough.
     pub strikethrough_color: Option<Color>,
+    /// Text shadow.
     pub shadow: Option<TextShadow>,
 }
 
@@ -240,8 +266,11 @@ pub struct ViewTextStyle {
 /// space as [`RowSpanX::Range`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SelectedRowSpan {
+    /// Row the span is on.
     pub display_row: DisplayRow,
+    /// Left edge of the span.
     pub x0: f32,
+    /// Right edge of the span.
     pub x1: f32,
 }
 
@@ -254,7 +283,9 @@ pub struct SelectedRowSpan {
 #[derive(Component, Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct SelectedText {
+    /// Color of selected glyphs.
     pub color: Color,
+    /// The selected spans, sorted by display row.
     pub rows: Arc<[SelectedRowSpan]>,
 }
 
@@ -263,12 +294,16 @@ pub struct SelectedText {
 #[reflect(Component, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum BatchTier {
+    /// Drawn below the text, such as backgrounds.
     Below,
+    /// The glyphs themselves.
     Text,
+    /// Drawn above the text, such as carets and underlines.
     Above,
 }
 
 impl BatchTier {
+    /// Sort key; lower tiers draw first.
     pub const fn rank(self) -> u8 {
         match self {
             BatchTier::Below => 0,
@@ -281,8 +316,11 @@ impl BatchTier {
 /// CPU-prepared batch ready to sync into a [`GlyphBatch`] entity.
 #[derive(Clone, Debug)]
 pub struct PreparedBatch {
+    /// Which tier the batch belongs to.
     pub tier: BatchTier,
+    /// The atlas image the instances sample.
     pub texture: Handle<Image>,
+    /// The quad instances.
     pub instances: Arc<[TextQuadInstance]>,
 }
 

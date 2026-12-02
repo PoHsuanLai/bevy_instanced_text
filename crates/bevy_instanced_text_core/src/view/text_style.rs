@@ -18,9 +18,17 @@ pub enum StyledLinesError {
     #[error(
         "styled span on line {line} contains '\\n'; split multi-line spans across entries in `styled_lines`"
     )]
-    NewlineInSpan { line: usize },
+    /// A span on the line contains a newline.
+    NewlineInSpan {
+        /// The offending buffer line.
+        line: usize,
+    },
+    /// The line count does not fit in a `BufferLine`.
     #[error("line count {count} exceeds BufferLine capacity (u32::MAX)")]
-    TooManyLines { count: usize },
+    TooManyLines {
+        /// The number of lines supplied.
+        count: usize,
+    },
 }
 
 /// Optional immutable component on an `InstancedText<T>` entity selecting which
@@ -32,10 +40,12 @@ pub enum StyledLinesError {
 pub struct HiddenLines(pub Arc<HashSet<BufferLine>>);
 
 impl HiddenLines {
+    /// Hide exactly `lines`.
     pub fn new(lines: HashSet<BufferLine>) -> Self {
         Self(Arc::new(lines))
     }
 
+    /// Hide the given lines.
     pub fn from_lines<I, L>(lines: I) -> Self
     where
         I: IntoIterator<Item = L>,
@@ -44,6 +54,7 @@ impl HiddenLines {
         Self::new(lines.into_iter().map(Into::into).collect())
     }
 
+    /// Whether `buffer_line` is shown.
     pub fn is_visible(&self, buffer_line: impl Into<BufferLine>) -> bool {
         !self.0.contains(&buffer_line.into())
     }
@@ -67,6 +78,7 @@ pub struct LineStyles {
 }
 
 impl LineStyles {
+    /// Create styles from a per-line span map.
     pub fn new(by_line: HashMap<BufferLine, Vec<FormattedSpan>>) -> Self {
         Self {
             by_line: Arc::new(by_line),
@@ -106,8 +118,11 @@ pub struct TextWrap {
 #[derive(Clone, Debug, PartialEq, Reflect)]
 #[reflect(Debug, PartialEq)]
 pub struct FormattedSpan {
+    /// Span text.
     pub text: String,
+    /// Span style.
     pub style: TextStyle,
+    /// Whether the span is virtual: rendered but not part of the buffer.
     pub is_virtual: bool,
 }
 

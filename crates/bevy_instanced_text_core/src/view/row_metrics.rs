@@ -26,10 +26,13 @@ pub const DEFAULT_BASELINE_OFFSET_RATIO: f32 = FONT_BASELINE_OFFSET_RATIO;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum ViewMetricsError {
+    /// The entity does not exist.
     #[error("entity {0:?} does not exist")]
     EntityNotFound(Entity),
+    /// The entity lacks the components needed to compute row metrics.
     #[error("entity {0:?} is missing required text-view metrics components")]
     MissingComponents(Entity),
+    /// The entity could not be queried because of conflicting world access.
     #[error("entity {0:?} could not be queried due to conflicting world access")]
     QueryConflict(Entity),
 }
@@ -187,14 +190,17 @@ impl RowMetrics {
         self.row_y_top(display_row) + self.line_height * 0.5 + self.baseline_offset
     }
 
+    /// Width of one column in logical pixels.
     pub fn cell_width(&self) -> f32 {
         self.char_width
     }
 
+    /// Height of one row in logical pixels.
     pub fn row_height(&self) -> f32 {
         self.line_height
     }
 
+    /// Left edge of the text area within the node, in logical pixels.
     pub fn text_area_left(&self) -> f32 {
         self.text_area_left
     }
@@ -286,6 +292,7 @@ impl RowMetricsQueryItem<'_, '_> {
     }
 }
 
+/// System parameter resolving [`RowMetrics`] for text view entities.
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct RowMetricsParam<'w, 's> {
     query: bevy::ecs::system::Query<'w, 's, RowMetricsQuery>,

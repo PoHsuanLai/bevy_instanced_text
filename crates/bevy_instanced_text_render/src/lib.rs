@@ -12,6 +12,7 @@
 //! [`InstancedTextPlugin`](bevy_instanced_text_core::InstancedTextPlugin).
 //! Selection highlights are painted by [`SelectionRenderPlugin<T>`].
 
+#![warn(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 pub mod batch;
 mod pipeline;

@@ -37,6 +37,7 @@ pub enum AnchorPrecision {
 /// pixels (top-left origin, +Y down) — the same space `Node::top` / `Node::left` consume.
 #[derive(Clone, Copy, Debug)]
 pub struct AnchorPoint {
+    /// Display row containing the position.
     pub display_row: DisplayRow,
     /// Line-local pen-x (no `text_area_left`, no horizontal scroll).
     pub pixel_x: f32,
@@ -48,6 +49,7 @@ pub struct AnchorPoint {
     pub band_center: Vec2,
     /// Glyph baseline at this column.
     pub baseline: Vec2,
+    /// Height of the row in logical pixels.
     pub line_height: f32,
     /// `top_left` lies within the visible viewport.
     pub on_screen: bool,

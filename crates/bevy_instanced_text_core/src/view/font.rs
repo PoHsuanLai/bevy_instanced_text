@@ -31,9 +31,11 @@ pub fn sanitize_font_px(font_px: f32) -> Option<f32> {
 #[reflect(Default, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum BoldSynthesis {
+    /// Draw bold text with the regular face.
     Disabled,
     /// Double-draw glyphs offset horizontally by `offset_px` pixels (~0.6 px).
     FauxStroke {
+        /// Horizontal offset of the second draw, in pixels.
         offset_px: f32,
     },
 }
@@ -49,6 +51,7 @@ impl Default for BoldSynthesis {
 #[reflect(Default, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum ItalicSynthesis {
+    /// Draw italic text upright.
     Disabled,
     /// Shear glyphs horizontally by `skew` (~0.21 ≈ 12°).
     Skew(f32),
@@ -64,7 +67,9 @@ impl Default for ItalicSynthesis {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
 #[reflect(Default, Debug, PartialEq)]
 pub struct FontSynthesis {
+    /// Bold synthesis strategy.
     pub bold: BoldSynthesis,
+    /// Italic synthesis strategy.
     pub italic: ItalicSynthesis,
 }
 
@@ -73,23 +78,30 @@ pub struct FontSynthesis {
 #[derive(Component, Clone, Debug, Default, PartialEq, Reflect)]
 #[reflect(Component, Default, Debug, PartialEq)]
 pub struct MonoFontFaces {
+    /// Bold face.
     pub bold: Option<Handle<Font>>,
+    /// Italic face.
     pub italic: Option<Handle<Font>>,
+    /// Bold italic face.
     pub bold_italic: Option<Handle<Font>>,
+    /// Synthesis used for any face that is `None`.
     pub synthesis: FontSynthesis,
 }
 
 impl MonoFontFaces {
+    /// Set the bold face.
     pub fn with_bold(mut self, handle: Handle<Font>) -> Self {
         self.bold = Some(handle);
         self
     }
 
+    /// Set the italic face.
     pub fn with_italic(mut self, handle: Handle<Font>) -> Self {
         self.italic = Some(handle);
         self
     }
 
+    /// Set the bold italic face.
     pub fn with_bold_italic(mut self, handle: Handle<Font>) -> Self {
         self.bold_italic = Some(handle);
         self
@@ -248,8 +260,11 @@ pub fn font_size_px_with(font_size: FontSize, viewport_size: Vec2, rem_size: Rem
 /// builder. Low-level: exposed for `bevy_instanced_text_render`.
 #[derive(Clone, Copy, Debug)]
 pub struct RowBandMetrics {
+    /// Baseline distance from the row top.
     pub baseline_y_offset: f32,
+    /// Distance from the cap height to the descender line.
     pub cap_to_descender: f32,
+    /// Distance from the row top to the top of the glyph band.
     pub band_top_y_offset: f32,
 }
 

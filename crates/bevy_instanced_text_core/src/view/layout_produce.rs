@@ -44,10 +44,15 @@ pub struct TextLayoutSystems;
 /// Scroll and viewport geometry passed into [`visible_buffer_range`].
 #[derive(Clone, Copy, Debug)]
 pub struct ViewportScroll {
+    /// Vertical scroll offset in logical pixels.
     pub scroll_y: f32,
+    /// Height of the viewport in logical pixels.
     pub viewport_height: f32,
+    /// Top of the text area within the node, in logical pixels.
     pub text_area_top: f32,
+    /// Height of one row in logical pixels.
     pub line_height: f32,
+    /// Width of one column in logical pixels.
     pub char_width: f32,
 }
 
@@ -373,6 +378,7 @@ type LayoutQuerySet<'w, 's, T> = ParamSet<
     ),
 >;
 
+/// Removal detection for the layout inputs, so layouts are rebuilt when a component is removed.
 #[derive(SystemParam)]
 pub struct RemovedLayoutInputs<'w, 's> {
     hidden: RemovedComponents<'w, 's, HiddenLines>,
@@ -839,9 +845,13 @@ fn concat_offset_to_source(concat_byte: RowByte, virtual_ranges: &[Range<RowByte
 /// [`LayoutRow`].
 #[derive(Clone, Debug)]
 pub struct WrapRow {
+    /// Text of the row.
     pub text: String,
+    /// Styled runs covering `text`.
     pub runs: Vec<StyledRun>,
+    /// Shaped glyphs of the row.
     pub glyphs: Vec<ShapedGlyph>,
+    /// Advance width of the row in logical pixels.
     pub width: f32,
     /// Byte offset within the **source** buffer line where this row's text starts.
     pub buffer_byte_offset: SourceByte,

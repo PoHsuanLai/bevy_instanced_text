@@ -16,6 +16,7 @@ use crate::edit::EditableContent;
 /// Read-only buffer contract between [`InstancedText<T>`] and the layout /
 /// interaction crates. Implement for ropes, gap buffers, or terminal grids.
 pub trait TextContent: Send + Sync + 'static {
+    /// Number of lines.
     fn line_count(&self) -> usize;
 
     /// Line `i` including trailing `\n` if any. Out-of-bounds returns `""`.
@@ -415,6 +416,7 @@ impl<T: TextContent> TextContent for InstancedText<T> {
 #[derive(Component, Default, Reflect)]
 #[reflect(Component, Default)]
 pub struct ContentMetrics {
+    /// Width of the widest shaped line, in logical pixels.
     pub max_content_width: f32,
 }
 

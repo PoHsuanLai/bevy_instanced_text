@@ -39,7 +39,9 @@ pub const DEFAULT_SHAPE_CACHE_BYTES: usize = 32 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
 #[reflect(Default, Debug, PartialEq)]
 pub struct UvRect {
+    /// Lower-left (minimum) UV corner.
     pub min: Vec2,
+    /// Upper-right (maximum) UV corner.
     pub max: Vec2,
 }
 
@@ -89,7 +91,9 @@ pub struct AtlasGeneration(pub u64);
 /// Boolean face modifiers used when shaping a run with [`GlyphAtlas`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FontStyleFlags {
+    /// Whether to shape with a bold face.
     pub bold: bool,
+    /// Whether to shape with an italic face.
     pub italic: bool,
 }
 
@@ -196,20 +200,28 @@ impl Hash for ShapeSettings {
 #[derive(Debug, Clone, PartialEq, Error)]
 #[non_exhaustive]
 pub enum InvalidRasterScaleError {
+    /// The scale was zero, negative, or not finite.
     #[error("raster scale must be positive and finite, got {scale}")]
-    NonPositiveOrNonFinite { scale: f32 },
+    NonPositiveOrNonFinite {
+        /// The rejected scale.
+        scale: f32,
+    },
 }
 
 /// Typed failure returned by [`GlyphAtlas::try_shape_line_with_source`].
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum ShapeLineError {
+    /// The referenced font handle has not finished loading into `FontCx`.
     #[error("referenced font handle has not finished loading into FontCx")]
     FontNotLoaded,
+    /// The font size is not a positive finite number.
     #[error("font size {0} is not a positive finite number")]
     InvalidFontSize(f32),
+    /// Bevy's `TextPipeline` failed to shape the line.
     #[error("Bevy TextPipeline failed: {0}")]
     Pipeline(#[from] TextError),
+    /// The atlas image is missing from `Assets<Image>`.
     #[error("atlas image {0:?} missing from Assets<Image>")]
     MissingAtlasImage(AssetId<Image>),
 }
@@ -218,7 +230,9 @@ pub enum ShapeLineError {
 /// and selection highlights.
 #[derive(Resource, Clone, Debug)]
 pub struct SolidQuadTexture {
+    /// Handle to the white texture.
     pub texture: Handle<Image>,
+    /// UV rectangle sampling the texture interior.
     pub uv: UvRect,
 }
 
@@ -257,14 +271,23 @@ pub struct ShapingScratch {
 /// Borrowed view of Bevy 0.20's shared text-pipeline resources, asset stores,
 /// and reusable shaping scratch buffers.
 pub struct TextPipelineEnv<'a> {
+    /// Bevy's shared `TextPipeline`.
     pub text_pipeline: &'a mut TextPipeline,
+    /// Bevy's glyph atlases, keyed by font and size.
     pub font_atlas_set: &'a mut FontAtlasSet,
+    /// Font collection and font data.
     pub font_cx: &'a mut FontCx,
+    /// Parley layout context.
     pub layout_cx: &'a mut LayoutCx,
+    /// Parley scale context.
     pub scale_cx: &'a mut ScaleCx,
+    /// Loaded font assets.
     pub fonts: &'a Assets<Font>,
+    /// Image assets holding the glyph atlas textures.
     pub images: &'a mut Assets<Image>,
+    /// Root font size used to resolve `rem` units.
     pub rem_size: RemSize,
+    /// Reusable scratch buffers.
     pub scratch: &'a mut ShapingScratch,
 }
 
@@ -272,14 +295,23 @@ pub struct TextPipelineEnv<'a> {
 /// [`ShapingScratch`] so systems can construct a [`TextPipelineEnv`].
 #[derive(SystemParam)]
 pub struct BevyTextParams<'w> {
+    /// Bevy's shared `TextPipeline`.
     pub text_pipeline: ResMut<'w, TextPipeline>,
+    /// Bevy's glyph atlases, keyed by font and size.
     pub font_atlas_set: ResMut<'w, FontAtlasSet>,
+    /// Font collection and font data.
     pub font_cx: ResMut<'w, FontCx>,
+    /// Parley layout context.
     pub layout_cx: ResMut<'w, LayoutCx>,
+    /// Parley scale context.
     pub scale_cx: ResMut<'w, ScaleCx>,
+    /// Loaded font assets.
     pub fonts: Res<'w, Assets<Font>>,
+    /// Image assets holding the glyph atlas textures.
     pub images: ResMut<'w, Assets<Image>>,
+    /// Root font size used to resolve `rem` units.
     pub rem_size: Res<'w, RemSize>,
+    /// Reusable scratch buffers.
     pub scratch: ResMut<'w, ShapingScratch>,
 }
 

@@ -10,8 +10,10 @@ use crate::text_state::SelectionState;
 /// Typed failure returned by [`copy_selection`].
 #[derive(Debug, Error)]
 pub enum CopySelectionError {
+    /// There is no non-empty selection to copy.
     #[error("no non-empty selection to copy")]
     EmptySelection,
+    /// Writing to the system clipboard failed.
     #[error("clipboard write failed: {0}")]
     Clipboard(#[from] ClipboardError),
 }

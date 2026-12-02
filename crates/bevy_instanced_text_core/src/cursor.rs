@@ -16,6 +16,7 @@ use bevy::prelude::*;
 #[cfg_attr(feature = "serialize", derive(serde::Serialize, serde::Deserialize))]
 #[reflect(Component, Default, Debug)]
 pub struct CursorSettings {
+    /// Caret geometry.
     pub style: CursorStyle,
     /// Width in logical pixels for vertical/block carets.
     pub width: f32,
@@ -36,10 +37,14 @@ pub struct CursorSettings {
 #[reflect(Default, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum CursorStyle {
+    /// A thin vertical bar before the character.
     #[default]
     Line,
+    /// A box covering the whole character cell.
     Block,
+    /// A bar along the bottom of the character cell.
     Underline,
+    /// A thinner bar along the bottom of the character cell.
     UnderlineThin,
 }
 
@@ -70,9 +75,17 @@ pub enum CursorBlink {
     #[default]
     Solid,
     /// Cursor recently moved; caret stays visible until `remaining` elapses.
-    PauseAfterMove { remaining: Duration },
+    PauseAfterMove {
+        /// Time left before blinking resumes.
+        remaining: Duration,
+    },
     /// Actively blinking across half-period toggles.
-    Blinking { elapsed: Duration, visible: bool },
+    Blinking {
+        /// Time since the last visibility toggle.
+        elapsed: Duration,
+        /// Whether the caret is currently drawn.
+        visible: bool,
+    },
 }
 
 impl CursorBlink {

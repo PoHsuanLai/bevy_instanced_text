@@ -16,7 +16,9 @@ pub struct ScrollDisabled;
 #[derive(Clone, Copy, Debug, Component, PartialEq, Reflect)]
 #[reflect(Component, Default, Debug, PartialEq)]
 pub struct MultiClickSettings {
+    /// Longest gap between presses that still counts as a multi-click.
     pub max_interval: Duration,
+    /// Furthest the pointer may move between presses, in logical pixels.
     pub max_distance_px: f32,
 }
 
@@ -33,13 +35,17 @@ impl Default for MultiClickSettings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Reflect)]
 #[reflect(Default, Debug, PartialEq)]
 pub enum ClickKind {
+    /// A single click.
     #[default]
     Single,
+    /// A double click.
     Double,
+    /// A triple click.
     Triple,
 }
 
 impl ClickKind {
+    /// The next click kind in a sequence, saturating at triple.
     pub const fn advance(self) -> Self {
         match self {
             Self::Single => Self::Double,
@@ -52,8 +58,11 @@ impl ClickKind {
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 #[reflect(Debug, PartialEq)]
 pub struct LastPress {
+    /// Time of the press, from `Time::elapsed`.
     pub at: Duration,
+    /// Press position in node-local logical pixels.
     pub local_pos: Vec2,
+    /// Classified kind of the press.
     pub kind: ClickKind,
 }
 
@@ -61,6 +70,7 @@ pub struct LastPress {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
 #[reflect(Default, Debug, PartialEq)]
 pub struct ClickTracker {
+    /// The previous press, if any.
     pub last_press: Option<LastPress>,
 }
 
@@ -95,11 +105,16 @@ impl ClickTracker {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
 #[reflect(Default, Debug, PartialEq)]
 pub enum DragPhase {
+    /// No drag in progress.
     #[default]
     Idle,
+    /// A drag is in progress.
     Active {
+        /// Offset where the drag started.
         anchor_offset: CharOffset,
+        /// Selection mode the drag extends in.
         mode: SelectionMode,
+        /// Latest pointer position in viewport coordinates.
         last_viewport_pos: Vec2,
     },
 }
@@ -108,15 +123,19 @@ pub enum DragPhase {
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Reflect)]
 #[reflect(Component, Default, Debug, PartialEq)]
 pub struct PointerDragState {
+    /// Current drag phase.
     pub drag: DragPhase,
+    /// Multi-click tracking.
     pub clicks: ClickTracker,
 }
 
 impl PointerDragState {
+    /// Whether a drag is in progress.
     pub const fn is_dragging(&self) -> bool {
         matches!(self.drag, DragPhase::Active { .. })
     }
 
+    /// End the current drag.
     pub fn end_drag(&mut self) {
         self.drag = DragPhase::Idle;
     }

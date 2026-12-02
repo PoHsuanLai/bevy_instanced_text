@@ -96,6 +96,7 @@
 //!     .run();
 //! ```
 
+#![warn(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 pub use bevy_instanced_text_core::*;
 
