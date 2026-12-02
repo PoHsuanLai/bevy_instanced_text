@@ -35,7 +35,8 @@ pub enum StyledLinesError {
 /// buffer lines the engine hides (e.g. folded regions). Absent => every line is visible.
 ///
 /// Replace the whole component when changing hidden lines.
-#[derive(Component, Default, Clone, Debug, PartialEq, Eq)]
+#[derive(Component, Default, Clone, Debug, PartialEq, Eq, Reflect)]
+#[reflect(Component, Default, Debug, PartialEq)]
 #[component(immutable)]
 pub struct HiddenLines(pub Arc<HashSet<BufferLine>>);
 
@@ -69,7 +70,8 @@ impl HiddenLines {
 ///
 /// **Single-writer rule**: at most one system per entity should write
 /// `LineStyles` per frame.
-#[derive(Component, Default, Clone, Debug, PartialEq)]
+#[derive(Component, Default, Clone, Debug, PartialEq, Reflect)]
+#[reflect(Component, Default, Debug, PartialEq)]
 #[component(immutable)]
 pub struct LineStyles {
     /// Maps `buffer_line → styled runs`. Sparse: only the visible window is

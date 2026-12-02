@@ -11,7 +11,8 @@ use bevy_instanced_text_core::{
     TextEditingPlugin, TextLayoutSystems,
 };
 
-use crate::bindings::TextInteractionBindings;
+use crate::a11y::AccessibleTextSettings;
+use crate::bindings::{Modifier, Shortcut, TextInteractionBindings};
 use crate::ime::{handle_ime_events, on_focus_lost, toggle_window_ime, update_ime_position};
 use crate::interaction_states::{
     ClickKind, ClickTracker, DragPhase, LastPress, MultiClickSettings, PointerDragState,
@@ -190,7 +191,11 @@ impl Plugin for SharedInteractionPlugin {
                 .before(TextEditSystems::ApplyEdits),
         );
 
-        app.register_type::<ScrollDisabled>()
+        app.register_type::<TextInteractionBindings>()
+            .register_type::<Modifier>()
+            .register_type::<Shortcut>()
+            .register_type::<AccessibleTextSettings>()
+            .register_type::<ScrollDisabled>()
             .register_type::<PointerDragState>()
             .register_type::<DragPhase>()
             .register_type::<ClickTracker>()

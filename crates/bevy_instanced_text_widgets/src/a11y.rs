@@ -32,7 +32,8 @@ use bevy_instanced_text_core::{
 pub const FULL_TEXT_LIMIT: usize = 16 * 1024;
 
 /// Tuning for the accessibility value of views.
-#[derive(Resource, Clone, Copy, Debug)]
+#[derive(Resource, Clone, Copy, Debug, Reflect)]
+#[reflect(Resource, Default, Debug)]
 pub struct AccessibleTextSettings {
     /// Contents up to this many characters are exposed in full; longer ones are
     /// reduced to the visible rows.

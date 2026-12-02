@@ -6,6 +6,7 @@ use core::marker::PhantomData;
 use bevy::prelude::*;
 use bevy::ui::UiSystems;
 
+use super::display_layout::DisplayLayout;
 use super::font::{MonoCellWidth, MonoFontFaces};
 use super::layout_produce::{TextLayoutSystems, produce_layouts};
 use super::measurement::{LayoutTuning, measure_text_buffer};
@@ -13,7 +14,7 @@ use super::overlay::{RowRect, RowSpanX, RowVertical, TextOverlays, TextUnderlays
 #[cfg(test)]
 use super::text::InstancedText;
 use super::text::{ContentMetrics, TextContent};
-use super::text_style::TextWrap;
+use super::text_style::{HiddenLines, LineStyles, TextWrap};
 pub use bevy::text::TextColor;
 
 /// Registers `measure_text_buffer::<T>` and `produce_layouts::<T>` for a
@@ -59,7 +60,10 @@ impl Plugin for InstancedTextPlugin {
             .register_type::<TextUnderlays>()
             .register_type::<super::overlay::SelectionUnderlays>()
             .register_type::<TextOverlays>()
-            .register_type::<ContentMetrics>();
+            .register_type::<ContentMetrics>()
+            .register_type::<HiddenLines>()
+            .register_type::<LineStyles>()
+            .register_type::<DisplayLayout>();
 
         app.init_resource::<bevy::text::RemSize>();
 

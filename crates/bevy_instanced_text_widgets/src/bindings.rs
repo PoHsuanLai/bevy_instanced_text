@@ -10,7 +10,8 @@ use bevy::input::keyboard::{Key, KeyCode, KeyboardInput};
 use bevy::prelude::*;
 
 /// A keyboard modifier.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
+#[reflect(Debug, PartialEq, Hash)]
 pub enum Modifier {
     /// Either Shift key.
     Shift,
@@ -44,7 +45,8 @@ impl Modifier {
 /// Matches the logical key when it is an ASCII character (case-insensitive),
 /// and falls back to the physical [`KeyCode`] for non-ASCII layouts, exactly
 /// like Bevy's text input does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
+#[reflect(Debug, PartialEq)]
 pub struct Shortcut {
     /// Expected ASCII character (compared case-insensitively).
     pub character: char,
@@ -80,7 +82,8 @@ impl Shortcut {
 /// hard-coded behavior (either Control or Super acts as the "command" key).
 /// Use [`TextInteractionBindings::platform`] for Bevy's platform convention
 /// (Command on macOS, Control elsewhere).
-#[derive(Resource, Clone, Debug, PartialEq, Eq)]
+#[derive(Resource, Clone, Debug, PartialEq, Eq, Reflect)]
+#[reflect(Resource, Default, Debug, PartialEq)]
 pub struct TextInteractionBindings {
     /// Modifiers (any of) that make character shortcuts such as copy apply and
     /// that, on pointer press, only focus the view without starting a selection.

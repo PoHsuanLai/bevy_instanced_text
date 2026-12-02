@@ -172,7 +172,7 @@ impl TextEditFilter {
 /// unchanged; check the content's change ticks if only text changes matter.
 /// Same shape and timing as Bevy's `bevy::text::TextEditChange`, which can only
 /// be constructed inside `bevy_text` (its `entity` field is private).
-#[derive(EntityEvent, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(EntityEvent, Clone, Copy, Debug, PartialEq, Eq, Reflect)]
 pub struct TextEditApplied {
     /// The view whose content or selection changed.
     pub entity: Entity,
@@ -245,7 +245,8 @@ impl TextEditQueue {
 /// In-progress IME composition. It is excluded from the content, like Bevy's
 /// preedit, and drawn underlined at the caret as a virtual inline span of the
 /// layout; [`caret_position`](crate::caret_position) places the caret within it.
-#[derive(Component, Default, Clone, Debug, PartialEq, Eq)]
+#[derive(Component, Default, Clone, Debug, PartialEq, Eq, Reflect)]
+#[reflect(Component, Default, Debug, PartialEq)]
 pub struct ImePreedit {
     /// Preedit string; empty when not composing.
     pub value: String,
@@ -954,7 +955,9 @@ impl Plugin for TextEditingTypesPlugin {
             .register_type::<SelectionState>()
             .register_type::<TextCursorColor>()
             .register_type::<TextSelectionColor>()
-            .register_type::<TextEditable>();
+            .register_type::<TextEditable>()
+            .register_type::<ImePreedit>()
+            .register_type::<TextEditApplied>();
         app.configure_sets(
             PostUpdate,
             TextEditSystems::ApplyEdits.before(TextLayoutSystems),

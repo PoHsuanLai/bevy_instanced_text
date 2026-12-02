@@ -264,7 +264,8 @@ pub struct ViewTextStyle {
 
 /// One selected horizontal span on a display row, in row-local pixels (the same
 /// space as [`RowSpanX::Range`]).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Debug, PartialEq)]
 pub struct SelectedRowSpan {
     /// Row the span is on.
     pub display_row: DisplayRow,
@@ -280,7 +281,8 @@ pub struct SelectedRowSpan {
 /// selected text color; a change rebuilds only the text batches. Bevy has no
 /// equivalent component (it keeps selection rects in `TextLayoutInfo`, which
 /// this crate does not produce).
-#[derive(Component, Clone, Debug, PartialEq)]
+#[derive(Component, Clone, Debug, PartialEq, Reflect)]
+#[reflect(Component, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct SelectedText {
     /// Color of selected glyphs.

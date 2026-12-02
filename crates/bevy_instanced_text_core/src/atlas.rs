@@ -228,7 +228,8 @@ pub enum ShapeLineError {
 
 /// Solid-white quad texture and interior UV sample used for backgrounds, carets,
 /// and selection highlights.
-#[derive(Resource, Clone, Debug)]
+#[derive(Resource, Clone, Debug, Reflect)]
+#[reflect(Resource, Debug)]
 pub struct SolidQuadTexture {
     /// Handle to the white texture.
     pub texture: Handle<Image>,
@@ -689,7 +690,9 @@ impl Plugin for GlyphAtlasPlugin {
             SolidQuadTexture::new(&mut images)
         };
 
-        app.init_resource::<GlyphAtlas>()
+        app.register_type::<SolidQuadTexture>()
+            .register_type::<UvRect>()
+            .init_resource::<GlyphAtlas>()
             .init_resource::<ShapingScratch>()
             .insert_resource(solid)
             .configure_sets(

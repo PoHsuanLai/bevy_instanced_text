@@ -47,7 +47,8 @@ impl Plugin for InstancedTextRenderPlugin {
         app.register_type::<BatchOf>()
             .register_type::<TextViewBatches>()
             .register_type::<BatchDrawData>()
-            .register_type::<BatchTier>();
+            .register_type::<BatchTier>()
+            .register_type::<SelectedText>();
         sync::register_types(app);
 
         app.add_plugins(pipeline::InstancedTextPipelinePlugin);
