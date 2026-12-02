@@ -84,9 +84,9 @@ When text is the workload: code editors, terminals, log viewers, chat transcript
 
 | `bevy_instanced_text` | Bevy |
 |---|---|
-| 0.2 | 0.20 |
+| 0.1 | 0.20 |
 
-0.2 is the first crates.io release; the Bevy 0.18 version lives on the `v0.1-bevy0.18` branch.
+An unpublished Bevy 0.18 version lives on the `v0.1-bevy0.18` branch.
 
 ## License
 

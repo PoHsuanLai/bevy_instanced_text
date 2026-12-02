@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0
+## 0.1.0
 
 First release on crates.io, targeting Bevy 0.20.
 
@@ -21,6 +21,6 @@ First release on crates.io, targeting Bevy 0.20.
 - AccessKit nodes for selectable views; the value is capped at `AccessibleTextSettings::full_text_limit` characters, above which only the visible rows are published.
 - Caret movement and deletion step over whole grapheme clusters.
 
-### Before 0.2
+### Earlier work
 
-The Bevy 0.18 version (0.1) was never published; it lives on the `v0.1-bevy0.18` git branch.
+An unpublished Bevy 0.18 version lives on the `v0.1-bevy0.18` git branch.

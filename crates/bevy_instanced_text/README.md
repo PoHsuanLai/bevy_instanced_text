@@ -62,7 +62,7 @@ Scrolling uses Bevy's `ScrollPosition`.
 
 | `bevy_instanced_text` | Bevy |
 |---|---|
-| 0.2 | 0.20 |
+| 0.1 | 0.20 |
 
 ## License
 
