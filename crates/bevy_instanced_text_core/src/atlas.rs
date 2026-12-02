@@ -533,6 +533,7 @@ pub struct GlyphAtlas {
     /// `None` disables caching.
     shape_cache: Option<ShapeCache>,
     raster_scale: f32,
+    shape_by_word: bool,
 }
 
 impl Default for GlyphAtlas {
@@ -570,7 +571,23 @@ impl GlyphAtlas {
             shape_cache: shape_cache_capacity
                 .map(|capacity| ShapeCache::new(capacity.get(), shape_cache_bytes)),
             raster_scale: DEFAULT_RASTER_SCALE,
+            shape_by_word: true,
         }
+    }
+
+    /// Whether ASCII lines are shaped word by word on a cache miss (the default).
+    ///
+    /// Each word (with the spaces after it) is cached on its own, so editing
+    /// one word of a line reshapes only that word. The glyphs match shaping the
+    /// whole line for monospaced fonts; disable it for proportional fonts
+    /// that kern or substitute across a space.
+    pub fn shape_by_word(&self) -> bool {
+        self.shape_by_word
+    }
+
+    /// See [`shape_by_word`](Self::shape_by_word).
+    pub fn set_shape_by_word(&mut self, enabled: bool) {
+        self.shape_by_word = enabled;
     }
 
     /// Clear the shaped-line cache and bump `generation`.
@@ -705,6 +722,34 @@ fn invalidate_shape_cache_on_font_change(
     }
 }
 
+/// Words of `text`, each with the spaces that follow it, and their byte offsets.
+fn words_with_trailing_spaces(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    core::iter::from_fn(move || {
+        if start >= bytes.len() {
+            return None;
+        }
+        let word_start = start;
+        let mut end = start;
+        while end < bytes.len() && bytes[end] != b' ' {
+            end += 1;
+        }
+        while end < bytes.len() && bytes[end] == b' ' {
+            end += 1;
+        }
+        start = end;
+        Some((word_start, &text[word_start..end]))
+    })
+}
+
+/// Lines worth shaping word by word: plain ASCII with at least two words.
+fn is_word_splittable(text: &str) -> bool {
+    text.is_ascii()
+        && !text.contains(['\t', '\n', '\r'])
+        && words_with_trailing_spaces(text).nth(1).is_some()
+}
+
 mod shaping {
     use super::*;
     use crate::view::glyph::{LineShape, RowByte, ShapedGlyph};
@@ -759,6 +804,7 @@ mod shaping {
                         decoration: None,
                         glyphs: Vec::new(),
                         width: 0.0,
+                        advance: 0.0,
                         font_size,
                     })
                 }
@@ -768,6 +814,7 @@ mod shaping {
                         decoration: None,
                         glyphs: Vec::new(),
                         width: 0.0,
+                        advance: 0.0,
                         font_size,
                     })
                 }
@@ -802,7 +849,11 @@ mod shaping {
                 return Ok(cached);
             }
 
-            let shape = self.drive_pipeline(text, font_size, font_source, style, settings, env)?;
+            let shape = if self.shape_by_word && is_word_splittable(text) {
+                self.shape_words(text, font_size, font_source, style, settings, env)?
+            } else {
+                self.drive_pipeline(text, font_size, font_source, style, settings, env)?
+            };
 
             let shape = Arc::new(shape);
             if let Some(cache) = &mut self.shape_cache {
@@ -821,6 +872,47 @@ mod shaping {
             Ok(shape)
         }
 
+        /// Shape `text` as consecutive words, each through the shape cache, and
+        /// join the results.
+        fn shape_words(
+            &mut self,
+            text: &str,
+            font_size: f32,
+            font_source: &FontSource,
+            style: FontStyleFlags,
+            settings: &ShapeSettings,
+            env: &mut TextPipelineEnv<'_>,
+        ) -> Result<LineShape, ShapeLineError> {
+            let mut glyphs = Vec::new();
+            let mut advance = 0.0;
+            let mut decoration = None;
+            for (start, word) in words_with_trailing_spaces(text) {
+                let shape = self.try_shape_line_with_source(
+                    word,
+                    font_size,
+                    font_source,
+                    style,
+                    settings,
+                    env,
+                )?;
+                decoration = decoration.or(shape.decoration);
+                glyphs.extend(shape.glyphs.iter().map(|glyph| ShapedGlyph {
+                    x: glyph.x + advance,
+                    byte_index: RowByte(glyph.byte_index.0 + start),
+                    ..*glyph
+                }));
+                advance += shape.advance;
+            }
+            let scale = self.raster_scale;
+            Ok(LineShape {
+                decoration,
+                glyphs,
+                width: (advance * scale).ceil() / scale,
+                font_size,
+                advance,
+            })
+        }
+
         /// Drive Bevy's `TextPipeline` for a single span and extract exact
         /// cluster byte offsets from `env.scratch.computed.buffer()` (`parley::Layout`).
         fn drive_pipeline(
@@ -837,6 +929,7 @@ mod shaping {
                     decoration: None,
                     glyphs: Vec::new(),
                     width: 0.0,
+                    advance: 0.0,
                     font_size,
                 });
             }
@@ -1000,12 +1093,14 @@ mod shaping {
             }
 
             let width = scratch.layout_info.size.x * inv;
+            let advance = scratch.computed.buffer().full_width() * inv;
 
             Ok(LineShape {
                 glyphs,
                 width,
                 font_size,
                 decoration,
+                advance,
             })
         }
     }
@@ -1166,6 +1261,7 @@ mod tests {
             decoration: None,
             glyphs: Vec::new(),
             width: 0.0,
+            advance: 0.0,
             font_size: 14.0,
         })
     }
@@ -1593,5 +1689,63 @@ mod tests {
             assert_eq!(shape.font_size, crate::view::font::MAX_FONT_SIZE_PX);
             assert_eq!(shape.width, capped.width);
         }
+    }
+
+    #[test]
+    fn word_shaping_matches_whole_line_shaping() {
+        let mut env = HeadlessTextEnv::new();
+        let flags = FontStyleFlags::default();
+        let settings = ShapeSettings::default();
+        let regular = env.add_font(
+            include_bytes!("../../../examples/assets/fonts/FiraMono-Regular.ttf").to_vec(),
+        );
+        let medium = env.add_font(
+            include_bytes!("../../../examples/assets/fonts/FiraMono-Medium.ttf").to_vec(),
+        );
+        let lines = [
+            "the quick brown fox jumps over the lazy dog",
+            "  leading,  double  spaces and trailing ones   ",
+            "fn main() { println!(\"hi\"); } // -> => != == <= >= :: ... www",
+            "a b",
+            "label 0001 value 0042",
+            "AVATAR To Ty Wa . , ; : ! ? ' \" ( ) [ ] { } / \\ | - _ + * & ^ % $ # @ ~ `",
+        ];
+        for font in [&regular, &medium] {
+            for line in lines {
+                env.atlas.clear();
+                env.atlas.set_shape_by_word(false);
+                let whole = env.shape_line_with(line, 15.0, font, flags, &settings);
+                env.atlas.clear();
+                env.atlas.set_shape_by_word(true);
+                let joined = env.shape_line_with(line, 15.0, font, flags, &settings);
+                assert_eq!(whole.glyphs.len(), joined.glyphs.len(), "{line:?}");
+                assert!(
+                    (whole.width - joined.width).abs() < 1e-3,
+                    "{line:?}: {} vs {}",
+                    whole.width,
+                    joined.width
+                );
+                for (a, b) in whole.glyphs.iter().zip(&joined.glyphs) {
+                    assert!((a.x - b.x).abs() < 1e-3, "{line:?}: {} vs {}", a.x, b.x);
+                    assert_eq!(a.byte_index, b.byte_index, "{line:?}");
+                    assert_eq!(a.atlas_entry, b.atlas_entry, "{line:?}");
+                }
+                assert_eq!(
+                    whole.decoration.is_some(),
+                    joined.decoration.is_some(),
+                    "{line:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn words_keep_their_trailing_spaces_and_offsets() {
+        let words: Vec<_> = super::words_with_trailing_spaces("  ab  cd e").collect();
+        assert_eq!(words, [(0, "  "), (2, "ab  "), (6, "cd "), (9, "e")]);
+        assert!(!super::is_word_splittable("oneword"));
+        assert!(!super::is_word_splittable("two words\there"));
+        assert!(!super::is_word_splittable("two wörds"));
+        assert!(super::is_word_splittable("two words"));
     }
 }

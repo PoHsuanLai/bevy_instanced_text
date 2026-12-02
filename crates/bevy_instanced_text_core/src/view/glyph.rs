@@ -160,6 +160,9 @@ pub struct LineShape {
     /// The font's underline and strikethrough metrics, from the first shaped
     /// run. `None` for empty or unshaped lines.
     pub decoration: Option<DecorationMetrics>,
+    /// Unrounded advance of the line in pixels; `width` rounded up to a
+    /// whole physical pixel. Words joined into a line add these.
+    pub(crate) advance: f32,
 }
 
 /// A font's underline and strikethrough placement in logical pixels, as parley

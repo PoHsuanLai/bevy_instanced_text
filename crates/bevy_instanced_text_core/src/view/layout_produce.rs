@@ -761,6 +761,7 @@ pub(crate) fn build_display_layout_with_env(
                         decoration: None,
                         glyphs: row.glyphs,
                         width: row.width,
+                        advance: row.width,
                         font_size: shape_font_size,
                     });
                     shaped_lines.push(LayoutRow {
@@ -1426,6 +1427,7 @@ mod tests {
             decoration: None,
             glyphs,
             width: 70.0,
+            advance: 70.0,
             font_size: 16.0,
         };
         let rows = wrap_into_rows_with_indent(

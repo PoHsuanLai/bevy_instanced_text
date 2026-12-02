@@ -430,6 +430,7 @@ mod tests {
                 atlas_entry: entry,
             }],
             width: 10.0,
+            advance: 10.0,
             font_size: 16.0,
         });
         let layout = DisplayLayout {
@@ -476,6 +477,7 @@ mod tests {
             decoration: None,
             glyphs: vec![glyph(0.0, 0), glyph(10.0, 1)],
             width: 20.0,
+            advance: 20.0,
             font_size: 16.0,
         });
         DisplayLayout {
@@ -571,6 +573,7 @@ mod tests {
             decoration: None,
             glyphs: vec![glyph(0.0, 0), glyph(10.0, 1), glyph(20.0, 2)],
             width: 30.0,
+            advance: 30.0,
             font_size: 16.0,
         });
         let out = expand_tabs(&shape, "a\tb", 0.0, tab_stop_px(10.0));
