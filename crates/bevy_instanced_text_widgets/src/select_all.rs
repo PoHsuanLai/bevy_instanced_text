@@ -12,8 +12,8 @@
 //! As in Bevy, the release does not have to happen over the same entity.
 
 use bevy::ecs::message::MessageReader;
-use bevy::input_focus::{FocusCause, FocusGained};
-use bevy::picking::events::PointerRelease;
+use bevy::input_focus::{FocusCause, FocusGained, FocusLost, InputFocus};
+use bevy::picking::events::{PointerCancel, PointerRelease};
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 use bevy::text::TextEdit;
@@ -43,9 +43,28 @@ pub(crate) fn on_focus_select_all(
     }
 }
 
+/// The queued view lost focus before the release; it must not be selected later.
+pub(crate) fn on_focus_lost_clear_queued(
+    focus_lost: On<FocusLost>,
+    mut queued: ResMut<QueuedSelectAll>,
+) {
+    if queued.0 == Some(focus_lost.entity) {
+        queued.0 = None;
+    }
+}
+
+/// The press was cancelled, so no matching release will come.
+pub(crate) fn on_pointer_cancel_clear_queued(
+    _cancel: On<PointerCancel>,
+    mut queued: ResMut<QueuedSelectAll>,
+) {
+    queued.0 = None;
+}
+
 pub(crate) fn apply_queued_select_all(
     mut releases: MessageReader<PointerRelease>,
     mut queued: ResMut<QueuedSelectAll>,
+    input_focus: Res<InputFocus>,
     mut views: Query<&mut TextEditQueue, With<SelectAllOnFocus>>,
 ) {
     let Some(target) = queued.0 else {
@@ -53,6 +72,11 @@ pub(crate) fn apply_queued_select_all(
         releases.clear();
         return;
     };
+    if input_focus.get() != Some(target) {
+        queued.0 = None;
+        releases.clear();
+        return;
+    }
     for release in releases.read() {
         if release.button == PointerButton::Primary
             && let Ok(mut queue) = views.get_mut(target)
@@ -79,6 +103,8 @@ mod tests {
             .init_resource::<QueuedSelectAll>()
             .add_message::<PointerRelease>()
             .add_observer(on_focus_select_all)
+            .add_observer(on_focus_lost_clear_queued)
+            .add_observer(on_pointer_cancel_clear_queued)
             .add_systems(Update, apply_queued_select_all);
         let view = app
             .world_mut()
@@ -149,6 +175,57 @@ mod tests {
             .get_mut::<TextEditQueue>(view)
             .unwrap()
             .clear();
+        release(&mut app, view, PointerButton::Primary);
+        app.update();
+        assert!(pending(&app, view).is_empty());
+    }
+
+    #[test]
+    fn losing_focus_drops_the_queued_select_all() {
+        let (mut app, view) = app();
+        focus(&mut app, view, FocusCause::Pressed);
+        app.world_mut().resource_mut::<InputFocus>().clear();
+        app.world_mut().trigger(FocusLost { entity: view });
+        release(&mut app, view, PointerButton::Primary);
+        app.update();
+        assert!(pending(&app, view).is_empty());
+        // Even when focus returns without a new press, the old one is gone.
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(view, FocusCause::Pressed);
+        release(&mut app, view, PointerButton::Primary);
+        app.update();
+        assert!(pending(&app, view).is_empty());
+    }
+
+    #[test]
+    fn unfocused_target_is_not_selected_even_without_focus_lost_event() {
+        let (mut app, view) = app();
+        focus(&mut app, view, FocusCause::Pressed);
+        app.world_mut().resource_mut::<InputFocus>().clear();
+        release(&mut app, view, PointerButton::Primary);
+        app.update();
+        assert!(pending(&app, view).is_empty());
+    }
+
+    #[test]
+    fn cancelled_press_drops_the_queued_select_all() {
+        let (mut app, view) = app();
+        focus(&mut app, view, FocusCause::Pressed);
+        app.world_mut().trigger(PointerCancel {
+            entity: view,
+            pointer: Pointer::new(
+                PointerId::Mouse,
+                Location {
+                    target: bevy::camera::NormalizedRenderTarget::None {
+                        width: 1,
+                        height: 1,
+                    },
+                    position: Vec2::ZERO,
+                },
+            ),
+            hit: HitData::new(Entity::PLACEHOLDER, 0.0, None, None),
+        });
         release(&mut app, view, PointerButton::Primary);
         app.update();
         assert!(pending(&app, view).is_empty());

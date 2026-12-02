@@ -1,7 +1,10 @@
 //! Node-local hit-testing from logical coordinates to [`CharOffset`].
 
 use bevy::prelude::*;
-use bevy_instanced_text_core::{CharOffset, DisplayLayout, DisplayRow, MonoCellWidth, TextContent};
+use bevy::text::Justify;
+use bevy_instanced_text_core::{
+    CharOffset, DisplayLayout, LayoutRow, MonoCellWidth, SourceByte, TextContent,
+};
 
 /// Geometry inputs required to map node-local coordinates to a [`CharOffset`].
 #[derive(Clone, Copy, Debug)]
@@ -14,6 +17,35 @@ pub struct HitTestMetrics {
     pub line_height: f32,
     /// Monospace cell advance width (used as fallback when a row isn't shaped).
     pub cell_width: MonoCellWidth,
+    /// The view's `TextLayout::justify`.
+    pub justify: Justify,
+    /// Width of the content box (node width minus insets, logical px) that
+    /// [`justify`](Self::justify) aligns rows within.
+    pub content_width: f32,
+}
+
+/// Horizontal shift applied to a row by `justify`, for a row `line_width` wide
+/// inside a content box `content_width` wide. Same computation as the render
+/// crate's batch builder (`batch.rs`, `justify_offset`).
+pub(crate) fn justify_offset(justify: Justify, content_width: f32, line_width: f32) -> f32 {
+    match justify {
+        Justify::Left | Justify::Start | Justify::Justified => 0.0,
+        Justify::Center => (content_width - line_width).max(0.0) * 0.5,
+        Justify::Right | Justify::End => (content_width - line_width).max(0.0),
+    }
+}
+
+/// Justify shift of `row`, using the same width the renderer uses.
+pub(crate) fn row_justify_offset(
+    row: &LayoutRow,
+    layout: &DisplayLayout,
+    metrics: &HitTestMetrics,
+) -> f32 {
+    let line_width = row
+        .shape
+        .as_ref()
+        .map_or(row.text.len() as f32 * layout.char_width, |s| s.width);
+    justify_offset(metrics.justify, metrics.content_width, line_width)
 }
 
 fn floor_char_boundary(s: &str, idx: usize) -> usize {
@@ -34,38 +66,43 @@ pub fn local_pos_to_char_offset<T: TextContent>(
 ) -> CharOffset {
     let relative = local_pos - metrics.text_area_origin + metrics.scroll;
 
+    if let Some(layout) = layout
+        && !layout.lines.is_empty()
+    {
+        // Rows are sorted by `y_top` and may differ in height.
+        let idx = layout
+            .lines
+            .partition_point(|l| l.y_top <= relative.y)
+            .saturating_sub(1);
+        let row = &layout.lines[idx];
+        let height = row.line_height.unwrap_or(layout.line_height);
+        let is_last = row.display_row.0 + 1 >= layout.total_display_rows;
+        if is_last && relative.y >= row.y_top + height {
+            return CharOffset(content.char_count());
+        }
+        let x = relative.x - row.x_offset - row_justify_offset(row, layout, &metrics);
+        if let Some(byte_in_row) = layout.byte_at_x(row.display_row, x) {
+            let line_count = content.line_count();
+            let buffer_line = row.buffer_row.as_usize().min(line_count.saturating_sub(1));
+            let line_text = content.line(buffer_line);
+            let target_byte =
+                floor_char_boundary(&line_text, row.buffer_byte_offset.0 + byte_in_row.0);
+            let chars_into_line = line_text[..target_byte].chars().count();
+            return CharOffset(content.line_to_char(buffer_line) + chars_into_line);
+        }
+    }
+
+    let line_count = content.line_count();
     let display_row = if metrics.line_height > 0.0 {
         (relative.y / metrics.line_height).max(0.0) as usize
     } else {
         0
     };
-
-    let line_count = content.line_count();
     let total_display_rows = layout
         .map(|l| l.total_display_rows as usize)
         .unwrap_or(line_count);
     if display_row >= total_display_rows {
         return CharOffset(content.char_count());
-    }
-
-    if let Some(layout) = layout
-        && let Ok(row_u32) = u32::try_from(display_row)
-        && let Some(row) = layout
-            .lines
-            .iter()
-            .find(|l| l.display_row == DisplayRow(row_u32))
-        && let Some(byte_in_row) = layout.byte_at_x(DisplayRow(row_u32), relative.x - row.x_offset)
-    {
-        let buffer_line = row.buffer_row.as_usize().min(line_count.saturating_sub(1));
-        let line_text = content.line(buffer_line);
-        let target_byte = floor_char_boundary(&line_text, row.buffer_byte_offset.0 + byte_in_row.0);
-        let chars_into_line = line_text[..target_byte].chars().count();
-        return CharOffset(
-            content
-                .line_to_char(buffer_line)
-                .saturating_add(chars_into_line)
-                .min(content.char_count()),
-        );
     }
 
     let fallback_line = display_row.min(line_count.saturating_sub(1));
@@ -79,10 +116,39 @@ pub fn local_pos_to_char_offset<T: TextContent>(
     CharOffset(line_start_char + col.min(line_len))
 }
 
+/// Node-local logical position of the bottom-left of the caret at `head`
+/// (`(0, 0)` at the node's top-left corner), the inverse of
+/// [`local_pos_to_char_offset`]. `None` when the caret's row is not laid out.
+pub(crate) fn char_offset_to_local_pos<T: TextContent>(
+    head: CharOffset,
+    content: &T,
+    layout: &DisplayLayout,
+    metrics: &HitTestMetrics,
+) -> Option<Vec2> {
+    let line = content.char_to_line(head.0);
+    let chars_into_line = head.0.saturating_sub(content.line_to_char(line));
+    let text = content.line(line);
+    let byte = text
+        .char_indices()
+        .nth(chars_into_line)
+        .map_or(text.len(), |(b, _)| b);
+    let (display_row, byte_in_row) = layout.buffer_to_display(line as u32, SourceByte(byte))?;
+    let row = layout.find_line(display_row)?;
+    let x = layout.x_at_byte(display_row, byte_in_row)?;
+    let height = row.line_height.unwrap_or(layout.line_height);
+    Some(
+        metrics.text_area_origin - metrics.scroll
+            + Vec2::new(
+                row.x_offset + row_justify_offset(row, layout, metrics) + x,
+                row.y_top + height,
+            ),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy_instanced_text_core::{BufferLine, LayoutRow, SourceByte};
+    use bevy_instanced_text_core::{BufferLine, DisplayRow};
 
     #[test]
     fn local_pos_handles_stale_layout_utf8_and_horizontal_scroll() {
@@ -97,6 +163,8 @@ mod tests {
                 scroll: Vec2::new(30.0, 0.0),
                 line_height: 20.0,
                 cell_width: mono,
+                justify: Justify::Left,
+                content_width: 0.0,
             },
         );
         // rel_x = 20 + 30 = 50px -> col 5 on 7-char line.
@@ -129,8 +197,117 @@ mod tests {
                 scroll: Vec2::ZERO,
                 line_height: 20.0,
                 cell_width: mono,
+                justify: Justify::Left,
+                content_width: 0.0,
             },
         );
         assert!(safe.0 <= content.char_count());
+    }
+
+    fn row(n: u32, text: &str, y_top: f32, line_height: Option<f32>) -> LayoutRow {
+        LayoutRow {
+            display_row: DisplayRow(n),
+            buffer_row: BufferLine(n),
+            buffer_byte_offset: SourceByte::ZERO,
+            is_wrap_continuation: false,
+            y_top,
+            x_offset: 0.0,
+            text: text.to_string(),
+            runs: Vec::new(),
+            line_bg: None,
+            line_height,
+            shape: None,
+            virtual_byte_ranges: Vec::new(),
+        }
+    }
+
+    fn metrics(justify: Justify, content_width: f32) -> HitTestMetrics {
+        HitTestMetrics {
+            text_area_origin: Vec2::ZERO,
+            scroll: Vec2::ZERO,
+            line_height: 20.0,
+            cell_width: MonoCellWidth { px: 10.0 },
+            justify,
+            content_width,
+        }
+    }
+
+    fn layout(rows: Vec<LayoutRow>) -> DisplayLayout {
+        DisplayLayout {
+            total_display_rows: rows.len() as u32,
+            visible_rows: 0..rows.len() as u32,
+            lines: bevy::platform::sync::Arc::new(rows),
+            line_height: 20.0,
+            char_width: 10.0,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn hit_test_applies_the_justify_offset_of_the_renderer() {
+        let content = String::from("abcd\nabcd");
+        let layout = layout(vec![
+            row(0, "abcd\n", 0.0, None),
+            row(1, "abcd", 20.0, None),
+        ]);
+        // Row 0 is 50px wide (the newline is a cell of the text length) inside a
+        // 100px box; the renderer shifts it by 25 (Center) / 50 (Right).
+        for (justify, shift) in [(Justify::Center, 25.0), (Justify::Right, 50.0)] {
+            let m = metrics(justify, 100.0);
+            // Row 1 is 40px wide: shift 30 / 60.
+            let shift1 = if justify == Justify::Center {
+                30.0
+            } else {
+                60.0
+            };
+            let at = |x: f32, y: f32| {
+                local_pos_to_char_offset(Vec2::new(x, y), &content, Some(&layout), m)
+            };
+            assert_eq!(at(shift + 20.0, 5.0), CharOffset(2), "{justify:?} row 0");
+            assert_eq!(
+                at(shift1 + 20.0, 25.0),
+                CharOffset(5 + 2),
+                "{justify:?} row 1"
+            );
+        }
+        // Left is unshifted.
+        let m = metrics(Justify::Left, 100.0);
+        assert_eq!(
+            local_pos_to_char_offset(Vec2::new(20.0, 5.0), &content, Some(&layout), m),
+            CharOffset(2)
+        );
+    }
+
+    #[test]
+    fn hit_test_finds_rows_with_their_own_heights() {
+        let content = String::from("aa\nbb\ncc");
+        // Row 0 is 40px tall, rows 1 and 2 use the 20px default.
+        let layout = layout(vec![
+            row(0, "aa\n", 0.0, Some(40.0)),
+            row(1, "bb\n", 40.0, None),
+            row(2, "cc", 60.0, None),
+        ]);
+        let m = metrics(Justify::Left, 100.0);
+        let at = |y: f32| local_pos_to_char_offset(Vec2::new(4.0, y), &content, Some(&layout), m);
+        assert_eq!(at(35.0), CharOffset(0));
+        assert_eq!(at(45.0), CharOffset(3));
+        assert_eq!(at(65.0), CharOffset(6));
+        // Below the last row: end of content.
+        assert_eq!(at(90.0), CharOffset(8));
+    }
+
+    #[test]
+    fn caret_position_round_trips_with_justify_and_row_heights() {
+        let content = String::from("aa\nbbbb");
+        let layout = layout(vec![
+            row(0, "aa\n", 0.0, Some(40.0)),
+            row(1, "bbbb", 40.0, None),
+        ]);
+        let m = metrics(Justify::Right, 100.0);
+        // Row 1 is 40px wide, shifted by 60; caret after 2 chars -> x = 80, bottom = 60.
+        let pos = char_offset_to_local_pos(CharOffset(5), &content, &layout, &m).unwrap();
+        assert_eq!(pos, Vec2::new(80.0, 60.0));
+        let back = local_pos_to_char_offset(pos - Vec2::new(0.0, 5.0), &content, Some(&layout), m);
+        assert_eq!(back, CharOffset(5));
     }
 }
