@@ -337,6 +337,57 @@ mod tests {
     }
 
     #[test]
+    fn composing_and_committing_restart_the_caret_blink() {
+        use crate::{
+            Clipboard, ContentMutator, CursorBlink, CursorSettings, EditableContent, InstancedText,
+            SelectionState, TextEditQueue, TextEditable, apply_text_edit_queue,
+        };
+        use bevy::prelude::*;
+        use bevy::text::TextEdit;
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<Clipboard>()
+            .insert_resource(ContentMutator::<String>(Some(
+                <String as EditableContent>::replace_chars,
+            )))
+            .add_systems(Update, apply_text_edit_queue::<String>);
+        let e = app
+            .world_mut()
+            .spawn((
+                InstancedText::<String>::new("ab"),
+                TextEditable::default(),
+                SelectionState::default(),
+            ))
+            .id();
+        app.update();
+        let pause = app.world().get::<CursorSettings>(e).unwrap().blink_pause;
+        let restarted = CursorBlink::PauseAfterMove { remaining: pause };
+        for edit in [
+            TextEdit::ImeSetCompose {
+                value: "x".into(),
+                cursor: None,
+            },
+            TextEdit::ImeCommit { value: "y".into() },
+        ] {
+            *app.world_mut().get_mut::<CursorBlink>(e).unwrap() = CursorBlink::Blinking {
+                elapsed: core::time::Duration::from_millis(300),
+                visible: false,
+            };
+            app.world_mut()
+                .get_mut::<TextEditQueue>(e)
+                .unwrap()
+                .queue_edit(edit.clone());
+            app.update();
+            assert_eq!(
+                *app.world().get::<CursorBlink>(e).unwrap(),
+                restarted,
+                "{edit:?}"
+            );
+        }
+    }
+
+    #[test]
     fn caret_follows_the_preedit_cursor_and_hides_without_one() {
         let (text, runs, virtuals) = spliced("ab", 1, "ZZZ");
         let layout = DisplayLayout {

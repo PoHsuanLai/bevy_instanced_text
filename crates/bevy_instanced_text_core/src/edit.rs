@@ -773,6 +773,9 @@ pub fn apply_text_edit_queue<T: TextContent>(
             && Some(&**preedit) != preedit_before.as_ref()
         {
             preedit.set_changed();
+            if let (Some(blink), Some(settings)) = (blink.as_deref_mut(), settings) {
+                blink.reset_on_move(settings);
+            }
         }
         if text_changed || moved {
             commands.trigger(TextEditApplied { entity });
