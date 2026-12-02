@@ -2,6 +2,7 @@
 //! [`SelectionHighlight`].
 
 use bevy::input_focus::InputFocus;
+use bevy::platform::sync::Arc;
 use bevy::prelude::*;
 use bevy::text::{TextCursorStyle, TextReadWriteMode};
 use bevy_instanced_text_core::{
@@ -11,6 +12,7 @@ use bevy_instanced_text_core::{
     selection_color,
 };
 
+use crate::batch::{SelectedRowSpan, SelectedText};
 use crate::sync::TextViewRenderSystems;
 
 /// System sets registered by [`SelectionRenderPlugin`].
@@ -68,6 +70,7 @@ type HighlightQuery<T> = (
     &'static mut TextUnderlays,
     Option<&'static TextCursorStyle>,
     Option<&'static TextReadWriteMode>,
+    Option<&'static mut SelectedText>,
 );
 
 type HighlightChanged = Or<(
@@ -97,6 +100,7 @@ struct SelectionSegment {
 /// `0.0..=0.5`) except where they join the neighbouring row. Views in
 /// [`TextReadWriteMode::Static`] get no highlight.
 pub fn render_selection_underlays<T: TextContent>(
+    mut commands: Commands,
     mut q: Query<HighlightQuery<T>>,
     changed: Query<(), (With<SelectionHighlight>, HighlightChanged)>,
     input_focus: Option<Res<InputFocus>>,
@@ -117,6 +121,7 @@ pub fn render_selection_underlays<T: TextContent>(
         mut underlays,
         cursor_style,
         rw_mode,
+        mut selected_text,
     ) in &mut q
     {
         let refocused = focus_moved && (Some(entity) == focus || Some(entity) == previous_focus);
@@ -126,27 +131,57 @@ pub fn render_selection_underlays<T: TextContent>(
         underlays.0.clear();
 
         let rw_mode = rw_mode.copied().unwrap_or(TextReadWriteMode::Editable);
-        if rw_mode == TextReadWriteMode::Static {
-            continue;
-        }
-        let focused = Some(entity) == focus && rw_mode == TextReadWriteMode::Editable;
-        let color = selection_color(cursor_style, Some(sel_color), focused);
-        if color.is_fully_transparent() {
-            continue;
-        }
-        let radius_fraction = cursor_style.map_or(0.0, |s| s.selection_radius.clamp(0.0, 0.5));
+        let mut selected_rows: Vec<SelectedRowSpan> = Vec::new();
+        let selected_color = cursor_style.and_then(|s| s.selected_text_color);
+        if rw_mode != TextReadWriteMode::Static {
+            let focused = Some(entity) == focus && rw_mode == TextReadWriteMode::Editable;
+            let color = selection_color(cursor_style, Some(sel_color), focused);
+            let radius_fraction = cursor_style.map_or(0.0, |s| s.selection_radius.clamp(0.0, 0.5));
+            let paint = !color.is_fully_transparent();
 
-        let len = buffer.char_count();
-        for selection in sel.selections.iter() {
-            let segments = selection_segments(
-                buffer,
-                layout,
-                mono,
-                selection,
-                len,
-                highlight.newline_marker,
-            );
-            push_rounded_segments(&mut underlays, &segments, color, radius_fraction);
+            let len = buffer.char_count();
+            for selection in sel.selections.iter() {
+                let segments = selection_segments(
+                    buffer,
+                    layout,
+                    mono,
+                    selection,
+                    len,
+                    highlight.newline_marker,
+                );
+                if selected_color.is_some() {
+                    selected_rows.extend(segments.iter().map(|s| SelectedRowSpan {
+                        display_row: s.display_row,
+                        x0: s.x0,
+                        x1: s.x1,
+                    }));
+                }
+                if paint {
+                    push_rounded_segments(&mut underlays, &segments, color, radius_fraction);
+                }
+            }
+        }
+
+        // Only views that set a selected text color carry `SelectedText`; its
+        // changes are the only selection changes that rebuild the glyph batches.
+        if let Some(color) = selected_color {
+            selected_rows.sort_by_key(|r| r.display_row);
+            let next = SelectedText {
+                color,
+                rows: selected_rows.into(),
+            };
+            match selected_text.as_mut() {
+                Some(existing) => {
+                    existing.set_if_neq(next);
+                }
+                None => {
+                    commands.entity(entity).insert(next);
+                }
+            }
+        } else if let Some(existing) = selected_text.as_mut()
+            && !existing.rows.is_empty()
+        {
+            existing.rows = Arc::from([]);
         }
     }
 }
@@ -394,6 +429,53 @@ mod tests {
             "layout should have produced rows"
         );
         app.world().get::<TextUnderlays>(entity).unwrap().0.len()
+    }
+
+    #[test]
+    fn selected_text_color_populates_selected_rows() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            bevy::image::ImagePlugin::default(),
+            bevy::text::TextPlugin,
+            bevy_instanced_text_core::GlyphAtlasPlugin,
+            bevy_instanced_text_core::InstancedTextPlugin,
+            SelectionRenderPlugin::<String>::default(),
+        ));
+        let mut selection = SelectionState::default();
+        selection.selections.set_selection(3usize, 0usize);
+        let spawn = |app: &mut App, style: TextCursorStyle| {
+            app.world_mut()
+                .spawn((
+                    InstancedText::<String>::new("\n\n\n"),
+                    SelectionHighlight::default(),
+                    selection.clone(),
+                    style,
+                    ComputedNode {
+                        size: Vec2::new(200.0, 100.0),
+                        inverse_scale_factor: 1.0,
+                        ..default()
+                    },
+                ))
+                .id()
+        };
+        let with = spawn(
+            &mut app,
+            TextCursorStyle {
+                selected_text_color: Some(Color::WHITE),
+                ..default()
+            },
+        );
+        let without = spawn(&mut app, TextCursorStyle::default());
+        app.update();
+        app.update();
+        let selected = app.world().get::<SelectedText>(with).unwrap();
+        assert_eq!(selected.color, Color::WHITE);
+        // No font is loaded, so only the newline markers give the rows width.
+        assert_eq!(selected.rows.len(), 3);
+        assert!(selected.rows[0].x1 > selected.rows[0].x0);
+        assert!(app.world().get::<SelectedText>(without).is_none());
     }
 
     #[test]

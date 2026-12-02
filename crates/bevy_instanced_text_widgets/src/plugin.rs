@@ -20,6 +20,7 @@ use crate::observers::{
     on_copy_shortcut, on_pointer_cancel, on_pointer_drag, on_pointer_drag_end, on_pointer_press,
     on_pointer_release, on_pointer_scroll,
 };
+use crate::select_all::{QueuedSelectAll, apply_queued_select_all, on_focus_select_all};
 
 /// System sets of this crate, ordered like Bevy's own text input.
 ///
@@ -102,6 +103,8 @@ impl<T: TextContent> Plugin for InstancedTextWidgetsPlugin<T> {
             app.add_plugins(TextEditingPlugin::<T>::with_mutator(self.mutator));
         }
 
+        crate::a11y::build::<T>(app);
+
         app.add_observer(on_pointer_press::<T>);
         app.add_observer(on_pointer_drag::<T>);
         app.add_observer(on_pointer_scroll::<T>);
@@ -124,12 +127,23 @@ impl Plugin for SharedInteractionPlugin {
     fn build(&self, app: &mut App) {
         // Idempotent; keeps `handle_ime_events` valid in apps without `WindowPlugin`.
         app.add_message::<bevy::window::Ime>();
+        app.add_message::<bevy::picking::events::PointerRelease>();
 
         // Pointer state every selectable view carries.
         app.register_required_components::<SelectableText, PointerDragState>();
         app.register_required_components::<SelectableText, MultiClickSettings>();
 
         app.init_resource::<TextInteractionBindings>();
+        app.init_resource::<QueuedSelectAll>();
+        app.add_observer(on_focus_select_all);
+        // After focus changes are dispatched, before queued edits are applied, so a
+        // press and its release in one frame still resolve in order.
+        app.add_systems(
+            PostUpdate,
+            apply_queued_select_all
+                .after(InputFocusSystems::FocusChangeEvents)
+                .before(TextEditSystems::ApplyEdits),
+        );
 
         app.register_type::<ScrollDisabled>()
             .register_type::<PointerDragState>()

@@ -14,6 +14,7 @@
 //! The selection highlight itself is drawn by `bevy_instanced_text_render`; this
 //! crate does not depend on it.
 
+pub mod a11y;
 pub mod bindings;
 pub mod hit_test;
 pub mod ime;
@@ -21,7 +22,9 @@ pub mod interaction_states;
 pub mod keyboard;
 pub mod observers;
 pub mod plugin;
+mod select_all;
 
+pub use a11y::{AccessibleTextSettings, FULL_TEXT_LIMIT};
 pub use bindings::{Modifier, Shortcut, TextInteractionBindings};
 pub use hit_test::{HitTestMetrics, local_pos_to_char_offset};
 pub use interaction_states::{

@@ -21,8 +21,11 @@ pub struct CursorSettings {
     pub width: f32,
     /// Fraction of row band height for `Line` / `Block` carets.
     pub height_multiplier: f32,
-    /// Blink toggle half-period (`None` disables blinking and keeps the caret solid).
-    pub blink_half_period: Option<Duration>,
+    /// Full blink period, on then off (`None` disables blinking and keeps the
+    /// caret solid). Like `EditableText::cursor_blink_period` in Bevy, whose
+    /// default of one second this shares: the caret is visible for the first
+    /// half of each period.
+    pub blink_period: Option<Duration>,
     /// Duration the caret stays solid after cursor movement before blinking resumes.
     pub blink_pause: Duration,
 }
@@ -39,14 +42,20 @@ pub enum CursorStyle {
     UnderlineThin,
 }
 
+impl CursorSettings {
+    /// Time the caret stays on (and then off) within one blink period.
+    pub fn blink_half_period(&self) -> Option<Duration> {
+        self.blink_period.map(|p| p / 2)
+    }
+}
+
 impl Default for CursorSettings {
     fn default() -> Self {
         Self {
             style: CursorStyle::Line,
             width: 2.0,
             height_multiplier: 1.0,
-            // 0.5 Hz full cycle = 1s half-period on / 1s off.
-            blink_half_period: Some(Duration::from_millis(500)),
+            blink_period: Some(Duration::from_secs(1)),
             blink_pause: Duration::from_millis(500),
         }
     }
@@ -68,7 +77,7 @@ pub enum CursorBlink {
 impl CursorBlink {
     /// Reset blink phase after cursor movement according to `settings`.
     pub fn reset_on_move(&mut self, settings: &CursorSettings) {
-        if settings.blink_half_period.is_none() {
+        if settings.blink_period.is_none() {
             *self = Self::Solid;
         } else if !settings.blink_pause.is_zero() {
             *self = Self::PauseAfterMove {
@@ -84,7 +93,7 @@ impl CursorBlink {
 
     /// Advance the blink state machine by `delta`.
     pub fn tick(&mut self, delta: Duration, settings: &CursorSettings) {
-        let Some(half_period) = settings.blink_half_period.filter(|d| !d.is_zero()) else {
+        let Some(half_period) = settings.blink_half_period().filter(|d| !d.is_zero()) else {
             *self = Self::Solid;
             return;
         };
@@ -196,9 +205,42 @@ mod tests {
     }
 
     #[test]
+    fn default_period_matches_bevy_and_custom_period_is_honored() {
+        assert_eq!(
+            CursorSettings::default().blink_period,
+            Some(Duration::from_secs(1))
+        );
+        // 2s period: 1s on, 1s off after the 500ms post-move pause.
+        let settings = CursorSettings {
+            blink_period: Some(Duration::from_secs(2)),
+            ..default()
+        };
+        assert_eq!(settings.blink_half_period(), Some(Duration::from_secs(1)));
+        let mut blink = CursorBlink::default();
+        blink.reset_on_move(&settings);
+        blink.tick(Duration::from_millis(500), &settings);
+        blink.tick(Duration::from_millis(999), &settings);
+        assert!(blink.is_visible());
+        blink.tick(Duration::from_millis(2), &settings);
+        assert!(!blink.is_visible());
+        blink.tick(Duration::from_millis(1000), &settings);
+        assert!(blink.is_visible());
+        // A shorter period toggles sooner than the default.
+        let fast = CursorSettings {
+            blink_period: Some(Duration::from_millis(200)),
+            blink_pause: Duration::ZERO,
+            ..default()
+        };
+        let mut blink = CursorBlink::default();
+        blink.reset_on_move(&fast);
+        blink.tick(Duration::from_millis(100), &fast);
+        assert!(!blink.is_visible());
+    }
+
+    #[test]
     fn disabled_blink_stays_solid() {
         let settings = CursorSettings {
-            blink_half_period: None,
+            blink_period: None,
             ..default()
         };
         let mut blink = CursorBlink::default();

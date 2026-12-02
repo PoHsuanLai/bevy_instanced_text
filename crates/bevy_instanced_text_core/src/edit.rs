@@ -41,6 +41,7 @@
 //! * Word motion looks at most 256 chars away.
 
 use core::ops::Range;
+use std::sync::Arc;
 
 use crate::view::{InstancedText, TextContent, TextLayoutSystems};
 use bevy::clipboard::{Clipboard, ClipboardPlugin, ClipboardRead};
@@ -93,15 +94,91 @@ pub struct ContentMutator<T: TextContent>(pub Option<ReplaceChars<T>>);
 #[reflect(Component, Default, Debug)]
 #[require(SelectableText, TextEditQueue, ImePreedit, crate::CursorState)]
 pub struct TextEditable {
-    /// Whether Enter inserts a newline.
+    /// Whether newlines may be entered. Gates the Enter key and rejects
+    /// `Insert` / `Paste` / `ImeCommit` text containing a line break
+    /// (mirrors `EditableText::allow_newlines`; unlike Bevy this defaults to
+    /// `true`, as these views are usually multi-line).
     pub allow_newlines: bool,
+    /// Maximum number of characters the content may hold (mirrors
+    /// `EditableText::max_characters`). An `Insert` / `Paste` / `ImeCommit` that
+    /// would exceed it is ignored; content that is already longer is left alone.
+    pub max_characters: Option<usize>,
 }
 
 impl Default for TextEditable {
     fn default() -> Self {
         Self {
             allow_newlines: true,
+            max_characters: None,
         }
+    }
+}
+
+/// Per-character filter for a [`TextEditable`] view, mirroring Bevy's
+/// `EditableTextFilter`: an `Insert` / `Paste` / `ImeCommit` is ignored when the
+/// filter rejects any of its characters. Content already in the buffer is not
+/// filtered.
+///
+/// Bevy's own `EditableTextFilter` cannot be reused because its predicate is
+/// private; this type has the same shape.
+#[derive(Component, Clone, Default)]
+pub struct TextEditFilter(Option<Arc<dyn Fn(char) -> bool + Send + Sync + 'static>>);
+
+impl TextEditFilter {
+    /// Create a filter from the given per-character predicate.
+    pub fn new(filter: impl Fn(char) -> bool + Send + Sync + 'static) -> Self {
+        Self(Some(Arc::new(filter)))
+    }
+
+    /// Whether `c` is allowed (always `true` for the default, empty filter).
+    pub fn accepts(&self, c: char) -> bool {
+        self.0.as_ref().is_none_or(|f| f(c))
+    }
+}
+
+/// Triggered on a view after [`apply_text_edit_queue`] applied queued edits that
+/// changed its content or selection, once per view per application pass.
+///
+/// As edits include cursor motions, this fires even when the text is
+/// unchanged; check the content's change ticks if only text changes matter.
+/// Same name, shape and timing as Bevy's `bevy::text::TextEditChange`, whose
+/// `entity` field is private and so cannot be constructed here.
+#[derive(EntityEvent, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextEditChange {
+    /// The view whose content or selection changed.
+    pub entity: Entity,
+}
+
+/// Limits enforced by [`apply_text_edit`] on `Insert`, `Paste` and `ImeCommit`.
+#[derive(Clone, Copy)]
+pub struct EditConstraints<'a> {
+    /// Reject text containing `\n` or `\r`.
+    pub allow_newlines: bool,
+    /// Reject insertions that would push the content past this many characters
+    /// (the selection being replaced does not count).
+    pub max_characters: Option<usize>,
+    /// Reject text with any character the predicate refuses.
+    pub filter: Option<&'a (dyn Fn(char) -> bool + Send + Sync)>,
+}
+
+impl Default for EditConstraints<'_> {
+    /// No restrictions.
+    fn default() -> Self {
+        Self {
+            allow_newlines: true,
+            max_characters: None,
+            filter: None,
+        }
+    }
+}
+
+impl EditConstraints<'_> {
+    fn accepts(&self, text: &str, len_after_removal: usize) -> bool {
+        (self.allow_newlines || !text.contains(['\n', '\r']))
+            && self.filter.is_none_or(|f| text.chars().all(f))
+            && self
+                .max_characters
+                .is_none_or(|max| len_after_removal + text.chars().count() <= max)
     }
 }
 
@@ -284,6 +361,16 @@ impl<T: TextContent> Editor<'_, T> {
         self.set(caret, caret);
     }
 
+    /// Replace the selection with `text` unless `constraints` reject it.
+    fn insert(&mut self, text: &str, constraints: &EditConstraints) -> bool {
+        let (s, e) = self.range();
+        if !constraints.accepts(text, self.len() - (e - s)) {
+            return false;
+        }
+        self.replace(s..e, text);
+        true
+    }
+
     fn delete_or_selection(&mut self, fallback: Range<usize>) {
         if self.has_selection() {
             let (s, e) = self.range();
@@ -323,7 +410,8 @@ impl<T: TextContent> Editor<'_, T> {
 ///
 /// `mutator` enables destructive commands (see the module docs). A pending
 /// async `Paste` is reported through `pending_paste` so the caller can retry it
-/// on a later frame.
+/// on a later frame. `constraints` limits what `Insert`, `Paste` and
+/// `ImeCommit` may add; a rejected insertion sets [`EditOutcome::ignored`].
 #[expect(
     clippy::too_many_arguments,
     reason = "Public pure entry point taking each piece of view state explicitly"
@@ -337,6 +425,7 @@ pub fn apply_text_edit<T: TextContent>(
     clipboard: &mut Clipboard,
     mode: TextReadWriteMode,
     pending_paste: &mut Option<ClipboardRead>,
+    constraints: &EditConstraints,
 ) -> EditOutcome {
     let mut out = EditOutcome::default();
     if mode == TextReadWriteMode::Static
@@ -376,10 +465,7 @@ pub fn apply_text_edit<T: TextContent>(
         TextEdit::Paste => {
             let mut read = clipboard.fetch_text();
             match read.poll_result() {
-                Some(Ok(text)) => {
-                    let (s, e) = ed.range();
-                    ed.replace(s..e, &text);
-                }
+                Some(Ok(text)) => out.ignored = !ed.insert(&text, constraints),
                 Some(Err(_)) => {}
                 None => *pending_paste = Some(read),
             }
@@ -388,8 +474,7 @@ pub fn apply_text_edit<T: TextContent>(
             if matches!(edit, TextEdit::ImeCommit { .. }) {
                 *preedit = ImePreedit::default();
             }
-            let (s, e) = ed.range();
-            ed.replace(s..e, text.as_str());
+            out.ignored = !ed.insert(text.as_str(), constraints);
         }
         TextEdit::Backspace => {
             let h = ed.head();
@@ -489,10 +574,14 @@ pub fn apply_text_edit<T: TextContent>(
         }
     }
     out.text_changed = ed.text_changed;
+    if out.ignored {
+        out.selection_changed = false;
+    }
     out
 }
 
 type EditRow<T> = (
+    Entity,
     &'static mut InstancedText<T>,
     &'static mut TextEditQueue,
     &'static mut SelectionState,
@@ -501,6 +590,8 @@ type EditRow<T> = (
     Option<&'static TextReadWriteMode>,
     Option<&'static CursorSettings>,
     Option<&'static mut CursorBlink>,
+    Option<&'static TextEditable>,
+    Option<&'static TextEditFilter>,
 );
 
 /// Drain every [`TextEditQueue`] and apply its commands.
@@ -511,13 +602,35 @@ pub fn apply_text_edit_queue<T: TextContent>(
     mut views: Query<EditRow<T>>,
     mutator: Res<ContentMutator<T>>,
     mut clipboard: ResMut<Clipboard>,
+    mut commands: Commands,
 ) {
-    for (mut content, mut queue, mut sel, mut cursor, mut preedit, mode, settings, mut blink) in
-        &mut views
+    for (
+        entity,
+        mut content,
+        mut queue,
+        mut sel,
+        mut cursor,
+        mut preedit,
+        mode,
+        settings,
+        mut blink,
+        editable,
+        filter,
+    ) in &mut views
     {
         if queue.is_empty() {
             continue;
         }
+        let mut constraints = EditConstraints::default();
+        if let Some(editable) = editable {
+            constraints.allow_newlines = editable.allow_newlines;
+            constraints.max_characters = editable.max_characters;
+        }
+        let filter_fn = filter.map(|f| move |c: char| f.accepts(c));
+        constraints.filter = filter_fn
+            .as_ref()
+            .map(|f| f as &(dyn Fn(char) -> bool + Send + Sync));
+        let mut text_changed = false;
         let mode = mode.copied().unwrap_or_default();
         let mut local_preedit = ImePreedit::default();
         let queue = &mut *queue;
@@ -536,9 +649,11 @@ pub fn apply_text_edit_queue<T: TextContent>(
                         &mut clipboard,
                         mode,
                         &mut None,
+                        &constraints,
                     );
                     if outcome.text_changed {
                         content.set_changed();
+                        text_changed = true;
                     }
                 }
                 Some(Err(_)) => {}
@@ -562,15 +677,20 @@ pub fn apply_text_edit_queue<T: TextContent>(
                 &mut clipboard,
                 mode,
                 &mut queue.pending_paste,
+                &constraints,
             );
             if outcome.text_changed {
                 content.set_changed();
+                text_changed = true;
             }
             moved |= outcome.selection_changed || outcome.text_changed;
             if queue.pending_paste.is_some() {
                 queue.pending.extend(iter);
                 break;
             }
+        }
+        if text_changed || moved {
+            commands.trigger(TextEditChange { entity });
         }
         if moved {
             let head = sel.selections.primary().head_offset();
@@ -682,6 +802,8 @@ impl Plugin for TextEditingTypesPlugin {
 mod tests {
     use super::*;
 
+    type FixtureConstraints = (bool, Option<usize>, Option<fn(char) -> bool>);
+
     struct Fixture {
         text: String,
         sel: SelectionState,
@@ -690,6 +812,7 @@ mod tests {
         paste: Option<ClipboardRead>,
         mutator: Option<ReplaceChars<String>>,
         mode: TextReadWriteMode,
+        constraints: FixtureConstraints,
     }
 
     impl Fixture {
@@ -704,10 +827,19 @@ mod tests {
                 paste: None,
                 mutator: Some(<String as EditableContent>::replace_chars),
                 mode: TextReadWriteMode::Editable,
+                constraints: (true, None, None),
             }
         }
 
         fn apply(&mut self, edit: TextEdit) -> EditOutcome {
+            let filter = self.constraints.2;
+            let constraints = EditConstraints {
+                allow_newlines: self.constraints.0,
+                max_characters: self.constraints.1,
+                filter: filter
+                    .as_ref()
+                    .map(|f| f as &(dyn Fn(char) -> bool + Send + Sync)),
+            };
             apply_text_edit(
                 &edit,
                 &mut self.text,
@@ -717,6 +849,7 @@ mod tests {
                 &mut self.clipboard,
                 self.mode,
                 &mut self.paste,
+                &constraints,
             )
         }
 
@@ -904,5 +1037,126 @@ mod tests {
         assert_eq!(w.get::<InstancedText<String>>(e).unwrap().0, "abc");
         assert!(w.get::<TextEditQueue>(e).unwrap().is_empty());
         assert_eq!(w.get::<CursorState>(e).unwrap().position, CharOffset(3));
+    }
+
+    #[test]
+    fn max_characters_counts_the_replaced_selection() {
+        let mut f = Fixture::new("abcd", 4);
+        f.constraints.1 = Some(5);
+        assert!(!f.apply(TextEdit::Insert("x".into())).ignored);
+        assert_eq!(f.text, "abcdx");
+        // Full: further insertion, paste-sized text and IME commits are ignored.
+        assert!(f.apply(TextEdit::Insert("y".into())).ignored);
+        assert!(f.apply(TextEdit::ImeCommit { value: "z".into() }).ignored);
+        assert_eq!(f.text, "abcdx");
+        // Replacing a selection frees room for the same amount.
+        f.apply(TextEdit::SelectAll);
+        assert!(!f.apply(TextEdit::Insert("12345".into())).ignored);
+        assert!(f.apply(TextEdit::Insert("123456".into())).ignored);
+        assert_eq!(f.text, "12345");
+        // Deleting is never limited, and over-long existing content is kept.
+        f.constraints.1 = Some(2);
+        assert!(f.apply(TextEdit::Insert("a".into())).ignored);
+        assert!(f.apply(TextEdit::Backspace).text_changed);
+        assert_eq!(f.text, "1234");
+    }
+
+    #[test]
+    fn filter_rejects_the_whole_insertion() {
+        let mut f = Fixture::new("1", 1);
+        f.constraints.2 = Some(|c| c.is_ascii_digit());
+        assert!(!f.apply(TextEdit::Insert("23".into())).ignored);
+        assert!(f.apply(TextEdit::Insert("4a".into())).ignored);
+        assert!(f.apply(TextEdit::ImeCommit { value: "é".into() }).ignored);
+        assert_eq!(f.text, "123");
+    }
+
+    #[cfg(not(feature = "system_clipboard"))]
+    #[test]
+    fn newlines_and_constraints_apply_to_paste() {
+        let mut f = Fixture::new("", 0);
+        f.clipboard.set_text("a\nb").unwrap();
+        f.constraints.0 = false;
+        assert!(f.apply(TextEdit::Paste).ignored);
+        assert!(f.apply(TextEdit::Insert("\n".into())).ignored);
+        assert!(f.apply(TextEdit::ImeCommit { value: "\r".into() }).ignored);
+        assert_eq!(f.text, "");
+        f.constraints.0 = true;
+        f.constraints.1 = Some(2);
+        assert!(f.apply(TextEdit::Paste).ignored);
+        f.constraints.1 = Some(3);
+        assert!(!f.apply(TextEdit::Paste).ignored);
+        assert_eq!(f.text, "a\nb");
+    }
+
+    #[derive(Resource, Default)]
+    struct Changes(Vec<Entity>);
+
+    fn change_app() -> (App, Entity) {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<Clipboard>()
+            .init_resource::<Changes>()
+            .insert_resource(ContentMutator::<String>(Some(
+                <String as EditableContent>::replace_chars,
+            )))
+            .add_observer(|t: On<TextEditChange>, mut c: ResMut<Changes>| c.0.push(t.entity))
+            .add_systems(Update, apply_text_edit_queue::<String>);
+        let e = app
+            .world_mut()
+            .spawn((
+                InstancedText::<String>::new("ab"),
+                TextEditable {
+                    allow_newlines: false,
+                    max_characters: Some(4),
+                },
+                TextEditFilter::new(|c| c != 'q'),
+                SelectionState::default(),
+            ))
+            .id();
+        (app, e)
+    }
+
+    fn queue(app: &mut App, e: Entity, edits: &[TextEdit]) {
+        let mut q = app.world_mut().get_mut::<TextEditQueue>(e).unwrap();
+        for edit in edits {
+            q.queue_edit(edit.clone());
+        }
+        app.update();
+    }
+
+    #[test]
+    fn text_edit_change_fires_once_per_changing_pass_only() {
+        let (mut app, e) = change_app();
+        // Cursor motion fires it too, as in Bevy; once for the whole pass.
+        queue(
+            &mut app,
+            e,
+            &[TextEdit::TextEnd(false), TextEdit::Left(true)],
+        );
+        assert_eq!(app.world().resource::<Changes>().0, [e]);
+        app.world_mut().resource_mut::<Changes>().0.clear();
+        // Several changing edits in one pass: a single event.
+        queue(
+            &mut app,
+            e,
+            &[TextEdit::Insert("c".into()), TextEdit::Backspace],
+        );
+        assert_eq!(app.world().resource::<Changes>().0, [e]);
+        // Rejected edits (filter, newline, limit) are not changes.
+        queue(
+            &mut app,
+            e,
+            &[
+                TextEdit::Insert("q".into()),
+                TextEdit::Insert("\n".into()),
+                TextEdit::Insert("12345".into()),
+            ],
+        );
+        assert_eq!(app.world().resource::<Changes>().0.len(), 1);
+        // A later pass with a change fires again.
+        queue(&mut app, e, &[TextEdit::Insert("z".into())]);
+        assert_eq!(app.world().resource::<Changes>().0, [e, e]);
+        assert_eq!(app.world().get::<InstancedText<String>>(e).unwrap().0, "az");
     }
 }

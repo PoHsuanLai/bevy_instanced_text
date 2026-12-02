@@ -3,22 +3,30 @@
 
 use bevy::math::Affine2;
 use bevy::prelude::*;
-use bevy::text::TextLayout;
+use bevy::text::{
+    Strikethrough, StrikethroughColor, TextBackgroundColor, TextLayout, Underline, UnderlineColor,
+};
+use bevy::ui::widget::TextShadow;
 use bevy::ui::{
     CalculatedClip, ComputedNode, ComputedUiRenderTargetInfo, ComputedUiTargetCamera,
     ScrollPosition, ui_transform::UiGlobalTransform,
 };
 use bevy_instanced_text_core::atlas::{
-    AtlasGeneration, BevyTextParams, GlyphAtlas, SolidQuadTexture,
+    AtlasGeneration, BevyTextParams, GlyphAtlas, ShapeSettings, SolidQuadTexture,
 };
 use bevy_instanced_text_core::view::{
     DisplayLayout, MonoFontFaces, TextOverlays, TextUnderlays, font_size_px_with,
 };
 
 use crate::batch::{
-    BatchDrawData, BatchTier, FontFaces, GlyphBatch, PreparedBatch, TextBatchContext,
-    build_layout_glyph_batches, build_overlay_batches,
+    BatchDrawData, BatchTier, FontFaces, GlyphBatch, PreparedBatch, SelectedText, TextBatchContext,
+    ViewTextStyle, build_layout_glyph_batches, build_overlay_batches,
 };
+
+/// The [`ViewTextStyle`] the text layer was last built with, so a change to or
+/// removal of any of Bevy's decoration components triggers a rebuild.
+#[derive(Component)]
+pub(crate) struct AppliedViewTextStyle(ViewTextStyle);
 
 /// System set for syncing text view GPU batches. Order downstream `.after(TextViewRenderSystems)`.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -73,11 +81,21 @@ pub(crate) struct TextViewQuery {
     clip: Option<Ref<'static, CalculatedClip>>,
     target_cam: Option<Ref<'static, ComputedUiTargetCamera>>,
     font: Ref<'static, TextFont>,
+    letter_spacing: Option<Ref<'static, bevy::text::LetterSpacing>>,
+    hinting: Option<Ref<'static, bevy::text::FontHinting>>,
     faces_cfg: Option<Ref<'static, MonoFontFaces>>,
     text_layout: Option<Ref<'static, TextLayout>>,
     layout: Ref<'static, DisplayLayout>,
     underlays: Ref<'static, TextUnderlays>,
     overlays: Ref<'static, TextOverlays>,
+    background: Option<&'static TextBackgroundColor>,
+    underline: Has<Underline>,
+    underline_color: Option<&'static UnderlineColor>,
+    strikethrough: Has<Strikethrough>,
+    strikethrough_color: Option<&'static StrikethroughColor>,
+    shadow: Option<&'static TextShadow>,
+    applied_style: Option<&'static AppliedViewTextStyle>,
+    selected: Option<Ref<'static, SelectedText>>,
     batches: Option<&'static TextViewBatches>,
     inherited_vis: Ref<'static, InheritedVisibility>,
 }
@@ -144,12 +162,33 @@ pub(crate) fn sync_text_views(
         let clip_removed = removed_clip_entities.binary_search(&row.entity).is_ok();
         let faces_removed = removed_face_entities.binary_search(&row.entity).is_ok();
 
+        let view_style = ViewTextStyle {
+            background: row.background.map(|c| c.0),
+            underline: row.underline,
+            underline_color: row.underline_color.map(|c| c.0),
+            strikethrough: row.strikethrough,
+            strikethrough_color: row.strikethrough_color.map(|c| c.0),
+            shadow: row.shadow.copied(),
+        };
+        let view_style_changed = row
+            .applied_style
+            .is_none_or(|applied| applied.0 != view_style);
+        if view_style_changed {
+            commands
+                .entity(row.entity)
+                .insert(AppliedViewTextStyle(view_style));
+        }
+
         let text_geometry_dirty = atlas_invalidated
+            || view_style_changed
+            || row.selected.as_ref().is_some_and(|s| s.is_changed())
             || faces_removed
             || row.batches.is_none()
             || row.layout.is_changed()
             || row.computed.is_changed()
             || row.font.is_changed()
+            || row.letter_spacing.as_ref().is_some_and(|c| c.is_changed())
+            || row.hinting.as_ref().is_some_and(|c| c.is_changed())
             || row.faces_cfg.as_ref().is_some_and(|f| f.is_changed())
             || row.scroll.is_changed()
             || row.text_layout.as_ref().is_some_and(|t| t.is_changed())
@@ -294,6 +333,12 @@ pub(crate) fn sync_text_views(
                 .map(|i| i.logical_size())
                 .unwrap_or_else(|| size_phys * inv);
             let font_px = font_size_px_with(row.font.font_size, viewport_logical, env.rem_size);
+            let shape = ShapeSettings::from_view(
+                &row.font,
+                row.letter_spacing.as_deref(),
+                row.hinting.as_deref(),
+                env.rem_size,
+            );
             let prepared = {
                 let _render_span =
                     bevy::prelude::info_span!("build_layout_glyph_batches").entered();
@@ -304,11 +349,14 @@ pub(crate) fn sync_text_views(
                     &mut atlas,
                     &mut env,
                     &TextBatchContext {
+                        view_style,
+                        selected: row.selected.as_deref().cloned(),
                         content_start_x,
                         content_end_inset_x,
                         horizontal_scroll_offset: row.scroll.x,
                         font_size: font_px,
                         faces,
+                        shape,
                         justify,
                     },
                 )
