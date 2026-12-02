@@ -9,7 +9,6 @@ use bevy::asset::RenderAssetUsages;
 use bevy::asset::{AssetEvent, AssetId};
 use bevy::ecs::system::SystemParam;
 use bevy::math::FloatOrd;
-use bevy::platform::collections::HashMap;
 use bevy::platform::sync::Arc;
 use bevy::prelude::*;
 use bevy::text::{
@@ -19,9 +18,8 @@ use bevy::text::{
     TextLayoutInfo, TextPipeline,
 };
 use bevy::ui::ComputedUiRenderTargetInfo;
-use core::hash::{Hash, Hasher};
+use core::hash::{BuildHasher, Hash, Hasher};
 use core::num::NonZeroUsize;
-use std::collections::VecDeque;
 use thiserror::Error;
 
 /// Edge length in pixels of the solid-white fallback quad texture.
@@ -30,8 +28,12 @@ pub const SOLID_TEXTURE_SIZE: u32 = 4;
 /// Initial raster scale before any text view reports a render-target scale factor.
 pub const DEFAULT_RASTER_SCALE: f32 = 2.0;
 
-/// Default FIFO capacity on the shaped-line cache.
+/// Default entry capacity of the shaped-line cache.
 pub const DEFAULT_SHAPE_CACHE_CAPACITY: usize = 8192;
+
+/// Default memory budget of the shaped-line cache, in bytes (an estimate of
+/// the cached keys and glyph data).
+pub const DEFAULT_SHAPE_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Normalized UV rectangle `[min, max]` within an atlas image.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
@@ -427,15 +429,110 @@ impl bevy::platform::collections::Equivalent<ShapeCacheKey> for ShapeCacheKeyRef
     }
 }
 
+/// Entries per set of the shaped-line cache.
+const SHAPE_CACHE_WAYS: usize = 8;
+
+struct ShapeCacheEntry {
+    hash: u64,
+    key: ShapeCacheKey,
+    shape: Arc<crate::view::glyph::LineShape>,
+    bytes: usize,
+}
+
+/// Set-associative shaped-line cache: a power-of-two number of sets of
+/// [`SHAPE_CACHE_WAYS`] entries each. A hit moves its entry to the back of its
+/// set and a full set evicts its front, so each set is a small LRU. Beyond the
+/// entry capacity the cache is bounded by an estimate of its memory use.
+struct ShapeCache {
+    sets: Vec<Vec<ShapeCacheEntry>>,
+    len: usize,
+    bytes: usize,
+    max_bytes: usize,
+    /// Next set to evict from when over the byte budget.
+    cursor: usize,
+}
+
+impl ShapeCache {
+    fn new(capacity: usize, max_bytes: usize) -> Self {
+        let sets = 1usize << (capacity / SHAPE_CACHE_WAYS).max(1).ilog2();
+        Self {
+            sets: (0..sets).map(|_| Vec::new()).collect(),
+            len: 0,
+            bytes: 0,
+            max_bytes,
+            cursor: 0,
+        }
+    }
+
+    fn set_index(&self, hash: u64) -> usize {
+        hash as usize & (self.sets.len() - 1)
+    }
+
+    fn hash_of(key: &ShapeCacheKeyRef<'_>) -> u64 {
+        bevy::platform::hash::FixedHasher.hash_one(key)
+    }
+
+    fn get(
+        &mut self,
+        lookup: &ShapeCacheKeyRef<'_>,
+        hash: u64,
+    ) -> Option<Arc<crate::view::glyph::LineShape>> {
+        use bevy::platform::collections::Equivalent;
+        let index = self.set_index(hash);
+        let set = &mut self.sets[index];
+        let pos = set
+            .iter()
+            .position(|e| e.hash == hash && lookup.equivalent(&e.key))?;
+        set[pos..].rotate_left(1);
+        set.last().map(|e| Arc::clone(&e.shape))
+    }
+
+    fn insert(&mut self, hash: u64, key: ShapeCacheKey, shape: Arc<crate::view::glyph::LineShape>) {
+        let bytes = core::mem::size_of::<ShapeCacheEntry>()
+            + key.text.len()
+            + shape.glyphs.len() * core::mem::size_of::<crate::view::glyph::ShapedGlyph>();
+        let index = self.set_index(hash);
+        if self.sets[index].len() >= SHAPE_CACHE_WAYS {
+            self.evict_front(index);
+        }
+        self.sets[index].push(ShapeCacheEntry {
+            hash,
+            key,
+            shape,
+            bytes,
+        });
+        self.len += 1;
+        self.bytes += bytes;
+        while self.bytes > self.max_bytes && self.len > 1 {
+            let index = self.cursor % self.sets.len();
+            self.cursor = self.cursor.wrapping_add(1);
+            if !self.sets[index].is_empty() {
+                self.evict_front(index);
+            }
+        }
+    }
+
+    fn evict_front(&mut self, index: usize) {
+        let evicted = self.sets[index].remove(0);
+        self.len -= 1;
+        self.bytes -= evicted.bytes;
+    }
+
+    fn clear(&mut self) {
+        self.sets.iter_mut().for_each(Vec::clear);
+        self.len = 0;
+        self.bytes = 0;
+    }
+}
+
 /// Shaped-line cache and raster scale resource.
 #[derive(Resource)]
 pub struct GlyphAtlas {
     /// Bumped whenever the shape cache clears.
     generation: AtlasGeneration,
-    shape_cache: HashMap<ShapeCacheKey, Arc<crate::view::glyph::LineShape>>,
-    shape_cache_order: VecDeque<ShapeCacheKey>,
+    /// `None` disables caching.
+    shape_cache: Option<ShapeCache>,
     raster_scale: f32,
-    shape_cache_capacity: Option<NonZeroUsize>,
 }
 
 impl Default for GlyphAtlas {
@@ -458,20 +555,29 @@ impl GlyphAtlas {
 
     /// Construct a [`GlyphAtlas`] with a custom shape-cache capacity (`None` disables caching).
     pub fn with_capacity(shape_cache_capacity: Option<NonZeroUsize>) -> Self {
-        let cap = shape_cache_capacity.map_or(0, NonZeroUsize::get);
+        Self::with_limits(shape_cache_capacity, DEFAULT_SHAPE_CACHE_BYTES)
+    }
+
+    /// Construct a [`GlyphAtlas`] whose shape cache holds at most
+    /// `shape_cache_capacity` lines (`None` disables caching) and roughly
+    /// `shape_cache_bytes` bytes.
+    pub fn with_limits(
+        shape_cache_capacity: Option<NonZeroUsize>,
+        shape_cache_bytes: usize,
+    ) -> Self {
         Self {
             generation: AtlasGeneration(0),
-            shape_cache: HashMap::with_capacity(cap),
-            shape_cache_order: VecDeque::with_capacity(cap),
+            shape_cache: shape_cache_capacity
+                .map(|capacity| ShapeCache::new(capacity.get(), shape_cache_bytes)),
             raster_scale: DEFAULT_RASTER_SCALE,
-            shape_cache_capacity,
         }
     }
 
     /// Clear the shaped-line cache and bump `generation`.
     pub fn clear(&mut self) {
-        self.shape_cache.clear();
-        self.shape_cache_order.clear();
+        if let Some(cache) = &mut self.shape_cache {
+            cache.clear();
+        }
         self.generation.0 += 1;
     }
 
@@ -689,32 +795,30 @@ mod shaping {
                 settings,
             };
 
-            if let Some(cached) = self.shape_cache.get(&lookup) {
-                return Ok(Arc::clone(cached));
+            let hash = ShapeCache::hash_of(&lookup);
+            if let Some(cache) = &mut self.shape_cache
+                && let Some(cached) = cache.get(&lookup, hash)
+            {
+                return Ok(cached);
             }
 
             let shape = self.drive_pipeline(text, font_size, font_source, style, settings, env)?;
 
-            if let Some(capacity) = self.shape_cache_capacity {
-                if self.shape_cache_order.len() >= capacity.get()
-                    && let Some(victim) = self.shape_cache_order.pop_front()
-                {
-                    self.shape_cache.remove(&victim);
-                }
-                let key = ShapeCacheKey {
-                    text: Arc::from(text),
-                    font_size: FloatOrd(font_size),
-                    font_source: FontSourceKey::from_source(font_source),
-                    style,
-                    settings: settings.clone(),
-                };
-                let arc = Arc::new(shape);
-                self.shape_cache.insert(key.clone(), Arc::clone(&arc));
-                self.shape_cache_order.push_back(key);
-                Ok(arc)
-            } else {
-                Ok(Arc::new(shape))
+            let shape = Arc::new(shape);
+            if let Some(cache) = &mut self.shape_cache {
+                cache.insert(
+                    hash,
+                    ShapeCacheKey {
+                        text: Arc::from(text),
+                        font_size: FloatOrd(font_size),
+                        font_source: FontSourceKey::from_source(font_source),
+                        style,
+                        settings: settings.clone(),
+                    },
+                    Arc::clone(&shape),
+                );
             }
+            Ok(shape)
         }
 
         /// Drive Bevy's `TextPipeline` for a single span and extract exact
@@ -1028,6 +1132,85 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
+    use super::{
+        FloatOrd, FontSource, FontSourceKey, SHAPE_CACHE_WAYS, ShapeCache, ShapeCacheEntry,
+        ShapeCacheKey, ShapeCacheKeyRef,
+    };
+
+    fn cache_key(text: &str) -> ShapeCacheKey {
+        ShapeCacheKey {
+            text: Arc::from(text),
+            font_size: FloatOrd(14.0),
+            font_source: FontSourceKey::from_source(&FontSource::default()),
+            style: FontStyleFlags::default(),
+            settings: ShapeSettings::default(),
+        }
+    }
+
+    fn lookup<'a>(
+        text: &'a str,
+        settings: &'a ShapeSettings,
+        source: &'a FontSource,
+    ) -> ShapeCacheKeyRef<'a> {
+        ShapeCacheKeyRef {
+            text,
+            font_size: FloatOrd(14.0),
+            font_source: source,
+            style: FontStyleFlags::default(),
+            settings,
+        }
+    }
+
+    fn empty_shape() -> Arc<crate::view::glyph::LineShape> {
+        Arc::new(crate::view::glyph::LineShape {
+            decoration: None,
+            glyphs: Vec::new(),
+            width: 0.0,
+            font_size: 14.0,
+        })
+    }
+
+    #[test]
+    fn shape_cache_evicts_least_recently_used_within_a_set() {
+        let settings = ShapeSettings::default();
+        let source = FontSource::default();
+        // Capacity of one set: eviction order is easy to follow.
+        let mut cache = ShapeCache::new(SHAPE_CACHE_WAYS, usize::MAX);
+        let texts: Vec<String> = (0..SHAPE_CACHE_WAYS).map(|i| format!("line {i}")).collect();
+        let hit = |cache: &mut ShapeCache, text: &str| {
+            let l = lookup(text, &settings, &source);
+            let hash = ShapeCache::hash_of(&l);
+            cache.get(&l, hash).is_some()
+        };
+        for text in &texts {
+            let hash = ShapeCache::hash_of(&lookup(text, &settings, &source));
+            cache.insert(hash, cache_key(text), empty_shape());
+        }
+        assert!(hit(&mut cache, &texts[0]), "oldest entry is still cached");
+        let hash = ShapeCache::hash_of(&lookup("newcomer", &settings, &source));
+        cache.insert(hash, cache_key("newcomer"), empty_shape());
+        assert!(hit(&mut cache, &texts[0]), "a hit refreshes the entry");
+        assert!(
+            !hit(&mut cache, &texts[1]),
+            "the least recently used entry is evicted"
+        );
+        assert!(hit(&mut cache, "newcomer"));
+        assert_eq!(cache.len, SHAPE_CACHE_WAYS);
+    }
+
+    #[test]
+    fn shape_cache_is_bounded_by_bytes() {
+        let settings = ShapeSettings::default();
+        let source = FontSource::default();
+        let mut cache = ShapeCache::new(1024, 4 * core::mem::size_of::<ShapeCacheEntry>() + 64);
+        for i in 0..100 {
+            let text = format!("l{i}");
+            let hash = ShapeCache::hash_of(&lookup(&text, &settings, &source));
+            cache.insert(hash, cache_key(&text), empty_shape());
+        }
+        assert!(cache.len <= 5, "{} entries kept", cache.len);
+        assert!(cache.bytes <= cache.max_bytes + core::mem::size_of::<ShapeCacheEntry>() + 8);
+    }
     use super::test_support::HeadlessTextEnv;
     use super::{FontStyleFlags, InvalidRasterScaleError, ShapeLineError, ShapeSettings, TextFont};
     use bevy::platform::sync::Arc;
