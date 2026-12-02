@@ -273,6 +273,8 @@ fn class(c: char) -> CharClass {
     }
 }
 
+/// Chars a word-boundary search first looks at on each side of the caret; the
+/// window doubles while the word fills it.
 const WORD_WINDOW: usize = 256;
 
 /// Chars a grapheme-boundary search first looks at on each side of the caret;
@@ -326,7 +328,18 @@ fn grapheme_end_after<T: TextContent>(content: &T, pos: usize) -> usize {
 }
 
 fn word_start_before<T: TextContent>(content: &T, pos: usize) -> usize {
-    let from = pos.saturating_sub(WORD_WINDOW);
+    let mut window = WORD_WINDOW;
+    loop {
+        let from = pos.saturating_sub(window);
+        let idx = word_start_in(content, from, pos);
+        if idx > from || from == 0 {
+            return idx;
+        }
+        window = window.saturating_mul(2);
+    }
+}
+
+fn word_start_in<T: TextContent>(content: &T, from: usize, pos: usize) -> usize {
     let text = content.slice_chars(from..pos);
     let mut idx = pos;
     let mut run: Option<CharClass> = None;
@@ -344,7 +357,19 @@ fn word_start_before<T: TextContent>(content: &T, pos: usize) -> usize {
 }
 
 fn word_end_after<T: TextContent>(content: &T, pos: usize) -> usize {
-    let to = (pos + WORD_WINDOW).min(content.char_count());
+    let total = content.char_count();
+    let mut window = WORD_WINDOW;
+    loop {
+        let to = pos.saturating_add(window).min(total);
+        let idx = word_end_in(content, pos, to);
+        if idx < to || to == total {
+            return idx;
+        }
+        window = window.saturating_mul(2);
+    }
+}
+
+fn word_end_in<T: TextContent>(content: &T, pos: usize, to: usize) -> usize {
     let text = content.slice_chars(pos..to);
     let mut idx = pos;
     let mut run: Option<CharClass> = None;
@@ -1265,6 +1290,18 @@ mod tests {
         queue(&mut app, e, &[TextEdit::Insert("z".into())]);
         assert_eq!(app.world().resource::<Changes>().0, [e, e]);
         assert_eq!(app.world().get::<InstancedText<String>>(e).unwrap().0, "az");
+    }
+
+    #[test]
+    fn word_motion_and_deletion_cross_the_search_window() {
+        let long = "a".repeat(600);
+        let mut f = Fixture::new(&long, 600);
+        f.apply(TextEdit::WordLeft(false));
+        assert_eq!(f.head(), 0);
+        f.apply(TextEdit::WordRight(false));
+        assert_eq!(f.head(), 600);
+        f.apply(TextEdit::BackspaceWord);
+        assert_eq!(f.text, "");
     }
 
     #[test]

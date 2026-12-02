@@ -19,9 +19,9 @@ use bevy::text::{RemSize, TextLayout};
 use bevy::ui::ui_transform::UiGlobalTransform;
 use bevy::ui::{ComputedNode, ComputedUiRenderTargetInfo, ComputedUiTargetCamera, ScrollPosition};
 use bevy_instanced_text_core::{
-    CharOffset, ContentMetrics, CopySelectionError, CursorState, DEFAULT_SEMANTIC_ESCAPE_CHARS,
-    DisplayLayout, InstancedText, MonoCellWidth, SelectableText, Selection, SelectionMode,
-    SelectionState, TextContent, TextEditable, copy_selection, resolve_line_height_with,
+    CharOffset, ContentMetrics, CopySelectionError, CursorState, DisplayLayout, InstancedText,
+    MonoCellWidth, SelectableText, Selection, SelectionMode, SelectionState, TextContent,
+    TextEditable, copy_selection, resolve_line_height_with,
 };
 
 use crate::bindings::TextInteractionBindings;
@@ -262,7 +262,7 @@ pub fn on_pointer_press<T: TextContent>(
         match mode {
             SelectionMode::Semantic => {
                 let mut s = Selection::cursor(char_pos);
-                s.expand_semantic(&**geom.buffer, DEFAULT_SEMANTIC_ESCAPE_CHARS);
+                s.expand_word(&**geom.buffer);
                 sel.selections.clear_secondary();
                 sel.selections.replace_primary(s);
             }
@@ -360,7 +360,7 @@ pub fn on_pointer_drag<T: TextContent>(
             let mut s = Selection::with_mode(char_pos, anchor_offset, mode);
             match mode {
                 SelectionMode::Semantic => {
-                    s.expand_semantic(&**geom.buffer, DEFAULT_SEMANTIC_ESCAPE_CHARS);
+                    s.expand_word(&**geom.buffer);
                 }
                 SelectionMode::Line => {
                     s.expand_to_lines(&**geom.buffer);

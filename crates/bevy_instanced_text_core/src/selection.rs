@@ -1,6 +1,6 @@
 //! Selection and cursor collection types.
 
-use crate::view::TextContent;
+use crate::view::{TextContent, trim_line_end};
 use bevy::prelude::*;
 
 use crate::text_edit::{AnchorSet, CharAnchor, CharOffset, EditDelta, EditVersion};
@@ -154,7 +154,42 @@ impl Selection {
         }
     }
 
-    /// Expand this selection to whole-word boundaries on both ends.
+    /// Expand this selection to whole words on both ends, using the Unicode
+    /// word boundaries of UAX #29 (so punctuation and each ideograph are
+    /// separate words, and a word of any length is selected whole). Sets
+    /// [`SelectionMode::Semantic`].
+    ///
+    /// A caret at the end of a word, before the whitespace or punctuation
+    /// that follows it, selects that word. Words never span lines.
+    pub fn expand_word<T: TextContent>(&mut self, content: &T) {
+        let len = content.char_count();
+        if len == 0 {
+            return;
+        }
+        let (start, end) = self.range();
+        let new_start = CharOffset(word_bounds_at(content, start.0.min(len)).0);
+        let probe = if end > start { end.0 - 1 } else { end.0 };
+        let new_end = CharOffset(
+            word_bounds_at(content, probe.min(len))
+                .1
+                .max(end.0.min(len)),
+        );
+
+        if self.is_reversed() {
+            self.head.offset = new_start;
+            self.anchor.offset = new_end;
+        } else {
+            self.head.offset = new_end;
+            self.anchor.offset = new_start;
+        }
+        self.mode = SelectionMode::Semantic;
+    }
+
+    /// Expand this selection to whole-word boundaries on both ends, where a
+    /// word is a run of characters that are neither whitespace nor in
+    /// `escape_chars` (for example [`DEFAULT_SEMANTIC_ESCAPE_CHARS`]). This is
+    /// the terminal-style notion of a word, so `foo.bar` and paths stay whole;
+    /// see [`expand_word`](Self::expand_word) for Unicode word boundaries.
     pub fn expand_semantic<T: TextContent>(&mut self, content: &T, escape_chars: &str) {
         let len = content.char_count();
         if len == 0 {
@@ -236,6 +271,32 @@ impl Selection {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
+
+/// Char range `(start, end)` of the UAX #29 word touching `offset` on its line.
+fn word_bounds_at<T: TextContent>(content: &T, offset: usize) -> (usize, usize) {
+    use unicode_segmentation::UnicodeSegmentation;
+    let line_idx = content.char_to_line(offset);
+    let line_start = content.line_to_char(line_idx);
+    let line = content.line(line_idx);
+    let text = trim_line_end(&line);
+    let col = offset.saturating_sub(line_start);
+    let mut segments: Vec<(usize, usize, bool)> = Vec::new();
+    let mut cursor = 0usize;
+    for (_, seg) in text.split_word_bound_indices() {
+        let n = seg.chars().count();
+        segments.push((cursor, cursor + n, seg.chars().any(char::is_alphanumeric)));
+        cursor += n;
+    }
+    let Some(mut i) = segments.iter().position(|&(_, e, _)| col < e) else {
+        return segments.last().map_or((offset, offset), |&(s, e, _)| {
+            (line_start + s, line_start + e)
+        });
+    };
+    if !segments[i].2 && i > 0 && segments[i].0 == col && segments[i - 1].2 {
+        i -= 1;
+    }
+    (line_start + segments[i].0, line_start + segments[i].1)
 }
 
 fn is_boundary(ch: char, escape_chars: &str) -> bool {
@@ -620,6 +681,38 @@ mod tests {
         sel.expand_semantic(&content, DEFAULT_SEMANTIC_ESCAPE_CHARS);
         assert_eq!(sel.range(), (CharOffset(6), CharOffset(11)));
         assert_eq!(sel.mode, SelectionMode::Semantic);
+    }
+
+    fn word_at(text: &str, offset: usize) -> (usize, usize) {
+        let content = String::from(text);
+        let mut sel = Selection::cursor(offset);
+        sel.expand_word(&content);
+        assert_eq!(sel.mode, SelectionMode::Semantic);
+        let (s, e) = sel.range();
+        (s.0, e.0)
+    }
+
+    #[test]
+    fn expand_word_selects_words_of_any_length() {
+        let long = "a".repeat(600);
+        assert_eq!(word_at(&long, 300), (0, 600));
+        assert_eq!(word_at(&format!("x {long} y"), 100), (2, 602));
+    }
+
+    #[test]
+    fn expand_word_leaves_punctuation_out_of_the_word() {
+        assert_eq!(word_at("the end. next", 5), (4, 7));
+        assert_eq!(word_at("the end. next", 7), (4, 7));
+        assert_eq!(word_at("foo.bar baz", 1), (0, 7));
+        assert_eq!(word_at("hello world", 5), (0, 5));
+        assert_eq!(word_at("hello world", 6), (6, 11));
+    }
+
+    #[test]
+    fn expand_word_splits_ideographs_and_stays_on_the_line() {
+        assert_eq!(word_at("今日は天気", 0), (0, 1));
+        assert_eq!(word_at("ab\ncd", 2), (0, 2));
+        assert_eq!(word_at("ab\ncd", 3), (3, 5));
     }
 
     #[test]
