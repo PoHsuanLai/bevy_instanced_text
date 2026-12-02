@@ -15,7 +15,8 @@ use bevy_instanced_text_core::atlas::{
     AtlasGeneration, BevyTextParams, GlyphAtlas, ShapeSettings, SolidQuadTexture,
 };
 use bevy_instanced_text_core::view::{
-    DisplayLayout, MonoFontFaces, TextOverlays, TextUnderlays, font_size_px_with,
+    DisplayLayout, MonoFontFaces, RowRect, SelectionUnderlays, TextOverlays, TextUnderlays,
+    font_size_px_with,
 };
 
 use crate::batch::{
@@ -87,6 +88,7 @@ pub(crate) struct TextViewQuery {
     text_layout: Option<Ref<'static, TextLayout>>,
     layout: Ref<'static, DisplayLayout>,
     underlays: Ref<'static, TextUnderlays>,
+    selection_underlays: Option<Ref<'static, SelectionUnderlays>>,
     overlays: Ref<'static, TextOverlays>,
     background: Option<&'static TextBackgroundColor>,
     underline: Has<Underline>,
@@ -194,7 +196,12 @@ pub(crate) fn sync_text_views(
             || row.text_layout.as_ref().is_some_and(|t| t.is_changed())
             || row.target_info.as_ref().is_some_and(|t| t.is_changed());
 
-        let underlays_dirty = text_geometry_dirty || row.underlays.is_changed();
+        let underlays_dirty = text_geometry_dirty
+            || row.underlays.is_changed()
+            || row
+                .selection_underlays
+                .as_ref()
+                .is_some_and(|s| s.is_changed());
         let overlays_dirty = text_geometry_dirty || row.overlays.is_changed();
         let draw_data_dirty = clip_removed
             || row.ui_transform.is_changed()
@@ -271,9 +278,18 @@ pub(crate) fn sync_text_views(
         let content_end_inset_x = inset.max_inset.x * inv;
 
         if underlays_dirty {
+            // Host underlays first, selection highlights on top of them.
+            let combined;
+            let underlay_rects: &[RowRect] = match row.selection_underlays.as_deref() {
+                Some(sel) if !sel.0.is_empty() => {
+                    combined = [row.underlays.0.as_slice(), sel.0.as_slice()].concat();
+                    &combined
+                }
+                _ => &row.underlays.0,
+            };
             let prepared = build_overlay_batches(
                 BatchTier::Below,
-                &row.underlays.0,
+                underlay_rects,
                 &row.layout,
                 &row.computed,
                 content_start_x,

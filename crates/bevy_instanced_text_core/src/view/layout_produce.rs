@@ -575,6 +575,7 @@ pub(crate) fn build_display_layout_with_env(
                         break;
                     }
                     let row_shape = Arc::new(LineShape {
+                        decoration: None,
                         glyphs: row.glyphs,
                         width: row.width,
                         font_size: shape_font_size,
@@ -1170,6 +1171,7 @@ mod tests {
                 uv: UvRect::default(),
                 size: Vec2::ZERO,
                 offset: Vec2::ZERO,
+                is_alpha_mask: true,
             },
         };
         let text = "a[XX]bc";
@@ -1183,6 +1185,7 @@ mod tests {
             })
             .collect();
         let shape = LineShape {
+            decoration: None,
             glyphs,
             width: 70.0,
             font_size: 16.0,

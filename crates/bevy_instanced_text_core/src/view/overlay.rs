@@ -16,6 +16,14 @@ use super::glyph::{BufferLine, DisplayRow};
 #[reflect(Component, Default, Debug, PartialEq)]
 pub struct TextUnderlays(pub Vec<RowRect>);
 
+/// Selection highlight rects, rendered before glyphs on top of
+/// [`TextUnderlays`]. Written by the selection renderer for views with
+/// [`SelectionHighlight`](crate::SelectionHighlight), so it never overwrites
+/// the host's own underlays.
+#[derive(Component, Default, Clone, Debug, PartialEq, Reflect)]
+#[reflect(Component, Default, Debug, PartialEq)]
+pub struct SelectionUnderlays(pub Vec<RowRect>);
+
 /// Decoration rects rendered **after** glyphs (carets, bracket boxes, word
 /// highlights).
 #[derive(Component, Default, Clone, Debug, PartialEq, Reflect)]

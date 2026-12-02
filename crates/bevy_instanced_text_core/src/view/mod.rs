@@ -21,14 +21,14 @@ pub use font::{
     row_band_metrics,
 };
 pub use glyph::{
-    BufferLine, DisplayRow, LayoutRow, LineShape, RowByte, ShapedGlyph, SourceByte, StyledRun,
-    TextDecoration, TextStyle,
+    BufferLine, DecorationMetrics, DisplayRow, LayoutRow, LineShape, RowByte, ShapedGlyph,
+    SourceByte, StyledRun, TextDecoration, TextStyle,
 };
 pub use layout_produce::{TextLayoutSystems, ViewportScroll, visible_buffer_range};
 pub use measurement::LayoutTuning;
 pub use overlay::{
-    CornerRadii, RowPosition, RowRect, RowSpanX, RowVertical, TextOverlays, TextUnderlays,
-    for_each_row_in_buffer_span,
+    CornerRadii, RowPosition, RowRect, RowSpanX, RowVertical, SelectionUnderlays, TextOverlays,
+    TextUnderlays, for_each_row_in_buffer_span,
 };
 pub use plugin::{InstancedTextPlugin, TextContentPlugin};
 pub use row_metrics::{

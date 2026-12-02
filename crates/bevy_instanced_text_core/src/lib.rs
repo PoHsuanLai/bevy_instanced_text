@@ -66,10 +66,11 @@ pub mod prelude {
         CornerRadii, DisplayLayout, DisplayRow, FontSynthesis, FormattedSpan, HiddenLines,
         InstancedText, InstancedTextPlugin, ItalicSynthesis, LayoutRow, LayoutTuning, LineColumn,
         LineStyles, MonoCellWidth, MonoFontFaces, RowByte, RowMetrics, RowMetricsParam, RowRect,
-        RowSpanX, RowVertical, SourceByte, StyledLinesError, StyledRun, TextColor, TextContent,
-        TextContentPlugin, TextDecoration, TextLayoutSystems, TextOverlays, TextStyle,
-        TextUnderlays, TextWrap, ViewMetricsError, resolve_line_height, resolve_line_height_with,
-        row_metrics, row_metrics_with_baseline, styled_line, styled_lines,
+        RowSpanX, RowVertical, SelectionUnderlays, SourceByte, StyledLinesError, StyledRun,
+        TextColor, TextContent, TextContentPlugin, TextDecoration, TextLayoutSystems, TextOverlays,
+        TextStyle, TextUnderlays, TextWrap, ViewMetricsError, resolve_line_height,
+        resolve_line_height_with, row_metrics, row_metrics_with_baseline, styled_line,
+        styled_lines,
     };
     pub use crate::{
         Anchor, AnchorBias, AnchorId, AnchorSet, CharOffset, Clipboard, ClipboardError,

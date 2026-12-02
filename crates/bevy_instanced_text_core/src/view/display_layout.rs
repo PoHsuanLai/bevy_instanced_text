@@ -341,9 +341,11 @@ mod tests {
                 uv: UvRect::default(),
                 size: Vec2::ZERO,
                 offset: Vec2::ZERO,
+                is_alpha_mask: true,
             },
         };
         let shape = Arc::new(LineShape {
+            decoration: None,
             glyphs: vec![ShapedGlyph {
                 x: 0.0,
                 byte_index: RowByte(0),

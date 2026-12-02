@@ -1,4 +1,4 @@
-//! Paints [`SelectionState`] ranges into [`TextUnderlays`] for entities carrying
+//! Paints [`SelectionState`] ranges into [`SelectionUnderlays`] for entities carrying
 //! [`SelectionHighlight`].
 
 use bevy::input_focus::InputFocus;
@@ -7,8 +7,8 @@ use bevy::prelude::*;
 use bevy::text::{TextCursorStyle, TextReadWriteMode};
 use bevy_instanced_text_core::{
     CornerRadii, DisplayLayout, DisplayRow, InstancedText, MonoCellWidth, RowRect, RowSpanX,
-    RowVertical, SelectionHighlight, SelectionMode, SelectionState, SourceByte, TextContent,
-    TextEditSystems, TextLayoutSystems, TextSelectionColor, TextUnderlays, selection_color,
+    RowVertical, SelectionHighlight, SelectionMode, SelectionState, SelectionUnderlays, SourceByte,
+    TextContent, TextEditSystems, TextLayoutSystems, TextSelectionColor, selection_color,
 };
 
 use crate::batch::{SelectedRowSpan, SelectedText};
@@ -17,7 +17,7 @@ use crate::sync::TextViewRenderSystems;
 /// System sets registered by [`SelectionRenderPlugin`].
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SelectionRenderSystems {
-    /// Paints selection highlights into `TextUnderlays`, after layout and
+    /// Paints selection highlights into `SelectionUnderlays`, after layout and
     /// before [`TextViewRenderSystems`].
     RenderSelectionUnderlays,
 }
@@ -66,7 +66,7 @@ type HighlightQuery<T> = (
     &'static SelectionHighlight,
     &'static TextSelectionColor,
     &'static MonoCellWidth,
-    &'static mut TextUnderlays,
+    &'static mut SelectionUnderlays,
     Option<&'static TextCursorStyle>,
     Option<&'static TextReadWriteMode>,
     Option<&'static mut SelectedText>,
@@ -89,7 +89,7 @@ struct SelectionSegment {
     band_height: f32,
 }
 
-/// Paint [`SelectionState`] ranges into [`TextUnderlays`] for entities with
+/// Paint [`SelectionState`] ranges into [`SelectionUnderlays`] for entities with
 /// [`SelectionHighlight`].
 ///
 /// Follows Bevy's UI text renderer: with a [`TextCursorStyle`], the highlight
@@ -188,7 +188,7 @@ pub fn render_selection_underlays<T: TextContent>(
 /// Bevy's corner rule: a corner is rounded by up to `radius`, but shrinks to
 /// the horizontal overhang past the adjacent row so joined edges stay square.
 fn push_rounded_segments(
-    underlays: &mut TextUnderlays,
+    underlays: &mut SelectionUnderlays,
     segments: &[SelectionSegment],
     color: Color,
     radius_fraction: f32,
@@ -352,6 +352,7 @@ fn selection_segments<T: TextContent>(
 mod tests {
     use super::*;
     use bevy::ui::ComputedNode;
+    use bevy_instanced_text_core::TextUnderlays;
 
     fn seg(row: u32, x0: f32, x1: f32) -> SelectionSegment {
         SelectionSegment {
@@ -366,7 +367,7 @@ mod tests {
     fn corners_round_except_where_rows_join() {
         // Row 0 starts mid-line and runs to x=100; row 1 spans 0..40.
         let segments = [seg(0, 30.0, 100.0), seg(1, 0.0, 40.0)];
-        let mut underlays = TextUnderlays::default();
+        let mut underlays = SelectionUnderlays::default();
         push_rounded_segments(&mut underlays, &segments, Color::WHITE, 0.5);
         let [top, bottom] = &underlays.0[..] else {
             panic!("expected two rects");
@@ -386,7 +387,7 @@ mod tests {
     #[test]
     fn square_corners_without_radius_and_across_gaps() {
         let segments = [seg(0, 0.0, 10.0), seg(5, 0.0, 10.0)];
-        let mut underlays = TextUnderlays::default();
+        let mut underlays = SelectionUnderlays::default();
         push_rounded_segments(&mut underlays, &segments, Color::WHITE, 0.0);
         assert!(underlays.0.iter().all(|r| r.corners == CornerRadii::ZERO));
     }
@@ -427,7 +428,11 @@ mod tests {
                 .is_empty(),
             "layout should have produced rows"
         );
-        app.world().get::<TextUnderlays>(entity).unwrap().0.clone()
+        app.world()
+            .get::<SelectionUnderlays>(entity)
+            .unwrap()
+            .0
+            .clone()
     }
 
     #[test]
@@ -481,6 +486,61 @@ mod tests {
     fn newline_marker_controls_empty_line_highlight() {
         assert_eq!(highlighted_rows(SelectionHighlight::default()).len(), 3);
         assert!(highlighted_rows(SelectionHighlight::WITHOUT_NEWLINE_MARKER).is_empty());
+    }
+
+    #[test]
+    fn selection_never_overwrites_host_underlays() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            bevy::image::ImagePlugin::default(),
+            bevy::text::TextPlugin,
+            bevy_instanced_text_core::GlyphAtlasPlugin,
+            bevy_instanced_text_core::InstancedTextPlugin,
+            SelectionRenderPlugin::<String>::default(),
+        ));
+        let host = TextUnderlays(vec![RowRect {
+            display_row: DisplayRow(0),
+            horizontal: RowSpanX::new(0.0, 50.0),
+            vertical: RowVertical::FullRow,
+            color: Color::WHITE,
+            corners: CornerRadii::default(),
+        }]);
+        let mut selection = SelectionState::default();
+        selection.selections.set_selection(3usize, 0usize);
+        let entity = app
+            .world_mut()
+            .spawn((
+                InstancedText::<String>::new("abc\ndef"),
+                SelectionHighlight::default(),
+                selection,
+                host.clone(),
+                ComputedNode {
+                    size: Vec2::new(200.0, 100.0),
+                    inverse_scale_factor: 1.0,
+                    ..default()
+                },
+            ))
+            .id();
+        app.update();
+        app.update();
+        // Move the selection so the highlight repaints.
+        app.world_mut()
+            .get_mut::<SelectionState>(entity)
+            .unwrap()
+            .selections
+            .set_selection(5usize, 0usize);
+        app.update();
+        let world = app.world();
+        assert_eq!(world.get::<TextUnderlays>(entity), Some(&host));
+        assert!(
+            !world
+                .get::<SelectionUnderlays>(entity)
+                .unwrap()
+                .0
+                .is_empty()
+        );
     }
 
     #[test]

@@ -17,7 +17,7 @@ use crate::view::TextContent;
 #[require(SelectionState)]
 pub struct SelectableText;
 
-/// Paints [`SelectionState`] ranges into [`TextUnderlays`](crate::TextUnderlays)
+/// Paints [`SelectionState`] ranges into [`SelectionUnderlays`](crate::SelectionUnderlays)
 /// (the painting system lives in `bevy_instanced_text_render`). Requires
 /// [`SelectableText`].
 ///
@@ -27,7 +27,7 @@ pub struct SelectableText;
 /// `selection_radius`), else from [`TextSelectionColor`] with square corners.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Reflect)]
 #[reflect(Component, Default, Debug, PartialEq)]
-#[require(SelectableText, TextSelectionColor)]
+#[require(SelectableText, TextSelectionColor, crate::SelectionUnderlays)]
 pub struct SelectionHighlight {
     /// Extend the highlight past the end of a line when the selection includes
     /// its line break, so selected empty lines stay visible. Matches Bevy's

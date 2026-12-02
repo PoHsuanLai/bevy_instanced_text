@@ -352,9 +352,11 @@ mod tests {
                 uv: UvRect::default(),
                 size: Vec2::ZERO,
                 offset: Vec2::ZERO,
+                is_alpha_mask: true,
             },
         };
         let shape = bevy::platform::sync::Arc::new(LineShape {
+            decoration: None,
             glyphs: vec![
                 ShapedGlyph {
                     x: 0.0,
