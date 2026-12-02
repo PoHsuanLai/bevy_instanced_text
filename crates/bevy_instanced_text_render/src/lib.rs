@@ -39,6 +39,17 @@ use bevy_instanced_text_core::TextLayoutSystems;
 ///
 /// Requires Bevy's `TextPlugin`, `bevy_ui_render`'s `UiRenderPlugin`
 /// (both part of `DefaultPlugins`) and the core plugins to be added first.
+///
+/// ```no_run
+/// use bevy::prelude::*;
+/// use bevy_instanced_text_core::{GlyphAtlasPlugin, InstancedTextPlugin};
+/// use bevy_instanced_text_render::InstancedTextRenderPlugin;
+///
+/// App::new()
+///     .add_plugins(DefaultPlugins)
+///     .add_plugins((GlyphAtlasPlugin, InstancedTextPlugin, InstancedTextRenderPlugin))
+///     .run();
+/// ```
 #[derive(Default)]
 pub struct InstancedTextRenderPlugin;
 

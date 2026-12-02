@@ -112,6 +112,22 @@ pub struct ContentMutator<T: TextContent>(pub(crate) Option<ReplaceChars<T>>);
 /// [`ImePreedit`] tracks composition.
 ///
 /// Editing can be restricted per entity with Bevy's [`TextReadWriteMode`].
+///
+/// ```
+/// use bevy::prelude::*;
+/// use bevy_instanced_text_core::{ImePreedit, InstancedText, TextEditable};
+///
+/// let mut world = World::new();
+/// let view = world.spawn((
+///     InstancedText::<String>::new("one line only"),
+///     TextEditable {
+///         allow_newlines: false,
+///         max_characters: Some(64),
+///     },
+/// ));
+/// // The required components come along.
+/// assert!(view.contains::<ImePreedit>());
+/// ```
 #[derive(Component, Clone, Copy, Debug, Reflect)]
 #[reflect(Component, Default, Debug)]
 #[require(

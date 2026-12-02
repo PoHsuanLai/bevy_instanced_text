@@ -163,3 +163,7 @@ pub mod prelude {
 
     pub use crate::InstancedTextPlugins;
 }
+
+#[cfg(all(doctest, feature = "render", feature = "widgets"))]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

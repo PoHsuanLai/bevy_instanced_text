@@ -25,6 +25,19 @@ pub struct SelectableText;
 /// [`TextCursorStyle`](bevy::text::TextCursorStyle) when present
 /// (`selection_color` while focused, `unfocused_selection_color` otherwise,
 /// `selection_radius`), else from [`TextSelectionColor`] with square corners.
+///
+/// ```
+/// use bevy::prelude::*;
+/// use bevy_instanced_text_core::{InstancedText, SelectableText, SelectionHighlight};
+///
+/// let mut world = World::new();
+/// let view = world.spawn((
+///     InstancedText::<String>::new("select me"),
+///     SelectionHighlight { newline_marker: false },
+/// ));
+/// // The required components come along.
+/// assert!(view.contains::<SelectableText>());
+/// ```
 #[derive(Component, Clone, Copy, Debug, PartialEq, Reflect)]
 #[reflect(Component, Default, Debug, PartialEq)]
 #[require(SelectableText, TextSelectionColor, crate::SelectionUnderlays)]

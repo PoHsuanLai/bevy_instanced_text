@@ -88,6 +88,19 @@ pub enum TextInteractionSystems {
 ///
 /// The plugin is unique per content type: adding it twice for the same `T` is
 /// rejected by Bevy.
+///
+/// ```no_run
+/// use bevy::prelude::*;
+/// use bevy_instanced_text_core::{GlyphAtlasPlugin, InstancedTextPlugin};
+/// use bevy_instanced_text_widgets::InstancedTextWidgetsPlugin;
+///
+/// // Selection and copy only; the content is not modified.
+/// App::new()
+///     .add_plugins(DefaultPlugins)
+///     .add_plugins((GlyphAtlasPlugin, InstancedTextPlugin))
+///     .add_plugins(InstancedTextWidgetsPlugin::<String>::default())
+///     .run();
+/// ```
 pub struct InstancedTextWidgetsPlugin<T: TextContent> {
     mutator: Option<ReplaceChars<T>>,
     _marker: PhantomData<T>,
@@ -105,6 +118,29 @@ impl<T: TextContent> Default for InstancedTextWidgetsPlugin<T> {
 impl<T: EditableContent> InstancedTextWidgetsPlugin<T> {
     /// Like [`default`](Default::default) but lets queued `TextEdit` commands
     /// (typing, deleting, paste, IME commit) mutate the content.
+    ///
+    /// Views must also carry [`TextEditable`] to receive keyboard input.
+    ///
+    /// ```no_run
+    /// use bevy::prelude::*;
+    /// use bevy_instanced_text_core::{
+    ///     GlyphAtlasPlugin, InstancedText, InstancedTextPlugin, TextEditable,
+    /// };
+    /// use bevy_instanced_text_widgets::InstancedTextWidgetsPlugin;
+    ///
+    /// App::new()
+    ///     .add_plugins(DefaultPlugins)
+    ///     .add_plugins((GlyphAtlasPlugin, InstancedTextPlugin))
+    ///     .add_plugins(InstancedTextWidgetsPlugin::<String>::editable())
+    ///     .add_systems(Startup, |mut commands: Commands| {
+    ///         commands.spawn((
+    ///             InstancedText::<String>::new("edit me"),
+    ///             TextEditable::default(),
+    ///             Node::default(),
+    ///         ));
+    ///     })
+    ///     .run();
+    /// ```
     pub fn editable() -> Self {
         Self {
             mutator: Some(InstancedText::<T>::replace_chars),

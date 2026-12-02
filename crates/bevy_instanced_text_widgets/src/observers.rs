@@ -520,7 +520,7 @@ pub fn on_copy_shortcut<T: TextContent>(
 
     match copy_selection(sel, buffer, &mut clipboard) {
         Ok(()) | Err(CopySelectionError::EmptySelection) => {}
-        Err(CopySelectionError::Clipboard(err)) => {
+        Err(err) => {
             warn!("clipboard copy failed: {err}");
         }
     }
