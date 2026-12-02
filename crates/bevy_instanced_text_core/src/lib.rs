@@ -21,6 +21,16 @@
 //! Requires Bevy's `TextPlugin` (included in `DefaultPlugins`) to be added before
 //! [`GlyphAtlasPlugin`].
 //!
+//! # Known limitations
+//!
+//! - `max_characters` counts Unicode scalar values (`char`s), not grapheme
+//!   clusters, as Bevy's `EditableText` does.
+//! - No right-to-left or bidirectional caret and selection behaviour: caret
+//!   placement and selection assume left-to-right order.
+//! - No undo or redo, as in Bevy 0.20's `EditableText`.
+//! - `String` content finds a line by scanning for newlines, so a lookup costs
+//!   O(line index); use a rope-backed [`TextContent`] for large documents.
+//!
 //! [`InstancedText<T>`]: InstancedText
 
 #![cfg_attr(docsrs, feature(doc_cfg))]

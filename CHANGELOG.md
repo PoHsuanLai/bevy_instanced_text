@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Layout no longer overflows or aborts on infinite or huge scroll offsets, infinite node heights, or tiny or non-finite line heights; an infinite scroll offset shows the end of the content.
+- Font sizes that are NaN, infinite or not positive shape to nothing, and sizes above 1000 px are clamped, instead of hanging or panicking in the rasteriser.
+- `\r\n` and lone `\r` line terminators are trimmed consistently (hit-testing, selection, block copy, measurement) and never reach the shaper; other line-break characters inside a row are shaped as blanks of the same byte length.
+- `Insert`, `Paste` and `ImeCommit` normalize `\r\n` and `\r` to `\n`, and `allow_newlines: false` rejects every Unicode line break (CR, VT, FF, NEL, U+2028, U+2029).
+- A selection left stale by the host shrinking the content no longer makes the first Backspace or Delete a no-op.
+- Tabs advance to tab stops (`TAB_WIDTH_CELLS`) when painted, hit-tested, measured and wrapped.
+- Double-click selects Unicode (UAX #29) words of any length, via `Selection::expand_word`; `expand_semantic` keeps the configurable escape characters. Word motion and deletion are no longer cut off after 256 characters.
+- Grapheme clusters longer than 64 characters move and delete as one unit.
+- `CharOffset` arithmetic saturates instead of underflowing.
+- Justified rows without a shape measure characters rather than bytes.
+- `MonoCellWidth` follows the view's font size unless set explicitly (`AutoCellWidth`).
+
+### Known limitations
+
+- `max_characters` counts Unicode scalar values (`char`s), not grapheme clusters, as Bevy's `EditableText` does.
+- No right-to-left or bidirectional caret and selection behaviour: text shapes through Bevy, but caret placement and selection assume left-to-right order.
+- No undo or redo, as in Bevy 0.20's `EditableText`.
+- `String` content finds a line by scanning for newlines, so a lookup costs O(line index). Large documents should use a rope-backed `TextContent`.
+
 ## 0.1.0
 
 First release on crates.io, targeting Bevy 0.20.

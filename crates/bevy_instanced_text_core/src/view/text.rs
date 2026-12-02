@@ -163,6 +163,9 @@ fn line_count_of(body: &str) -> usize {
     body.as_bytes().iter().filter(|&&b| b == b'\n').count() + 1
 }
 
+/// `String` content is addressed by scanning for newlines, so looking up a
+/// line costs O(line index) and a pass over every line is O(n²) in the worst
+/// case. Use a rope-backed [`TextContent`] for large documents.
 impl TextContent for String {
     fn line_count(&self) -> usize {
         line_count_of(self)

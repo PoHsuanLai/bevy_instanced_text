@@ -100,7 +100,8 @@ pub struct TextEditable {
     /// (mirrors `EditableText::allow_newlines`; unlike Bevy this defaults to
     /// `true`, as these views are usually multi-line).
     pub allow_newlines: bool,
-    /// Maximum number of characters the content may hold (mirrors
+    /// Maximum number of characters the content may hold, counted in Unicode
+    /// scalar values (`char`s), not grapheme clusters (mirrors
     /// `EditableText::max_characters`). An `Insert` / `Paste` / `ImeCommit` that
     /// would exceed it is ignored; content that is already longer is left alone.
     pub max_characters: Option<usize>,

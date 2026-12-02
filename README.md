@@ -88,6 +88,13 @@ When text is the workload: code editors, terminals, log viewers, chat transcript
 
 An unpublished Bevy 0.18 version lives on the `v0.1-bevy0.18` branch.
 
+## Known limitations
+
+- `max_characters` counts Unicode scalar values (`char`s), not grapheme clusters, as Bevy's `EditableText` does.
+- No right-to-left or bidirectional caret and selection behaviour: text shapes through Bevy, but caret placement and selection assume left-to-right order.
+- No undo or redo, as in Bevy 0.20's `EditableText`.
+- `String` content finds a line by scanning for newlines, so a lookup costs O(line index). Large documents should use a rope-backed `TextContent`.
+
 ## License
 
 MIT or Apache-2.0, at your option.
