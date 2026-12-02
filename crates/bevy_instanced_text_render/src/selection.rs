@@ -8,8 +8,7 @@ use bevy::text::{TextCursorStyle, TextReadWriteMode};
 use bevy_instanced_text_core::{
     CornerRadii, DisplayLayout, DisplayRow, InstancedText, MonoCellWidth, RowRect, RowSpanX,
     RowVertical, SelectionHighlight, SelectionMode, SelectionState, SourceByte, TextContent,
-    TextEditSystems, TextLayoutSystems, TextSelectionColor, TextUnderlays, row_band_metrics,
-    selection_color,
+    TextEditSystems, TextLayoutSystems, TextSelectionColor, TextUnderlays, selection_color,
 };
 
 use crate::batch::{SelectedRowSpan, SelectedText};
@@ -224,7 +223,7 @@ fn push_rounded_segments(
         underlays.0.push(RowRect {
             display_row: seg.display_row,
             horizontal: RowSpanX::new(seg.x0, seg.x1),
-            vertical: RowVertical::GlyphBand,
+            vertical: RowVertical::FullRow,
             color,
             corners,
         });
@@ -342,7 +341,7 @@ fn selection_segments<T: TextContent>(
                 display_row: line.display_row,
                 x0,
                 x1,
-                band_height: row_band_metrics(line_height, layout.baseline_offset).cap_to_descender,
+                band_height: line_height,
             });
         }
     }
@@ -392,7 +391,7 @@ mod tests {
         assert!(underlays.0.iter().all(|r| r.corners == CornerRadii::ZERO));
     }
 
-    fn highlighted_rows(highlight: SelectionHighlight) -> usize {
+    fn highlighted_rows(highlight: SelectionHighlight) -> Vec<RowRect> {
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
@@ -428,7 +427,7 @@ mod tests {
                 .is_empty(),
             "layout should have produced rows"
         );
-        app.world().get::<TextUnderlays>(entity).unwrap().0.len()
+        app.world().get::<TextUnderlays>(entity).unwrap().0.clone()
     }
 
     #[test]
@@ -480,10 +479,14 @@ mod tests {
 
     #[test]
     fn newline_marker_controls_empty_line_highlight() {
-        assert_eq!(highlighted_rows(SelectionHighlight::default()), 3);
-        assert_eq!(
-            highlighted_rows(SelectionHighlight::WITHOUT_NEWLINE_MARKER),
-            0
-        );
+        assert_eq!(highlighted_rows(SelectionHighlight::default()).len(), 3);
+        assert!(highlighted_rows(SelectionHighlight::WITHOUT_NEWLINE_MARKER).is_empty());
+    }
+
+    #[test]
+    fn highlight_spans_full_rows_so_lines_join() {
+        let rows = highlighted_rows(SelectionHighlight::default());
+        assert!(!rows.is_empty());
+        assert!(rows.iter().all(|r| r.vertical == RowVertical::FullRow));
     }
 }
