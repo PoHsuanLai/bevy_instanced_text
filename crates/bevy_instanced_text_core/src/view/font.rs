@@ -154,22 +154,35 @@ pub struct AutoCellWidth {
     derived: Option<f32>,
 }
 
+#[derive(bevy::ecs::query::QueryData)]
+#[query_data(mutable)]
+pub struct AutoCellWidthQuery {
+    entity: Entity,
+    font: &'static TextFont,
+    letter_spacing: Option<&'static bevy::text::LetterSpacing>,
+    node: &'static bevy::ui::ComputedNode,
+    target_info: Option<&'static bevy::ui::ComputedUiRenderTargetInfo>,
+    mono: &'static mut MonoCellWidth,
+    auto: &'static mut AutoCellWidth,
+}
+
 /// Keep [`MonoCellWidth`] at `0.6 em` of the view's font size (plus letter
 /// spacing) for views that have not set it explicitly.
 pub fn sync_auto_cell_width(
     mut commands: Commands,
     rem_size: Res<RemSize>,
-    mut views: Query<(
-        Entity,
-        &TextFont,
-        Option<&bevy::text::LetterSpacing>,
-        &bevy::ui::ComputedNode,
-        Option<&bevy::ui::ComputedUiRenderTargetInfo>,
-        &mut MonoCellWidth,
-        &mut AutoCellWidth,
-    )>,
+    mut views: Query<AutoCellWidthQuery>,
 ) {
-    for (entity, font, letter_spacing, node, target_info, mut mono, mut auto) in &mut views {
+    for view in &mut views {
+        let AutoCellWidthQueryItem {
+            entity,
+            font,
+            letter_spacing,
+            node,
+            target_info,
+            mut mono,
+            mut auto,
+        } = view;
         let explicit = match auto.derived {
             None => mono.px != 0.0,
             Some(last) => mono.px != last,
