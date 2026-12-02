@@ -45,7 +45,7 @@ Demo: `cargo run -p examples --example text_view`, `cargo run --release -p examp
 |---:|---:|---:|
 | 1,000 | 2.96 ms / 338 FPS | 61.5 ms / 16 FPS |
 | 10,000 | 5.09 ms / 196 FPS | 541 ms / 2 FPS |
-| 100,000 | 2.53 ms / 396 FPS | not run |
+| 100,000 | 2.53 ms / 396 FPS | no frame after 9 min |
 | 1,000,000 | 5.50 ms / 182 FPS | not run |
 
 Mean frame time with a scrolling code pane and a log appending 300 lines per frame. Measured on an AMD Ryzen 9 9950X, GeForce RTX 5070 Ti, Linux/Wayland, release build, vsync off, with a loaded machine (load average about 15). InstancedText shapes only the visible rows, while Bevy `Text` lays out the whole block, so this shows how each scales with document size rather than like-for-like shaping work. Reproduce with `STRESS_BENCH=1 cargo run --release -p examples --example stress`.
