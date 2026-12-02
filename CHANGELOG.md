@@ -2,7 +2,17 @@
 
 ## Unreleased
 
+### Changed
+
+- `InstancedText<T>` caches a line index and per-line widths for large contiguous content (such as `String`), so line lookups, edits, measurement and selection no longer scan the whole document. It now implements `TextContent` itself. **Breaking:** its tuple field is private (use `InstancedText::new`, `Deref` and `DerefMut`; `push_str` and `replace_chars` keep the index up to date), and `ReplaceChars<T>` hooks take `&mut InstancedText<T>`.
+- `EditableContent::replace_byte_range` lets contiguous content skip `char` to byte conversion.
+- The shape cache is a set-associative LRU bounded by bytes as well as entries (`DEFAULT_SHAPE_CACHE_BYTES`, `GlyphAtlas::with_limits`), and ASCII lines are shaped word by word on a miss (`GlyphAtlas::set_shape_by_word`).
+- Instance buffers are allocated with 2x headroom and only used bytes are drawn.
+- `TextQuadInstance` is packed into 40 bytes (was 80); its fields are no longer public except `position` and `size`, and `TextQuadInstance::new` builds one.
+
 ### Fixed
+
+- A view that produces no glyph batches (for example an empty string) is no longer rebuilt every frame, and `GlyphAtlas` is no longer flagged as changed every frame.
 
 - Layout no longer overflows or aborts on infinite or huge scroll offsets, infinite node heights, or tiny or non-finite line heights; an infinite scroll offset shows the end of the content.
 - Font sizes that are NaN, infinite or not positive shape to nothing, and sizes above 1000 px are clamped, instead of hanging or panicking in the rasteriser.
@@ -21,7 +31,7 @@
 - `max_characters` counts Unicode scalar values (`char`s), not grapheme clusters, as Bevy's `EditableText` does.
 - No right-to-left or bidirectional caret and selection behaviour: text shapes through Bevy, but caret placement and selection assume left-to-right order.
 - No undo or redo, as in Bevy 0.20's `EditableText`.
-- `String` content finds a line by scanning for newlines, so a lookup costs O(line index). Large documents should use a rope-backed `TextContent`.
+- `String` content outside `InstancedText` finds a line by scanning for newlines; inside `InstancedText` large documents are indexed.
 
 ## 0.1.0
 
