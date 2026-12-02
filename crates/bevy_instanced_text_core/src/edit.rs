@@ -41,9 +41,10 @@
 //! * Word motion looks at most 256 chars away.
 
 use core::ops::Range;
+use std::borrow::Cow;
 use std::sync::Arc;
 
-use crate::view::{InstancedText, TextContent, TextLayoutSystems};
+use crate::view::{InstancedText, TextContent, TextLayoutSystems, is_line_break_char};
 use bevy::clipboard::{Clipboard, ClipboardPlugin, ClipboardRead};
 use bevy::prelude::*;
 use bevy::text::{TextEdit, TextReadWriteMode};
@@ -152,7 +153,8 @@ pub struct TextEditApplied {
 /// Limits enforced by [`apply_text_edit`] on `Insert`, `Paste` and `ImeCommit`.
 #[derive(Clone, Copy)]
 pub struct EditConstraints<'a> {
-    /// Reject text containing `\n` or `\r`.
+    /// Reject text containing a line break: `\n`, `\r`, VT, FF, NEL, U+2028 or
+    /// U+2029.
     pub allow_newlines: bool,
     /// Reject insertions that would push the content past this many characters
     /// (the selection being replaced does not count).
@@ -174,7 +176,7 @@ impl Default for EditConstraints<'_> {
 
 impl EditConstraints<'_> {
     fn accepts(&self, text: &str, len_after_removal: usize) -> bool {
-        (self.allow_newlines || !text.contains(['\n', '\r']))
+        (self.allow_newlines || !text.chars().any(is_line_break_char))
             && self.filter.is_none_or(|f| text.chars().all(f))
             && self
                 .max_characters
@@ -273,27 +275,54 @@ fn class(c: char) -> CharClass {
 
 const WORD_WINDOW: usize = 256;
 
-/// Chars a grapheme-boundary search looks at on each side of the caret.
+/// Chars a grapheme-boundary search first looks at on each side of the caret;
+/// the window doubles until the cluster fits inside it.
 const GRAPHEME_WINDOW: usize = 64;
+
+/// Replace `\r\n` and lone `\r` with `\n`.
+fn normalize_newlines(text: &str) -> Cow<'_, str> {
+    if !text.contains('\r') {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+}
 
 /// Start of the grapheme cluster (user-perceived character) ending at `pos`, so
 /// `\r\n`, emoji sequences and combining marks move and delete as one unit.
 fn grapheme_start_before<T: TextContent>(content: &T, pos: usize) -> usize {
     use unicode_segmentation::UnicodeSegmentation;
-    let text = content.slice_chars(pos.saturating_sub(GRAPHEME_WINDOW)..pos);
-    text.graphemes(true)
-        .next_back()
-        .map_or(pos, |g| pos - g.chars().count())
+    let mut window = GRAPHEME_WINDOW;
+    loop {
+        let from = pos.saturating_sub(window);
+        let text = content.slice_chars(from..pos);
+        let Some(last) = text.graphemes(true).next_back() else {
+            return pos;
+        };
+        let len = last.chars().count();
+        if from == 0 || len < pos - from {
+            return pos - len;
+        }
+        window = window.saturating_mul(2);
+    }
 }
 
 /// End of the grapheme cluster starting at `pos`.
 fn grapheme_end_after<T: TextContent>(content: &T, pos: usize) -> usize {
     use unicode_segmentation::UnicodeSegmentation;
-    let to = (pos + GRAPHEME_WINDOW).min(content.char_count());
-    let text = content.slice_chars(pos..to);
-    text.graphemes(true)
-        .next()
-        .map_or(pos, |g| pos + g.chars().count())
+    let total = content.char_count();
+    let mut window = GRAPHEME_WINDOW;
+    loop {
+        let to = pos.saturating_add(window).min(total);
+        let text = content.slice_chars(pos..to);
+        let Some(first) = text.graphemes(true).next() else {
+            return pos;
+        };
+        let len = first.chars().count();
+        if to == total || len < to - pos {
+            return pos + len;
+        }
+        window = window.saturating_mul(2);
+    }
 }
 
 fn word_start_before<T: TextContent>(content: &T, pos: usize) -> usize {
@@ -360,7 +389,8 @@ impl<T: TextContent> Editor<'_, T> {
             .min(self.len())
     }
     fn has_selection(&self) -> bool {
-        self.sel.selections.primary().has_selection()
+        let (s, e) = self.range();
+        s < e
     }
     /// The primary selection, clamped to the current text: the host may have
     /// replaced the content since the selection was made.
@@ -399,6 +429,8 @@ impl<T: TextContent> Editor<'_, T> {
 
     /// Replace the selection with `text` unless `constraints` reject it.
     fn insert(&mut self, text: &str, constraints: &EditConstraints) -> bool {
+        let text = normalize_newlines(text);
+        let text = &*text;
         let (s, e) = self.range();
         if !constraints.accepts(text, self.len() - (e - s)) {
             return false;
@@ -1233,5 +1265,54 @@ mod tests {
         queue(&mut app, e, &[TextEdit::Insert("z".into())]);
         assert_eq!(app.world().resource::<Changes>().0, [e, e]);
         assert_eq!(app.world().get::<InstancedText<String>>(e).unwrap().0, "az");
+    }
+
+    #[test]
+    fn insert_and_paste_normalize_carriage_returns() {
+        let mut f = Fixture::new("", 0);
+        f.apply(TextEdit::Insert("a\r\nb\rc".into()));
+        assert_eq!(f.text, "a\nb\nc");
+        f.clipboard.set_text("x\r\ny").unwrap();
+        f.apply(TextEdit::Paste);
+        assert_eq!(f.text, "a\nb\ncx\ny");
+    }
+
+    #[test]
+    fn single_line_inputs_reject_every_unicode_line_break() {
+        for ch in [
+            '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+        ] {
+            let mut f = Fixture::new("", 0);
+            f.constraints.0 = false;
+            assert!(
+                f.apply(TextEdit::Insert(format!("a{ch}b").into())).ignored,
+                "{ch:?}"
+            );
+            assert_eq!(f.text, "");
+        }
+    }
+
+    #[test]
+    fn backspace_with_stale_selection_after_content_shrinks() {
+        let mut f = Fixture::new("abc", 0);
+        f.sel.selections.primary_mut().head.offset = CharOffset(10);
+        f.sel.selections.primary_mut().anchor.offset = CharOffset(8);
+        f.apply(TextEdit::Backspace);
+        assert_eq!(f.text, "ab");
+    }
+
+    #[test]
+    fn long_grapheme_clusters_delete_as_one_unit() {
+        let zalgo = format!("a{}", "\u{301}".repeat(200));
+        let mut f = Fixture::new(&format!("x{zalgo}"), 0);
+        f.sel.selections.set_cursor(f.text.chars().count());
+        f.apply(TextEdit::Backspace);
+        assert_eq!(f.text, "x");
+        let mut f = Fixture::new(&format!("{zalgo}y"), 0);
+        f.apply(TextEdit::Delete);
+        assert_eq!(f.text, "y");
+        let mut f = Fixture::new(&format!("{zalgo}y"), 0);
+        f.apply(TextEdit::Right(false));
+        assert_eq!(f.head(), 201);
     }
 }
