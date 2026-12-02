@@ -77,7 +77,7 @@ impl<'w, 's, T: TextContent> BufferAnchorParam<'w, 's, T> {
             .get(entity)
             .map_err(|err| ViewMetricsError::from_query_error(entity, err))?;
         let (line_height, metrics) = row_item.resolve_with_line_height(self.rem_size());
-        Ok((row_item, &**buffer, line_height, metrics))
+        Ok((row_item, buffer, line_height, metrics))
     }
 
     /// Anchor a buffer `(line, column)` on `entity` with typed error reporting.

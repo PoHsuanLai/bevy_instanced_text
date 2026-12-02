@@ -99,7 +99,7 @@ pub fn update_ime_position<T: TextContent>(
     let rem = rem_size.as_deref().copied().unwrap_or_default();
     let metrics = geom.hit_metrics(rem);
     let head = selection.selections.primary().head_offset();
-    let Some(local) = char_offset_to_local_pos(head, &**geom.buffer, layout, &metrics) else {
+    let Some(local) = char_offset_to_local_pos(head, geom.buffer, layout, &metrics) else {
         return;
     };
     let Ok(mut window) = windows.single_mut() else {

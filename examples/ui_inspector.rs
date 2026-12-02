@@ -387,7 +387,7 @@ fn rebuild_panels_on_selection(
     if let Ok((entity, mut buf, mut underlays)) = sidebar_q.single_mut() {
         let text = build_sidebar_text(selected.0);
         let new_styles = build_sidebar_styles(&text, selected.0);
-        buf.0 = text;
+        **buf = text;
         *underlays = build_sidebar_underlays(selected.0);
         commands.entity(entity).insert(new_styles);
     }
@@ -395,7 +395,7 @@ fn rebuild_panels_on_selection(
     if let Ok((entity, mut buf, sel)) = props_q.single_mut() {
         let text = build_props_text(obj);
         let new_styles = build_props_styles(obj);
-        buf.0 = text;
+        **buf = text;
         commands.entity(entity).insert(new_styles);
         if let Some(mut sel) = sel {
             sel.selections.set_cursor(CharOffset::ZERO);
@@ -434,7 +434,7 @@ fn tick_log_panel(
     log.lines.push(msg);
 
     if let Ok((mut buf, mut scroll, layout, computed)) = log_q.single_mut() {
-        buf.0 = log.lines.join("\n");
+        **buf = log.lines.join("\n");
         let inv = computed.inverse_scale_factor();
         let inset = computed.content_inset();
         let content_h = (computed.size().y - inset.min_inset.y - inset.max_inset.y).max(0.0) * inv;

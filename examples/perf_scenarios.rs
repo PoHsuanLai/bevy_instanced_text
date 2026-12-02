@@ -92,6 +92,14 @@ struct Doc;
 #[derive(Component)]
 struct Label(usize);
 
+type DocRow = (
+    &'static mut InstancedText<String>,
+    &'static mut ScrollPosition,
+    Option<&'static mut TextEditQueue>,
+    Option<&'static mut SelectionState>,
+    Option<&'static mut CursorState>,
+);
+
 fn doc_line(i: usize) -> String {
     let mut line = format!("line {i:06} ");
     let filler = "the quick brown fox jumps over the lazy dog ";
@@ -264,12 +272,12 @@ fn spawn_labels(commands: &mut Commands, root: Entity, scenario: Scenario, font:
 
 fn record_frame(mut bench: ResMut<Bench>, mut exit: MessageWriter<AppExit>) {
     let now = Instant::now();
-    if let Some(last) = bench.last.replace(now) {
-        if bench.frame > WARMUP_FRAMES {
-            bench
-                .samples_ms
-                .push(now.duration_since(last).as_secs_f64() * 1e3);
-        }
+    if let Some(last) = bench.last.replace(now)
+        && bench.frame > WARMUP_FRAMES
+    {
+        bench
+            .samples_ms
+            .push(now.duration_since(last).as_secs_f64() * 1e3);
     }
     bench.frame += 1;
     if bench.samples_ms.len() >= MEASURED_FRAMES {
@@ -293,16 +301,7 @@ fn record_frame(mut bench: ResMut<Bench>, mut exit: MessageWriter<AppExit>) {
 #[allow(clippy::too_many_arguments)]
 fn drive(
     bench: Res<Bench>,
-    mut doc: Query<
-        (
-            &mut InstancedText<String>,
-            &mut ScrollPosition,
-            Option<&mut TextEditQueue>,
-            Option<&mut SelectionState>,
-            Option<&mut CursorState>,
-        ),
-        With<Doc>,
-    >,
+    mut doc: Query<DocRow, With<Doc>>,
     mut instanced_labels: Query<(&Label, &mut InstancedText<String>), Without<Doc>>,
     mut bevy_labels: Query<(&Label, &mut Text), Without<InstancedText<String>>>,
 ) {
@@ -325,7 +324,7 @@ fn drive(
                     tail.push('\n');
                     tail.push_str(&doc_line(DOC_LINES + frame * 200 + k));
                 }
-                text.0.push_str(&tail);
+                text.push_str(&tail);
                 scroll.y = 1.0e9;
             }
         }
@@ -358,7 +357,7 @@ fn drive(
         }
         Scenario::LabelsChanging => {
             for (label, mut text) in &mut instanced_labels {
-                text.0 = format!("label {:04} value {frame:04}", label.0);
+                **text = format!("label {:04} value {frame:04}", label.0);
             }
         }
         Scenario::BevyLabelsChanging => {

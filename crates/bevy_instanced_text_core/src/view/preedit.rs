@@ -279,8 +279,8 @@ mod tests {
     #[test]
     fn preedit_is_flagged_changed_only_when_the_composition_changes() {
         use crate::{
-            Clipboard, ContentMutator, EditableContent, InstancedText, SelectionState,
-            TextEditQueue, TextEditable, apply_text_edit_queue,
+            Clipboard, ContentMutator, InstancedText, SelectionState, TextEditQueue, TextEditable,
+            apply_text_edit_queue,
         };
         use bevy::prelude::*;
         use bevy::text::TextEdit;
@@ -292,7 +292,7 @@ mod tests {
             .init_resource::<Clipboard>()
             .init_resource::<Changes>()
             .insert_resource(ContentMutator::<String>(Some(
-                <String as EditableContent>::replace_chars,
+                InstancedText::<String>::replace_chars,
             )))
             .add_systems(
                 Update,
@@ -339,8 +339,8 @@ mod tests {
     #[test]
     fn composing_and_committing_restart_the_caret_blink() {
         use crate::{
-            Clipboard, ContentMutator, CursorBlink, CursorSettings, EditableContent, InstancedText,
-            SelectionState, TextEditQueue, TextEditable, apply_text_edit_queue,
+            Clipboard, ContentMutator, CursorBlink, CursorSettings, InstancedText, SelectionState,
+            TextEditQueue, TextEditable, apply_text_edit_queue,
         };
         use bevy::prelude::*;
         use bevy::text::TextEdit;
@@ -349,7 +349,7 @@ mod tests {
         app.add_plugins(MinimalPlugins)
             .init_resource::<Clipboard>()
             .insert_resource(ContentMutator::<String>(Some(
-                <String as EditableContent>::replace_chars,
+                InstancedText::<String>::replace_chars,
             )))
             .add_systems(Update, apply_text_edit_queue::<String>);
         let e = app

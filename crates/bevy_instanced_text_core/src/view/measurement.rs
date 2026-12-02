@@ -11,10 +11,9 @@ use bevy::ui::{
     AvailableSpace, ComputedUiRenderTargetInfo, ContentSize, Measure, MeasureArgs, NodeMeasure,
 };
 
-use super::display_layout::tab_expanded_columns;
 use super::font::{MonoCellWidth, resolve_line_height_with};
-use super::glyph::{BufferLine, trim_line_end};
-use super::text::{InstancedText, TextContent};
+use super::glyph::BufferLine;
+use super::text::{InstancedText, LineWidth, TextContent};
 use super::text_style::{HiddenLines, TextWrap};
 
 /// Per-view layout performance tunables.
@@ -134,10 +133,6 @@ struct IntrinsicWidths {
     total_cells: usize,
 }
 
-fn line_display_cells(trimmed: &str) -> usize {
-    tab_expanded_columns(trimmed)
-}
-
 fn intrinsic_widths<T: TextContent>(
     buffer: &T,
     cell_px: f32,
@@ -153,36 +148,51 @@ fn intrinsic_widths<T: TextContent>(
     } else {
         None
     };
-
-    let mut measure_line = |idx: usize, trimmed: &str| {
-        if let Some(hidden) = hidden
-            && let Ok(line) = BufferLine::try_from(idx)
-            && !hidden.is_visible(line)
-        {
-            return;
-        }
-        visible_lines += 1;
-        let cells = line_display_cells(trimmed);
-        total_cells += cells;
-        max_chars = max_chars.max(cells);
-        if let Some(ref mut list) = line_cells {
-            list.push(cells as u32);
-        }
-        for word in trimmed.split([' ', '\t']) {
-            min_chars = min_chars.max(word.chars().count());
-        }
+    let is_visible = |idx: usize| {
+        hidden.is_none_or(|hidden| {
+            BufferLine::try_from(idx).is_ok_and(|line| hidden.is_visible(line))
+        })
     };
 
-    match buffer.as_contiguous_str() {
-        Some(body) => {
-            for (idx, trimmed) in body.split('\n').enumerate() {
-                measure_line(idx, trim_line_end(trimmed));
+    if let Some(widths) = buffer.line_widths() {
+        for (idx, width) in widths.iter().enumerate() {
+            if !is_visible(idx) {
+                continue;
+            }
+            visible_lines += 1;
+            let cells = width.cells as usize;
+            total_cells += cells;
+            max_chars = max_chars.max(cells);
+            min_chars = min_chars.max(width.longest_word as usize);
+            if let Some(ref mut list) = line_cells {
+                list.push(width.cells);
             }
         }
-        None => {
-            for i in 0..buffer.line_count() {
-                let line = buffer.line(i);
-                measure_line(i, trim_line_end(&line));
+    } else {
+        let mut measure_line = |idx: usize, line: &str| {
+            if !is_visible(idx) {
+                return;
+            }
+            let width = LineWidth::of(line);
+            visible_lines += 1;
+            let cells = width.cells as usize;
+            total_cells += cells;
+            max_chars = max_chars.max(cells);
+            min_chars = min_chars.max(width.longest_word as usize);
+            if let Some(ref mut list) = line_cells {
+                list.push(width.cells);
+            }
+        };
+        match buffer.as_contiguous_str() {
+            Some(body) => {
+                for (idx, line) in body.split('\n').enumerate() {
+                    measure_line(idx, line);
+                }
+            }
+            None => {
+                for i in 0..buffer.line_count() {
+                    measure_line(i, &buffer.line(i));
+                }
             }
         }
     }
@@ -264,7 +274,7 @@ pub(crate) fn measure_text_buffer<T: TextContent>(
             .is_none_or(|tl| !matches!(tl.linebreak, LineBreak::NoWrap));
         const EXACT_CELLS_LINE_THRESHOLD: usize = 8192;
         let collect_cells = wrap_enabled && row.buffer.line_count() <= EXACT_CELLS_LINE_THRESHOLD;
-        let widths = intrinsic_widths(&**row.buffer, cell_px, row.hidden, collect_cells);
+        let widths = intrinsic_widths(row.buffer, cell_px, row.hidden, collect_cells);
         let wrap = if !wrap_enabled {
             MeasureWrapMode::Disabled
         } else if let Some(line_cells) = widths.line_cells {

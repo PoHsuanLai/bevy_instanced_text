@@ -272,12 +272,8 @@ pub fn on_pointer_press<T: TextContent>(
     }
 
     let rem = rem_size.as_deref().copied().unwrap_or_default();
-    let char_pos = local_pos_to_char_offset(
-        local_pos,
-        &**geom.buffer,
-        geom.layout,
-        geom.hit_metrics(rem),
-    );
+    let char_pos =
+        local_pos_to_char_offset(local_pos, geom.buffer, geom.layout, geom.hit_metrics(rem));
 
     let alt_held = bindings.block_select_pressed(&keyboard);
     let multi_click = settings.copied().unwrap_or_default();
@@ -299,13 +295,13 @@ pub fn on_pointer_press<T: TextContent>(
         match mode {
             SelectionMode::Semantic => {
                 let mut s = Selection::cursor(char_pos);
-                s.expand_word(&**geom.buffer);
+                s.expand_word(geom.buffer);
                 sel.selections.clear_secondary();
                 sel.selections.replace_primary(s);
             }
             SelectionMode::Line => {
                 let mut s = Selection::cursor(char_pos);
-                s.expand_to_lines(&**geom.buffer);
+                s.expand_to_lines(geom.buffer);
                 sel.selections.clear_secondary();
                 sel.selections.replace_primary(s);
             }
@@ -378,18 +374,14 @@ pub fn on_pointer_drag<T: TextContent>(
     };
 
     let rem = rem_size.as_deref().copied().unwrap_or_default();
-    let char_pos = local_pos_to_char_offset(
-        local_pos,
-        &**geom.buffer,
-        geom.layout,
-        geom.hit_metrics(rem),
-    );
+    let char_pos =
+        local_pos_to_char_offset(local_pos, geom.buffer, geom.layout, geom.hit_metrics(rem));
 
     extend_drag_selection(
         sel,
         cursor,
         blink.zip(cursor_settings),
-        &**geom.buffer,
+        geom.buffer,
         anchor_offset,
         mode,
         char_pos,
@@ -526,7 +518,7 @@ pub fn on_copy_shortcut<T: TextContent>(
         return;
     }
 
-    match copy_selection(sel, &**buffer, &mut clipboard) {
+    match copy_selection(sel, buffer, &mut clipboard) {
         Ok(()) | Err(CopySelectionError::EmptySelection) => {}
         Err(CopySelectionError::Clipboard(err)) => {
             warn!("clipboard copy failed: {err}");

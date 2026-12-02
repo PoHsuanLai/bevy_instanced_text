@@ -5,6 +5,7 @@ pub mod display_layout;
 pub mod font;
 pub mod glyph;
 pub mod layout_produce;
+mod line_index;
 pub mod measurement;
 pub mod overlay;
 pub mod plugin;

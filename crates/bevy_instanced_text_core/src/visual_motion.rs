@@ -397,14 +397,14 @@ mod tests {
     #[test]
     fn queue_system_moves_by_display_row_and_falls_back_after_a_text_change() {
         use crate::{
-            Clipboard, ContentMutator, EditableContent, InstancedText, TextEditQueue, TextEditable,
+            Clipboard, ContentMutator, InstancedText, TextEditQueue, TextEditable,
             apply_text_edit_queue,
         };
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .init_resource::<Clipboard>()
             .insert_resource(ContentMutator::<String>(Some(
-                <String as EditableContent>::replace_chars,
+                InstancedText::<String>::replace_chars,
             )))
             .add_systems(Update, apply_text_edit_queue::<String>);
         let text = "abc def ghi";

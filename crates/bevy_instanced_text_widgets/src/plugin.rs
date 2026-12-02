@@ -7,8 +7,8 @@ use bevy::input_focus::{InputFocus, InputFocusSystems};
 use bevy::prelude::*;
 use bevy::ui::UiSystems;
 use bevy_instanced_text_core::{
-    EditableContent, ReplaceChars, SelectableText, TextContent, TextEditSystems, TextEditingPlugin,
-    TextLayoutSystems,
+    EditableContent, InstancedText, ReplaceChars, SelectableText, TextContent, TextEditSystems,
+    TextEditingPlugin, TextLayoutSystems,
 };
 
 use crate::bindings::TextInteractionBindings;
@@ -106,7 +106,7 @@ impl<T: EditableContent> InstancedTextWidgetsPlugin<T> {
     /// (typing, deleting, paste, IME commit) mutate the content.
     pub fn editable() -> Self {
         Self {
-            mutator: Some(T::replace_chars),
+            mutator: Some(InstancedText::<T>::replace_chars),
             _marker: PhantomData,
         }
     }

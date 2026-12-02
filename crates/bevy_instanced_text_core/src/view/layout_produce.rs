@@ -5,6 +5,7 @@
 //! shapes visible lines through Bevy's shared text pipeline, soft-wraps when
 //! configured, and inserts or updates [`DisplayLayout`].
 
+use bevy::ecs::change_detection::Tick;
 use bevy::ecs::system::SystemParam;
 use bevy::platform::collections::HashSet;
 use bevy::platform::sync::Arc;
@@ -50,7 +51,7 @@ pub struct ViewportScroll {
     pub char_width: f32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ApproxWrapBudget {
     Unwrapped,
     Wrapped {
@@ -97,7 +98,7 @@ impl ApproxWrapBudget {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct LineRowEstimate {
+pub(crate) struct LineRowEstimate {
     buffer_line: usize,
     display_rows: u32,
 }
@@ -121,6 +122,39 @@ fn is_buffer_line_visible(hidden: Option<&HiddenLines>, idx: usize) -> bool {
     BufferLine::try_from(idx).is_ok_and(|line| hidden.is_visible(line))
 }
 
+/// Inputs that determine the per-line row estimates, by change tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LineRowKey {
+    pub content: Tick,
+    pub styles: Option<Tick>,
+    pub hidden: Option<Tick>,
+}
+
+/// Per-line row estimates reused by layouts that only differ in scroll position.
+#[derive(Component, Default)]
+pub(crate) struct LineRowCache {
+    entry: Option<(LineRowKey, ApproxWrapBudget, Arc<[LineRowEstimate]>)>,
+}
+
+impl LineRowCache {
+    fn get_or_collect(
+        &mut self,
+        key: LineRowKey,
+        wrap_budget: ApproxWrapBudget,
+        collect: impl FnOnce() -> Vec<LineRowEstimate>,
+    ) -> Arc<[LineRowEstimate]> {
+        if let Some((cached_key, cached_budget, rows)) = &self.entry
+            && *cached_key == key
+            && *cached_budget == wrap_budget
+        {
+            return Arc::clone(rows);
+        }
+        let rows: Arc<[LineRowEstimate]> = collect().into();
+        self.entry = Some((key, wrap_budget, Arc::clone(&rows)));
+        rows
+    }
+}
+
 /// Walk line counts `O(L)` without repeated `line(i)` scans when contiguous.
 fn collect_approx_line_rows(
     buffer: &impl TextContent,
@@ -128,6 +162,24 @@ fn collect_approx_line_rows(
     hidden: Option<&HiddenLines>,
     styles: Option<&LineStyles>,
 ) -> Vec<LineRowEstimate> {
+    if let Some(widths) = buffer.line_widths() {
+        return widths
+            .iter()
+            .enumerate()
+            .filter(|&(idx, _)| is_buffer_line_visible(hidden, idx))
+            .map(|(idx, width)| LineRowEstimate {
+                buffer_line: idx,
+                display_rows: wrap_budget.estimate_rows(
+                    if wrap_budget.is_wrapped() {
+                        width.cells as usize
+                    } else {
+                        0
+                    },
+                    line_virtual_chars(styles, idx),
+                ),
+            })
+            .collect();
+    }
     if let Some(body) = buffer.as_contiguous_str() {
         if body.is_empty() {
             return if is_buffer_line_visible(hidden, 0) {
@@ -272,7 +324,7 @@ pub fn visible_buffer_range(
 #[query_data(mutable)]
 pub struct LayoutQuery<T: TextContent> {
     entity: Entity,
-    buffer: &'static InstancedText<T>,
+    buffer: Ref<'static, InstancedText<T>>,
     scroll: &'static ScrollPosition,
     metrics: &'static mut ContentMetrics,
     viewport: &'static ComputedNode,
@@ -283,8 +335,9 @@ pub struct LayoutQuery<T: TextContent> {
     line_height: &'static bevy::text::LineHeight,
     mono: &'static MonoCellWidth,
     layout: Option<&'static mut DisplayLayout>,
-    hidden: Option<&'static HiddenLines>,
-    styles: Option<&'static LineStyles>,
+    hidden: Option<Ref<'static, HiddenLines>>,
+    styles: Option<Ref<'static, LineStyles>>,
+    row_cache: Option<&'static mut LineRowCache>,
     wrap: Option<&'static TextWrap>,
     text_layout: Option<&'static TextLayout>,
     tuning: Option<&'static LayoutTuning>,
@@ -380,13 +433,21 @@ pub fn produce_layouts<T: TextContent>(
             .zip(row.selection)
             .and_then(|(preedit, selection)| {
                 PreeditAt::new(
-                    &**row.buffer,
+                    &*row.buffer,
                     selection.selections.primary().head_offset(),
                     preedit,
                 )
             });
+        let key = LineRowKey {
+            content: row.buffer.last_changed(),
+            styles: row.styles.as_ref().map(|s| s.last_changed()),
+            hidden: row.hidden.as_ref().map(|h| h.last_changed()),
+        };
+        if row.row_cache.is_none() {
+            commands.entity(row.entity).insert(LineRowCache::default());
+        }
         let new_layout = build_display_layout_with_env(
-            &**row.buffer,
+            &*row.buffer,
             LayoutInputs {
                 scroll_y: row.scroll.y,
                 font_px,
@@ -404,11 +465,12 @@ pub fn produce_layouts<T: TextContent>(
                 shape_settings: &shape_settings,
                 buffer_lines,
                 preedit,
+                row_cache: row.row_cache.as_deref_mut().map(|cache| (cache, key)),
             },
             &mut row.metrics,
             row.viewport,
-            row.hidden,
-            row.styles,
+            row.hidden.as_deref(),
+            row.styles.as_deref(),
             Some((atlas, env)),
         );
         if let Some(ref mut layout) = row.layout {
@@ -474,6 +536,8 @@ pub(crate) struct LayoutInputs<'a> {
     pub shape_settings: &'a ShapeSettings,
     pub buffer_lines: u32,
     pub preedit: Option<PreeditAt<'a>>,
+    /// Cache for the per-line row estimates and the change ticks of the inputs they depend on.
+    pub row_cache: Option<(&'a mut LineRowCache, LineRowKey)>,
 }
 
 /// Build a [`DisplayLayout`] for the visible viewport.
@@ -498,6 +562,7 @@ pub(crate) fn build_display_layout_with_env(
         shape_settings,
         buffer_lines,
         preedit,
+        row_cache,
     } = inputs;
 
     let TextWrap {
@@ -540,8 +605,13 @@ pub(crate) fn build_display_layout_with_env(
     let wrap_budget = ApproxWrapBudget::from_wrap(effective_wrap, char_width);
 
     let folding_active = hidden.is_some();
-    let line_rows = (wrap_budget.is_wrapped() || folding_active)
-        .then(|| collect_approx_line_rows(buffer, wrap_budget, hidden, styles));
+    let line_rows = (wrap_budget.is_wrapped() || folding_active).then(|| {
+        let collect = || collect_approx_line_rows(buffer, wrap_budget, hidden, styles);
+        match row_cache {
+            Some((cache, key)) => cache.get_or_collect(key, wrap_budget, collect),
+            None => collect().into(),
+        }
+    });
     let total_display_rows: u32 = match &line_rows {
         Some(rows) => rows
             .iter()
@@ -1030,6 +1100,7 @@ mod tests {
                 shape_settings: &ShapeSettings::default(),
                 buffer_lines: VIEWPORT_BUFFER_LINES,
                 preedit: None,
+                row_cache: None,
             },
             &mut metrics,
             &test_computed(),
@@ -1109,7 +1180,7 @@ mod tests {
 
         {
             let mut buf = world.get_mut::<InstancedText<String>>(entity).unwrap();
-            buf.0 = String::from("hello\n world\nsecond line\nthird line\n");
+            **buf = String::from("hello\n world\nsecond line\nthird line\n");
         }
 
         world.run_system_once(produce_layouts::<String>).unwrap();
@@ -1166,6 +1237,7 @@ mod tests {
                 shape_settings: &ShapeSettings::default(),
                 buffer_lines: VIEWPORT_BUFFER_LINES,
                 preedit: None,
+                row_cache: None,
             },
             &mut metrics,
             &test_computed(),
@@ -1229,6 +1301,7 @@ mod tests {
                     byte_in_line: 1,
                     text: "XY",
                 }),
+                row_cache: None,
             },
             &mut metrics,
             &test_computed(),
@@ -1386,6 +1459,7 @@ mod tests {
                 shape_settings: &ShapeSettings::default(),
                 buffer_lines: VIEWPORT_BUFFER_LINES,
                 preedit: None,
+                row_cache: None,
             },
             &mut metrics,
             &ComputedNode {
@@ -1450,5 +1524,102 @@ mod tests {
         assert!(nan.lines.is_empty());
         let inf = build_with(&text, 0.0, f32::INFINITY, Vec2::new(800.0, 600.0));
         assert!(inf.lines.is_empty());
+    }
+
+    #[test]
+    fn line_row_cache_reuses_estimates_until_an_input_changes() {
+        let calls = core::cell::Cell::new(0);
+        let collect = || {
+            calls.set(calls.get() + 1);
+            Vec::new()
+        };
+        let key = LineRowKey {
+            content: Tick::new(1),
+            styles: None,
+            hidden: None,
+        };
+        let wrapped = ApproxWrapBudget::Wrapped {
+            first_chars: 10,
+            cont_chars: 10,
+        };
+        let mut cache = LineRowCache::default();
+        cache.get_or_collect(key, wrapped, collect);
+        cache.get_or_collect(key, wrapped, collect);
+        assert_eq!(calls.get(), 1, "same inputs reuse the estimates");
+        cache.get_or_collect(
+            LineRowKey {
+                content: Tick::new(2),
+                ..key
+            },
+            wrapped,
+            collect,
+        );
+        assert_eq!(calls.get(), 2, "content change recomputes");
+        cache.get_or_collect(
+            LineRowKey {
+                content: Tick::new(2),
+                styles: Some(Tick::new(2)),
+                hidden: None,
+            },
+            wrapped,
+            collect,
+        );
+        assert_eq!(calls.get(), 3, "styles change recomputes");
+        cache.get_or_collect(
+            LineRowKey {
+                content: Tick::new(2),
+                styles: Some(Tick::new(2)),
+                hidden: None,
+            },
+            ApproxWrapBudget::Unwrapped,
+            collect,
+        );
+        assert_eq!(calls.get(), 4, "wrap budget change recomputes");
+    }
+
+    #[test]
+    fn cached_row_estimates_give_the_same_wrapped_layout() {
+        let text = "alpha beta gamma delta epsilon zeta eta theta iota kappa\n".repeat(40);
+        let font = test_font();
+        let mut cache = LineRowCache::default();
+        let key = LineRowKey {
+            content: Tick::new(1),
+            styles: None,
+            hidden: None,
+        };
+        for scroll_y in [0.0, 300.0, 900.0] {
+            let build = |row_cache| {
+                build_display_layout_with_env(
+                    &text,
+                    LayoutInputs {
+                        scroll_y,
+                        font_px: 14.0,
+                        line_height: test_line_height(),
+                        char_width: test_mono().resolve(0.0),
+                        wrap: TextWrap {
+                            width: Some(120.0),
+                            indent_px: 0.0,
+                        },
+                        linebreak: LineBreak::WordBoundary,
+                        default_fg: Color::WHITE,
+                        font_source: &font.font,
+                        shape_settings: &ShapeSettings::default(),
+                        buffer_lines: VIEWPORT_BUFFER_LINES,
+                        preedit: None,
+                        row_cache,
+                    },
+                    &mut ContentMetrics::default(),
+                    &test_computed(),
+                    None,
+                    None,
+                    None,
+                )
+            };
+            let cached = build(Some((&mut cache, key)));
+            let plain = build(None);
+            assert_eq!(cached.total_display_rows, plain.total_display_rows);
+            assert_eq!(cached.visible_rows, plain.visible_rows);
+            assert_eq!(cached.lines.len(), plain.lines.len());
+        }
     }
 }

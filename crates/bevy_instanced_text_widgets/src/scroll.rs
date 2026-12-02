@@ -192,7 +192,7 @@ pub(crate) fn scroll_caret_into_view<T: TextContent>(
         let caret_width = settings.map_or(CursorSettings::default().width, |s| s.width);
         let mut target = scroll.0;
         let outcome = reveal_caret(
-            &**content,
+            content,
             selection.selections.primary().head_offset(),
             preedit,
             layout,
@@ -347,12 +347,12 @@ pub(crate) fn autoscroll_selection_drag<T: TextContent>(
             text_layout,
             rem,
         );
-        let char_pos = local_pos_to_char_offset(clamped, &**content, Some(layout), hit);
+        let char_pos = local_pos_to_char_offset(clamped, content, Some(layout), hit);
         extend_drag_selection(
             sel,
             cursor,
             blink.zip(settings),
-            &**content,
+            content,
             anchor_offset,
             mode,
             char_pos,
