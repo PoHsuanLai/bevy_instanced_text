@@ -4,6 +4,7 @@
 //! Bevy 0.20's shared `TextPlugin` resources (`TextPipeline`, `FontAtlasSet`,
 //! `FontCx`, `LayoutCx`, `ScaleCx`).
 
+use crate::view::font::sanitize_font_px;
 use bevy::asset::RenderAssetUsages;
 use bevy::asset::{AssetEvent, AssetId};
 use bevy::ecs::system::SystemParam;
@@ -206,6 +207,8 @@ pub enum InvalidRasterScaleError {
 pub enum ShapeLineError {
     #[error("referenced font handle has not finished loading into FontCx")]
     FontNotLoaded,
+    #[error("font size {0} is not a positive finite number")]
+    InvalidFontSize(f32),
     #[error("Bevy TextPipeline failed: {0}")]
     Pipeline(#[from] TextError),
     #[error("atlas image {0:?} missing from Assets<Image>")]
@@ -643,12 +646,14 @@ mod shaping {
                 env,
             ) {
                 Ok(shape) => shape,
-                Err(ShapeLineError::FontNotLoaded) => Arc::new(LineShape {
-                    decoration: None,
-                    glyphs: Vec::new(),
-                    width: 0.0,
-                    font_size,
-                }),
+                Err(ShapeLineError::FontNotLoaded | ShapeLineError::InvalidFontSize(_)) => {
+                    Arc::new(LineShape {
+                        decoration: None,
+                        glyphs: Vec::new(),
+                        width: 0.0,
+                        font_size,
+                    })
+                }
                 Err(err) => {
                     warn!("shape_line_with_source failed: {err}");
                     Arc::new(LineShape {
@@ -672,6 +677,8 @@ mod shaping {
             settings: &ShapeSettings,
             env: &mut TextPipelineEnv<'_>,
         ) -> Result<Arc<LineShape>, ShapeLineError> {
+            let font_size =
+                sanitize_font_px(font_size).ok_or(ShapeLineError::InvalidFontSize(font_size))?;
             let lookup = ShapeCacheKeyRef {
                 text,
                 font_size: FloatOrd(font_size),
@@ -1372,5 +1379,35 @@ mod tests {
                 .unwrap_err()
         };
         assert!(matches!(err, ShapeLineError::FontNotLoaded));
+    }
+
+
+    fn font_size_env() -> (HeadlessTextEnv, bevy::prelude::Handle<bevy::text::Font>) {
+        let mut env = HeadlessTextEnv::new();
+        let bytes = include_bytes!("../../../examples/assets/fonts/FiraMono-Regular.ttf");
+        let handle = env.add_font(bytes.to_vec());
+        (env, handle)
+    }
+
+    #[test]
+    fn non_finite_and_non_positive_font_sizes_shape_to_nothing() {
+        let (mut env, handle) = font_size_env();
+        for size in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 0.0, -4.0] {
+            let shape = env.shape_line("abc", size, &handle);
+            assert!(shape.glyphs.is_empty(), "size {size}");
+            assert_eq!(shape.width, 0.0);
+        }
+    }
+
+    #[test]
+    fn huge_font_sizes_are_clamped() {
+        let (mut env, handle) = font_size_env();
+        let capped = env.shape_line("ab", crate::view::font::MAX_FONT_SIZE_PX, &handle);
+        for size in [1.0e5, 1.0e6, f32::MAX] {
+            let shape = env.shape_line("ab", size, &handle);
+            assert_eq!(shape.glyphs.len(), 2, "size {size}");
+            assert_eq!(shape.font_size, crate::view::font::MAX_FONT_SIZE_PX);
+            assert_eq!(shape.width, capped.width);
+        }
     }
 }

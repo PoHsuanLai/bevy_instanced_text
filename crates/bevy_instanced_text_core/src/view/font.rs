@@ -12,6 +12,20 @@ use bevy::text::{FontSize, RemSize};
 /// Default baseline-offset ratio (~32% of font size) matching typographic layout defaults.
 pub const DEFAULT_BASELINE_OFFSET_RATIO: f32 = 0.32;
 
+/// Largest font size, in logical pixels, that is shaped and rasterised. Larger
+/// sizes are clamped to it; Bevy itself only warns above this size, but
+/// rasterising far beyond it panics in the glyph rasteriser or exceeds any
+/// texture limit.
+pub const MAX_FONT_SIZE_PX: f32 = 1000.0;
+
+/// Validate a resolved font size: `None` when it is NaN, infinite or not
+/// positive (nothing is drawn, like Bevy for sizes `<= 0`), otherwise the size
+/// clamped to [`MAX_FONT_SIZE_PX`].
+#[inline]
+pub fn sanitize_font_px(font_px: f32) -> Option<f32> {
+    (font_px.is_finite() && font_px > 0.0).then(|| font_px.min(MAX_FONT_SIZE_PX))
+}
+
 /// Faux-bold synthesis strategy when no bold font face is loaded.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 #[reflect(Default, Debug, PartialEq)]

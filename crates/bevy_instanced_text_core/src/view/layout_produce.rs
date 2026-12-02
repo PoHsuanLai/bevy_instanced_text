@@ -16,6 +16,7 @@ use core::ops::Range;
 use super::display_layout::{DisplayLayout, TAB_WIDTH_CELLS};
 use super::font::{
     DEFAULT_BASELINE_OFFSET_RATIO, MonoCellWidth, font_size_px_with, resolve_line_height_with,
+    sanitize_font_px,
 };
 use super::glyph::{
     BufferLine, DisplayRow, LayoutRow, LineShape, RowByte, ShapedGlyph, SourceByte, StyledRun,
@@ -481,6 +482,11 @@ pub(crate) fn build_display_layout_with_env(
         width: wrap_width,
         indent_px: wrap_indent_px,
     } = wrap;
+    let valid_font_px = sanitize_font_px(font_px);
+    let font_px = valid_font_px.unwrap_or(0.0);
+    if valid_font_px.is_none() {
+        shaper = None;
+    }
     let baseline_offset = font_px * DEFAULT_BASELINE_OFFSET_RATIO;
     let total_buffer_lines = buffer.line_count();
 
