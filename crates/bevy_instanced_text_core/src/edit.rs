@@ -1268,12 +1268,13 @@ mod tests {
     }
 
     #[test]
-    fn insert_and_paste_normalize_carriage_returns() {
+    fn insert_and_commit_normalize_carriage_returns() {
         let mut f = Fixture::new("", 0);
         f.apply(TextEdit::Insert("a\r\nb\rc".into()));
         assert_eq!(f.text, "a\nb\nc");
-        f.clipboard.set_text("x\r\ny").unwrap();
-        f.apply(TextEdit::Paste);
+        f.apply(TextEdit::ImeCommit {
+            value: "x\r\ny".into(),
+        });
         assert_eq!(f.text, "a\nb\ncx\ny");
     }
 

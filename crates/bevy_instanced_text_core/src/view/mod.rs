@@ -14,7 +14,10 @@ pub mod text_style;
 
 pub use anchor::{AnchorPoint, AnchorPrecision, BufferAnchorParam, LineColumn};
 pub use bevy::text::TextColor;
-pub use display_layout::{DisplayLayout, TAB_WIDTH_CELLS, line_x_at_byte};
+pub use display_layout::{
+    DisplayLayout, TAB_WIDTH_CELLS, expand_tabs, line_width, line_x_at_byte, next_tab_stop,
+    tab_expanded_columns, tab_stop_px,
+};
 pub use font::{
     BoldSynthesis, FontSizePx, FontSynthesis, ItalicSynthesis, MonoCellWidth, MonoFontFaces,
     RowBandMetrics, font_size_px, font_size_px_with, resolve_line_height, resolve_line_height_with,

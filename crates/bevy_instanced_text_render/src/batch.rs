@@ -31,7 +31,8 @@ use bevy_instanced_text_core::view::DisplayRow;
 use bevy_instanced_text_core::view::{
     BoldSynthesis, CornerRadii, DecorationMetrics, DisplayLayout, FontSynthesis, ItalicSynthesis,
     LayoutRow, LineShape, RowByte, RowRect, RowSpanX, RowVertical, ShapedGlyph, StyledRun,
-    TextDecoration, TextStyle, line_x_at_byte, row_band_metrics, shaping_text,
+    TextDecoration, TextStyle, expand_tabs, line_width, line_x_at_byte, row_band_metrics,
+    shaping_text, tab_stop_px,
 };
 
 /// Resolved font faces for one render call.
@@ -406,10 +407,7 @@ pub fn build_layout_glyph_batches(
     for line in layout.lines.iter() {
         let line_height = line.line_height.unwrap_or(default_line_height);
         let base_y = line.y_top + line_height * 0.5 + baseline_offset;
-        let line_width = line
-            .shape
-            .as_ref()
-            .map_or(line.text.len() as f32 * char_width, |s| s.width);
+        let line_width = line_width(line, char_width);
         let justify_offset = match ctx.justify {
             bevy::text::Justify::Left
             | bevy::text::Justify::Start
@@ -543,6 +541,7 @@ pub fn build_layout_glyph_batches(
                 face,
                 seg_x_start,
                 seg_font_size,
+                tab_px: tab_stop_px(char_width),
             };
 
             let decor = resolve_run_decor(&run.style, view);
@@ -780,6 +779,7 @@ struct RunPaint<'a> {
     face: RunFace,
     seg_x_start: f32,
     seg_font_size: f32,
+    tab_px: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -807,7 +807,7 @@ fn emit_unshaped_run_glyphs(
         return;
     };
     let shape_text = shaping_text(slice);
-    let shape = atlas.shape_line_with_source(
+    let shaped = atlas.shape_line_with_source(
         &shape_text,
         paint.seg_font_size,
         &paint.face.source,
@@ -815,6 +815,7 @@ fn emit_unshaped_run_glyphs(
         &paint.face.settings,
         env,
     );
+    let shape = expand_tabs(&shaped, &shape_text, paint.seg_x_start, paint.tab_px);
     for g in &shape.glyphs {
         push_glyph(
             g.atlas_entry.info,

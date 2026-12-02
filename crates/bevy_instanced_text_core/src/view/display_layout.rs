@@ -4,10 +4,89 @@ use bevy::platform::sync::Arc;
 use bevy::prelude::*;
 use core::ops::Range;
 
-use super::glyph::{BufferLine, DisplayRow, LayoutRow, RowByte, SourceByte, trim_line_end};
+use super::glyph::{
+    BufferLine, DisplayRow, LayoutRow, LineShape, RowByte, SourceByte, trim_line_end,
+};
 
-/// Tab stop width in monospace cells used by unshaped fallback and measure paths.
+/// Tab stop interval in monospace cells. A tab advances to the next multiple of
+/// this many cells, both when painted (see [`expand_tabs`]) and in the
+/// unshaped fallback, hit-testing and measurement paths.
 pub const TAB_WIDTH_CELLS: usize = 4;
+
+/// Pixel interval between tab stops for a cell pitch of `char_width`.
+#[inline]
+pub fn tab_stop_px(char_width: f32) -> f32 {
+    char_width * TAB_WIDTH_CELLS as f32
+}
+
+/// The first tab stop strictly after `x`, for stops every `tab_px`.
+#[inline]
+pub fn next_tab_stop(x: f32, tab_px: f32) -> f32 {
+    if tab_px <= 0.0 || !tab_px.is_finite() {
+        return x;
+    }
+    ((x / tab_px + 1e-4).floor() + 1.0) * tab_px
+}
+
+/// Display columns `text` occupies when each tab advances to the next tab stop.
+pub fn tab_expanded_columns(text: &str) -> usize {
+    text.chars().fold(0, |col, c| {
+        if c == '\t' {
+            col + TAB_WIDTH_CELLS - col % TAB_WIDTH_CELLS
+        } else {
+            col + 1
+        }
+    })
+}
+
+/// Widen every tab glyph of a shaped line so it ends on a tab stop. Fonts
+/// shape a tab as one ordinary cell; this shifts the glyphs after each tab
+/// and grows the line width, leaving byte offsets untouched.
+///
+/// `text` must be the string that was shaped (same byte offsets) and
+/// `origin_x` the line-local x at which the shape starts, since stops are
+/// measured from the start of the row. Returns `shape` unchanged when `text`
+/// has no tab.
+pub fn expand_tabs(
+    shape: &Arc<LineShape>,
+    text: &str,
+    origin_x: f32,
+    tab_px: f32,
+) -> Arc<LineShape> {
+    if !text.contains('\t') || tab_px <= 0.0 || !tab_px.is_finite() {
+        return Arc::clone(shape);
+    }
+    let mut out = (**shape).clone();
+    let mut shift = 0.0_f32;
+    let mut last_tab_byte = None;
+    for i in 0..out.glyphs.len() {
+        let original_x = shape.glyphs[i].x;
+        out.glyphs[i].x = original_x + shift;
+        let byte = shape.glyphs[i].byte_index;
+        if text.as_bytes().get(byte.0) != Some(&b'\t') || last_tab_byte == Some(byte) {
+            continue;
+        }
+        last_tab_byte = Some(byte);
+        let next_x = shape
+            .glyphs
+            .get(i + 1..)
+            .and_then(|rest| rest.iter().find(|g| g.byte_index != byte))
+            .map_or(shape.width, |g| g.x);
+        let start = origin_x + out.glyphs[i].x;
+        let advance = next_tab_stop(start, tab_px) - start;
+        shift += advance - (next_x - original_x);
+    }
+    out.width = shape.width + shift;
+    Arc::new(out)
+}
+
+/// Width of a row: its shape's advance, or the unshaped estimate.
+pub fn line_width(line: &LayoutRow, char_width: f32) -> f32 {
+    line.shape.as_ref().map_or_else(
+        || line_x_at_byte(line, RowByte(line.text.len()), char_width),
+        |s| s.width,
+    )
+}
 
 /// Per-entity rendering snapshot. Inserted and updated by
 /// [`crate::view::layout_produce::produce_layouts`]; read-only for the renderer.
@@ -226,10 +305,11 @@ pub fn line_x_at_byte(line: &LayoutRow, byte: RowByte, char_width_fallback: f32)
         .find(|&i| line.text.is_char_boundary(i))
         .unwrap_or(0);
     let prefix = &line.text[..safe];
+    let tab_px = tab_stop_px(char_width_fallback);
     let mut x = 0.0;
     for ch in prefix.chars() {
         if ch == '\t' {
-            x += char_width_fallback * TAB_WIDTH_CELLS as f32;
+            x = next_tab_stop(x, tab_px);
         } else if ch != '\n' && ch != '\r' {
             x += char_width_fallback;
         }
@@ -276,22 +356,23 @@ pub(crate) fn line_byte_at_x(line: &LayoutRow, x: f32, char_width_fallback: f32)
     if char_width_fallback <= 0.0 || x <= 0.0 {
         return RowByte::ZERO;
     }
+    let tab_px = tab_stop_px(char_width_fallback);
     let mut byte = 0;
     let mut current_x = 0.0;
     for ch in line.text.chars() {
         if ch == '\n' || ch == '\r' {
             break;
         }
-        let adv = if ch == '\t' {
-            char_width_fallback * TAB_WIDTH_CELLS as f32
+        let next_x = if ch == '\t' {
+            next_tab_stop(current_x, tab_px)
         } else {
-            char_width_fallback
+            current_x + char_width_fallback
         };
-        let mid = current_x + adv * 0.5;
+        let mid = (current_x + next_x) * 0.5;
         if x < mid {
             return RowByte(byte);
         }
-        current_x += adv;
+        current_x = next_x;
         byte += ch.len_utf8();
     }
     RowByte(byte)
@@ -435,5 +516,79 @@ mod tests {
         let layout = two_glyph_layout("ab\r\n");
         let (_, byte) = layout.buffer_to_display(0u32, SourceByte(3)).unwrap();
         assert_eq!(byte, SourceByte(2));
+    }
+
+    fn plain_row(text: &str) -> LayoutRow {
+        LayoutRow {
+            display_row: DisplayRow(0),
+            buffer_row: BufferLine(0),
+            buffer_byte_offset: SourceByte::ZERO,
+            is_wrap_continuation: false,
+            y_top: 0.0,
+            x_offset: 0.0,
+            text: text.to_string(),
+            runs: Vec::new(),
+            line_bg: None,
+            line_height: None,
+            shape: None,
+            virtual_byte_ranges: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn unshaped_tabs_advance_to_tab_stops() {
+        let row = plain_row("a\tb\tc");
+        // 10px cells: "a" ends at 10, the tab runs to the stop at 40, "b" to 50,
+        // the next tab to 80.
+        assert_eq!(line_x_at_byte(&row, RowByte(2), 10.0), 40.0);
+        assert_eq!(line_x_at_byte(&row, RowByte(3), 10.0), 50.0);
+        assert_eq!(line_x_at_byte(&row, RowByte(4), 10.0), 80.0);
+        assert_eq!(line_width(&row, 10.0), 90.0);
+        assert_eq!(line_byte_at_x(&row, 35.0, 10.0), RowByte(2));
+        assert_eq!(line_byte_at_x(&row, 20.0, 10.0), RowByte(1));
+        assert_eq!(tab_expanded_columns("a\tb\tc"), 9);
+    }
+
+    #[test]
+    fn expand_tabs_widens_shaped_tabs_and_shifts_following_glyphs() {
+        use crate::atlas::{GlyphAtlasEntry, GlyphInfo, UvRect};
+        use crate::view::glyph::ShapedGlyph;
+        let entry = GlyphAtlasEntry {
+            texture: bevy::asset::AssetId::default(),
+            info: GlyphInfo {
+                uv: UvRect::default(),
+                size: Vec2::ZERO,
+                offset: Vec2::ZERO,
+                is_alpha_mask: true,
+            },
+        };
+        let glyph = |x: f32, byte: usize| ShapedGlyph {
+            x,
+            byte_index: RowByte(byte),
+            atlas_entry: entry,
+        };
+        let shape = Arc::new(LineShape {
+            decoration: None,
+            glyphs: vec![glyph(0.0, 0), glyph(10.0, 1), glyph(20.0, 2)],
+            width: 30.0,
+            font_size: 16.0,
+        });
+        let out = expand_tabs(&shape, "a\tb", 0.0, tab_stop_px(10.0));
+        let xs: Vec<f32> = out.glyphs.iter().map(|g| g.x).collect();
+        assert_eq!(xs, vec![0.0, 10.0, 40.0]);
+        assert_eq!(out.width, 50.0);
+        assert!(Arc::ptr_eq(&shape, &expand_tabs(&shape, "abc", 0.0, 40.0)));
+
+        let mut row = plain_row("a\tb");
+        row.shape = Some(out);
+        let layout = DisplayLayout {
+            lines: Arc::new(vec![row]),
+            visible_rows: 0..1,
+            total_display_rows: 1,
+            char_width: 10.0,
+            ..default()
+        };
+        assert_eq!(layout.x_at_byte(0u32, SourceByte(2)), Some(40.0));
+        assert_eq!(layout.byte_at_x(0u32, 38.0), Some(SourceByte(2)));
     }
 }

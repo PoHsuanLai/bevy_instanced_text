@@ -13,14 +13,14 @@ use bevy::text::{LineBreak, TextLayout};
 use bevy::ui::{ComputedNode, ComputedUiRenderTargetInfo, ScrollPosition};
 use core::ops::Range;
 
-use super::display_layout::{DisplayLayout, TAB_WIDTH_CELLS};
+use super::display_layout::{DisplayLayout, expand_tabs, tab_expanded_columns, tab_stop_px};
 use super::font::{
     DEFAULT_BASELINE_OFFSET_RATIO, MonoCellWidth, font_size_px_with, resolve_line_height_with,
     sanitize_font_px,
 };
 use super::glyph::{
     BufferLine, DisplayRow, LayoutRow, LineShape, RowByte, ShapedGlyph, SourceByte, StyledRun,
-    shaping_text,
+    shaping_text, trim_line_end,
 };
 use super::measurement::LayoutTuning;
 use super::text::{ContentMetrics, InstancedText, TextContent};
@@ -142,9 +142,7 @@ fn collect_approx_line_rows(
                 continue;
             }
             let cells = if wrap_budget.is_wrapped() {
-                line.chars()
-                    .map(|c| if c == '\t' { TAB_WIDTH_CELLS } else { 1 })
-                    .sum()
+                tab_expanded_columns(trim_line_end(line))
             } else {
                 0
             };
@@ -606,13 +604,19 @@ pub(crate) fn build_display_layout_with_env(
         let shape: Option<Arc<LineShape>> = if let Some((ref mut atlas, ref mut env)) = shaper {
             let _shape_span = bevy::prelude::info_span!("shape_line").entered();
             let shape_text = shaping_text(&render_text);
-            Some(atlas.shape_line_with_source(
+            let shaped = atlas.shape_line_with_source(
                 &shape_text,
                 font_px,
                 font_source,
                 FontStyleFlags::default(),
                 shape_settings,
                 env,
+            );
+            Some(expand_tabs(
+                &shaped,
+                &shape_text,
+                0.0,
+                tab_stop_px(char_width),
             ))
         } else {
             None

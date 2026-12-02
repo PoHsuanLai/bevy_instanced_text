@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 use bevy::text::Justify;
 use bevy_instanced_text_core::{
-    CharOffset, DisplayLayout, LayoutRow, MonoCellWidth, SourceByte, TextContent,
+    CharOffset, DisplayLayout, LayoutRow, MonoCellWidth, SourceByte, TextContent, line_width,
 };
 
 /// Geometry inputs required to map node-local coordinates to a [`CharOffset`].
@@ -41,10 +41,7 @@ pub(crate) fn row_justify_offset(
     layout: &DisplayLayout,
     metrics: &HitTestMetrics,
 ) -> f32 {
-    let line_width = row
-        .shape
-        .as_ref()
-        .map_or(row.text.len() as f32 * layout.char_width, |s| s.width);
+    let line_width = line_width(row, layout.char_width);
     justify_offset(metrics.justify, metrics.content_width, line_width)
 }
 
@@ -250,22 +247,16 @@ mod tests {
             row(0, "abcd\n", 0.0, None),
             row(1, "abcd", 20.0, None),
         ]);
-        // Row 0 is 50px wide (the newline is a cell of the text length) inside a
-        // 100px box; the renderer shifts it by 25 (Center) / 50 (Right).
-        for (justify, shift) in [(Justify::Center, 25.0), (Justify::Right, 50.0)] {
+        // Both rows are 40px wide (the line terminator takes no space) inside a
+        // 100px box; the renderer shifts them by 30 (Center) / 60 (Right).
+        for (justify, shift) in [(Justify::Center, 30.0), (Justify::Right, 60.0)] {
             let m = metrics(justify, 100.0);
-            // Row 1 is 40px wide: shift 30 / 60.
-            let shift1 = if justify == Justify::Center {
-                30.0
-            } else {
-                60.0
-            };
             let at = |x: f32, y: f32| {
                 local_pos_to_char_offset(Vec2::new(x, y), &content, Some(&layout), m)
             };
             assert_eq!(at(shift + 20.0, 5.0), CharOffset(2), "{justify:?} row 0");
             assert_eq!(
-                at(shift1 + 20.0, 25.0),
+                at(shift + 20.0, 25.0),
                 CharOffset(5 + 2),
                 "{justify:?} row 1"
             );
@@ -309,5 +300,36 @@ mod tests {
         assert_eq!(pos, Vec2::new(80.0, 60.0));
         let back = local_pos_to_char_offset(pos - Vec2::new(0.0, 5.0), &content, Some(&layout), m);
         assert_eq!(back, CharOffset(5));
+    }
+
+    #[test]
+    fn justify_offset_counts_chars_not_bytes_for_unshaped_rows() {
+        let row = LayoutRow {
+            display_row: DisplayRow(0),
+            buffer_row: BufferLine(0),
+            buffer_byte_offset: SourceByte::ZERO,
+            is_wrap_continuation: false,
+            y_top: 0.0,
+            x_offset: 0.0,
+            text: "ééé".to_string(),
+            runs: Vec::new(),
+            line_bg: None,
+            line_height: None,
+            shape: None,
+            virtual_byte_ranges: Vec::new(),
+        };
+        let layout = DisplayLayout {
+            char_width: 10.0,
+            ..Default::default()
+        };
+        let metrics = HitTestMetrics {
+            text_area_origin: Vec2::ZERO,
+            scroll: Vec2::ZERO,
+            line_height: 20.0,
+            cell_width: MonoCellWidth { px: 10.0 },
+            justify: Justify::Right,
+            content_width: 100.0,
+        };
+        assert_eq!(row_justify_offset(&row, &layout, &metrics), 70.0);
     }
 }

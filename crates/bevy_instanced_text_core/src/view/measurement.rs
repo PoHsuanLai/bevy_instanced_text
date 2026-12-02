@@ -11,7 +11,7 @@ use bevy::ui::{
     AvailableSpace, ComputedUiRenderTargetInfo, ContentSize, Measure, MeasureArgs, NodeMeasure,
 };
 
-use super::display_layout::TAB_WIDTH_CELLS;
+use super::display_layout::tab_expanded_columns;
 use super::font::{MonoCellWidth, resolve_line_height_with};
 use super::glyph::{BufferLine, trim_line_end};
 use super::text::{InstancedText, TextContent};
@@ -135,10 +135,7 @@ struct IntrinsicWidths {
 }
 
 fn line_display_cells(trimmed: &str) -> usize {
-    trimmed
-        .chars()
-        .map(|c| if c == '\t' { TAB_WIDTH_CELLS } else { 1 })
-        .sum()
+    tab_expanded_columns(trimmed)
 }
 
 fn intrinsic_widths<T: TextContent>(
