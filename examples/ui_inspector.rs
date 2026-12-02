@@ -215,7 +215,6 @@ fn setup_ui(mut commands: Commands, asset_server: Res<AssetServer>, mut log: Res
                     SelectionHighlight::default(),
                     selection_style(),
                     TextFont::from_font_size(font_size).with_font(font.clone()),
-                    MonoCellWidth::from_font_size(font_size),
                     TextColor(Color::srgb(0.82, 0.82, 0.82)),
                     BackgroundColor(Color::srgb(0.11, 0.11, 0.11)),
                     Node {
@@ -248,7 +247,6 @@ fn setup_ui(mut commands: Commands, asset_server: Res<AssetServer>, mut log: Res
                     SelectionHighlight::default(),
                     selection_style(),
                     TextFont::from_font_size(font_size).with_font(font.clone()),
-                    MonoCellWidth::from_font_size(font_size),
                     TextColor(Color::srgb(0.6, 0.7, 0.6)),
                     BackgroundColor(Color::srgb(0.09, 0.11, 0.09)),
                     Node {

@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 use bevy::text::Justify;
 use bevy_instanced_text_core::{
-    CharOffset, DisplayLayout, LayoutRow, MonoCellWidth, SourceByte, TextContent, line_width,
+    CharOffset, DisplayLayout, LayoutRow, SourceByte, TextContent, line_width,
 };
 
 /// Geometry inputs required to map node-local coordinates to a [`CharOffset`].
@@ -16,7 +16,7 @@ pub struct HitTestMetrics {
     /// Single row height in logical px.
     pub line_height: f32,
     /// Monospace cell advance width (used as fallback when a row isn't shaped).
-    pub cell_width: MonoCellWidth,
+    pub cell_width: f32,
     /// The view's `TextLayout::justify`.
     pub justify: Justify,
     /// Width of the content box (node width minus insets, logical px) that
@@ -104,8 +104,8 @@ pub fn local_pos_to_char_offset<T: TextContent>(
 
     let fallback_line = display_row.min(line_count.saturating_sub(1));
     let line_start_char = content.line_to_char(fallback_line);
-    let col = if metrics.cell_width.px > 0.0 {
-        (relative.x / metrics.cell_width.px).max(0.0) as usize
+    let col = if metrics.cell_width > 0.0 {
+        (relative.x / metrics.cell_width).max(0.0) as usize
     } else {
         0
     };
@@ -150,7 +150,7 @@ mod tests {
     #[test]
     fn local_pos_handles_stale_layout_utf8_and_horizontal_scroll() {
         let content = String::from("▶ alpha\n");
-        let mono = MonoCellWidth { px: 10.0 };
+        let mono = 10.0;
         let pos = local_pos_to_char_offset(
             Vec2::new(20.0, 5.0),
             &content,
@@ -223,7 +223,7 @@ mod tests {
             text_area_origin: Vec2::ZERO,
             scroll: Vec2::ZERO,
             line_height: 20.0,
-            cell_width: MonoCellWidth { px: 10.0 },
+            cell_width: 10.0,
             justify,
             content_width,
         }
@@ -326,7 +326,7 @@ mod tests {
             text_area_origin: Vec2::ZERO,
             scroll: Vec2::ZERO,
             line_height: 20.0,
-            cell_width: MonoCellWidth { px: 10.0 },
+            cell_width: 10.0,
             justify: Justify::Right,
             content_width: 100.0,
         };

@@ -14,7 +14,7 @@
 - Grapheme clusters longer than 64 characters move and delete as one unit.
 - `CharOffset` arithmetic saturates instead of underflowing.
 - Justified rows without a shape measure characters rather than bytes.
-- `MonoCellWidth` follows the view's font size unless set explicitly (`AutoCellWidth`).
+- `MonoCellWidth` is now an enum like `LineHeight` (`Px` or `RelativeToFont`, default `RelativeToFont(0.6)`), so the cell pitch follows the view's font size without a sync system.
 
 ### Known limitations
 

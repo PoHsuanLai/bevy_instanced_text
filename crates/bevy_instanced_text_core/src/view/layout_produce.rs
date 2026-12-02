@@ -376,7 +376,12 @@ pub fn produce_layouts<T: TextContent>(
                 scroll_y: row.scroll.y,
                 font_px,
                 line_height,
-                char_width: row.mono.px,
+                char_width: row.mono.pitch_for_view(
+                    row.font,
+                    row.letter_spacing,
+                    viewport_logical,
+                    env.rem_size,
+                ),
                 wrap,
                 linebreak,
                 default_fg: row.text_color.0,
@@ -965,7 +970,7 @@ mod tests {
     }
 
     fn test_mono() -> MonoCellWidth {
-        MonoCellWidth { px: 8.0 }
+        MonoCellWidth::Px(8.0)
     }
 
     fn test_line_height() -> f32 {
@@ -989,7 +994,7 @@ mod tests {
                 scroll_y: 0.0,
                 font_px: 14.0,
                 line_height: test_line_height(),
-                char_width: test_mono().px,
+                char_width: test_mono().resolve(0.0),
                 wrap: TextWrap::default(),
                 linebreak: LineBreak::WordBoundary,
                 default_fg: Color::WHITE,
@@ -1124,7 +1129,7 @@ mod tests {
                 scroll_y: 0.0,
                 font_px: 14.0,
                 line_height: test_line_height(),
-                char_width: test_mono().px,
+                char_width: test_mono().resolve(0.0),
                 wrap: TextWrap::default(),
                 linebreak: LineBreak::WordBoundary,
                 default_fg: Color::WHITE,
@@ -1293,7 +1298,7 @@ mod tests {
                 scroll_y,
                 font_px: 14.0,
                 line_height,
-                char_width: test_mono().px,
+                char_width: test_mono().resolve(0.0),
                 wrap: TextWrap::default(),
                 linebreak: LineBreak::WordBoundary,
                 default_fg: Color::WHITE,

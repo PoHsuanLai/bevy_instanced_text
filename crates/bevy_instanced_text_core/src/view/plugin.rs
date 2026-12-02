@@ -6,7 +6,7 @@ use core::marker::PhantomData;
 use bevy::prelude::*;
 use bevy::ui::UiSystems;
 
-use super::font::{AutoCellWidth, MonoCellWidth, MonoFontFaces, sync_auto_cell_width};
+use super::font::{MonoCellWidth, MonoFontFaces};
 use super::layout_produce::{TextLayoutSystems, produce_layouts};
 use super::measurement::{LayoutTuning, measure_text_buffer};
 use super::overlay::{RowRect, RowSpanX, RowVertical, TextOverlays, TextUnderlays};
@@ -52,7 +52,6 @@ impl Plugin for InstancedTextPlugin {
         app.register_type::<LayoutTuning>()
             .register_type::<MonoFontFaces>()
             .register_type::<MonoCellWidth>()
-            .register_type::<AutoCellWidth>()
             .register_type::<RowRect>()
             .register_type::<RowSpanX>()
             .register_type::<RowVertical>()
@@ -62,8 +61,7 @@ impl Plugin for InstancedTextPlugin {
             .register_type::<TextOverlays>()
             .register_type::<ContentMetrics>();
 
-        app.init_resource::<bevy::text::RemSize>()
-            .add_systems(PostUpdate, sync_auto_cell_width.before(UiSystems::Content));
+        app.init_resource::<bevy::text::RemSize>();
 
         if !app.is_plugin_added::<TextContentPlugin<String>>() {
             app.add_plugins(TextContentPlugin::<String>::default());

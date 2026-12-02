@@ -204,6 +204,7 @@ pub(crate) struct MeasureQuery<T: TextContent> {
     line_height: &'static bevy::text::LineHeight,
     font: &'static TextFont,
     mono: &'static MonoCellWidth,
+    letter_spacing: Option<&'static bevy::text::LetterSpacing>,
     wrap: Option<&'static TextWrap>,
     text_layout: Option<&'static TextLayout>,
     hidden: Option<&'static HiddenLines>,
@@ -215,6 +216,7 @@ type MeasureChanged<T> = Or<(
     Changed<bevy::text::LineHeight>,
     Changed<TextFont>,
     Changed<MonoCellWidth>,
+    Changed<bevy::text::LetterSpacing>,
     Changed<TextWrap>,
     Changed<TextLayout>,
     Changed<HiddenLines>,
@@ -253,13 +255,16 @@ pub(crate) fn measure_text_buffer<T: TextContent>(
             .unwrap_or(Vec2::new(1280.0, 720.0));
         let lh =
             resolve_line_height_with(*row.line_height, row.font.font_size, viewport_logical, rem);
+        let cell_px = row
+            .mono
+            .pitch_for_view(row.font, row.letter_spacing, viewport_logical, rem);
         let text_wrap = row.wrap.copied().unwrap_or_default();
         let wrap_enabled = row
             .text_layout
             .is_none_or(|tl| !matches!(tl.linebreak, LineBreak::NoWrap));
         const EXACT_CELLS_LINE_THRESHOLD: usize = 8192;
         let collect_cells = wrap_enabled && row.buffer.line_count() <= EXACT_CELLS_LINE_THRESHOLD;
-        let widths = intrinsic_widths(&**row.buffer, row.mono.px, row.hidden, collect_cells);
+        let widths = intrinsic_widths(&**row.buffer, cell_px, row.hidden, collect_cells);
         let wrap = if !wrap_enabled {
             MeasureWrapMode::Disabled
         } else if let Some(line_cells) = widths.line_cells {
@@ -282,7 +287,7 @@ pub(crate) fn measure_text_buffer<T: TextContent>(
                 max_content_width: widths.max_content_width,
                 min_content_width: widths.min_content_width,
                 line_height: lh,
-                cell_px: row.mono.px,
+                cell_px,
                 wrap,
             })));
     };

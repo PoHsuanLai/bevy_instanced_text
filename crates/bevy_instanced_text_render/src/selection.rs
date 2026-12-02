@@ -6,10 +6,9 @@ use bevy::platform::sync::Arc;
 use bevy::prelude::*;
 use bevy::text::{TextCursorStyle, TextReadWriteMode};
 use bevy_instanced_text_core::{
-    CornerRadii, DisplayLayout, DisplayRow, InstancedText, MonoCellWidth, RowRect, RowSpanX,
-    RowVertical, SelectionHighlight, SelectionMode, SelectionState, SelectionUnderlays, SourceByte,
-    TextContent, TextEditSystems, TextLayoutSystems, TextSelectionColor, selection_color,
-    trim_line_end,
+    CornerRadii, DisplayLayout, DisplayRow, InstancedText, RowRect, RowSpanX, RowVertical,
+    SelectionHighlight, SelectionMode, SelectionState, SelectionUnderlays, SourceByte, TextContent,
+    TextEditSystems, TextLayoutSystems, TextSelectionColor, selection_color, trim_line_end,
 };
 
 use crate::batch::{SelectedRowSpan, SelectedText};
@@ -66,7 +65,6 @@ type HighlightQuery<T> = (
     &'static DisplayLayout,
     &'static SelectionHighlight,
     &'static TextSelectionColor,
-    &'static MonoCellWidth,
     &'static mut SelectionUnderlays,
     Option<&'static TextCursorStyle>,
     Option<&'static TextReadWriteMode>,
@@ -117,7 +115,6 @@ pub fn render_selection_underlays<T: TextContent>(
         layout,
         highlight,
         sel_color,
-        mono,
         mut underlays,
         cursor_style,
         rw_mode,
@@ -141,14 +138,8 @@ pub fn render_selection_underlays<T: TextContent>(
 
             let len = buffer.char_count();
             for selection in sel.selections.iter() {
-                let segments = selection_segments(
-                    buffer,
-                    layout,
-                    mono,
-                    selection,
-                    len,
-                    highlight.newline_marker,
-                );
+                let segments =
+                    selection_segments(buffer, layout, selection, len, highlight.newline_marker);
                 if selected_color.is_some() {
                     selected_rows.extend(segments.iter().map(|s| SelectedRowSpan {
                         display_row: s.display_row,
@@ -235,7 +226,6 @@ fn push_rounded_segments(
 fn selection_segments<T: TextContent>(
     buffer: &InstancedText<T>,
     layout: &DisplayLayout,
-    mono: &MonoCellWidth,
     selection: &bevy_instanced_text_core::Selection,
     len: usize,
     newline_marker: bool,
@@ -331,7 +321,7 @@ fn selection_segments<T: TextContent>(
             x0
         };
         if newline_marked {
-            x1 += mono.px * 0.5;
+            x1 += layout.char_width * 0.5;
         }
         if x1 > x0 {
             let line_height = line.line_height.unwrap_or(layout.line_height);

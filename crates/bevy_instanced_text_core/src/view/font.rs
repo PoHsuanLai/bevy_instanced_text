@@ -96,122 +96,92 @@ impl MonoFontFaces {
     }
 }
 
-/// Advance width of one monospace cell in logical pixels.
+/// Advance width of one monospace cell, like [`LineHeight`](bevy::text::LineHeight)
+/// but for the horizontal axis.
 ///
 /// Used up-front for viewport culling, cursor placement, and wrap budgets.
+/// The default, `RelativeToFont(0.6)`, follows the view's font size.
 ///
-/// The default (`0.0`) is a placeholder: while a view keeps it,
-/// [`sync_auto_cell_width`] derives the pitch from the view's [`TextFont`]
-/// size (`0.6 em`, plus any [`LetterSpacing`](bevy::text::LetterSpacing)) and
-/// keeps it up to date as the font size changes. Spawning the view with, or
-/// later setting, any other value makes it explicit and stops the automatic
-/// updates; re-insert `MonoCellWidth::default()` and [`AutoCellWidth::default()`]
-/// to hand control back.
-///
-/// This is the full cell *pitch*: the glyph advance **plus** any
-/// [`LetterSpacing`](bevy::text::LetterSpacing) set on the view, because
-/// Bevy/parley add the spacing to every glyph advance. Wrap budgets, hit
-/// testing and unshaped fallbacks use this value directly, so when the view
-/// has non-zero letter spacing build it with
-/// [`MonoCellWidth::with_letter_spacing`].
+/// [`MonoCellWidth::pitch`] gives the full cell *pitch*: the glyph advance
+/// **plus** any [`LetterSpacing`](bevy::text::LetterSpacing) set on the view,
+/// because Bevy/parley add the spacing to every glyph advance. A
+/// [`Px`](Self::Px) width is taken as the full pitch (include the spacing
+/// yourself); a [`RelativeToFont`](Self::RelativeToFont) width gets the
+/// spacing added.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Reflect)]
 #[reflect(Component, Default, Debug, PartialEq)]
-pub struct MonoCellWidth {
-    pub px: f32,
+pub enum MonoCellWidth {
+    /// A fixed cell pitch in logical pixels.
+    Px(f32),
+    /// A multiple of the view's resolved font size.
+    RelativeToFont(f32),
 }
 
 impl MonoCellWidth {
+    /// A `Px` width of `0.6 em` for `font_size` logical pixels.
     pub fn from_font_size(font_size: f32) -> Self {
-        Self {
-            px: font_size * 0.6,
+        Self::Px(font_size * 0.6)
+    }
+
+    /// The glyph advance in logical pixels for a resolved `font_px`, without
+    /// letter spacing.
+    #[inline]
+    pub fn resolve(&self, font_px: f32) -> f32 {
+        match *self {
+            Self::Px(px) => px,
+            Self::RelativeToFont(scale) => scale * font_px,
+        }
+    }
+
+    /// The full cell pitch for a resolved `font_px` and a resolved letter
+    /// spacing (see [`ShapeSettings::letter_spacing_px`](crate::atlas::ShapeSettings::letter_spacing_px)).
+    #[inline]
+    pub fn pitch(&self, font_px: f32, letter_spacing_px: f32) -> f32 {
+        match *self {
+            Self::Px(px) => px,
+            Self::RelativeToFont(scale) => scale * font_px + letter_spacing_px,
         }
     }
 }
 
 impl MonoCellWidth {
-    /// Add a resolved letter spacing (logical px, see
-    /// [`ShapeSettings::letter_spacing_px`](crate::atlas::ShapeSettings::letter_spacing_px))
-    /// to the cell pitch.
-    pub fn with_letter_spacing(self, letter_spacing_px: f32) -> Self {
-        Self {
-            px: self.px + letter_spacing_px,
+    /// The full cell pitch of a view with `font` and `letter_spacing`, given
+    /// the viewport used to resolve its font size. An unusable font size
+    /// (see [`sanitize_font_px`]) yields `0.0` for a relative width.
+    pub fn pitch_for_view(
+        &self,
+        font: &TextFont,
+        letter_spacing: Option<&bevy::text::LetterSpacing>,
+        viewport_size: Vec2,
+        rem_size: RemSize,
+    ) -> f32 {
+        let font_px = sanitize_font_px(font_size_px_with(font.font_size, viewport_size, rem_size));
+        match (*self, font_px) {
+            (Self::RelativeToFont(_), None) => 0.0,
+            (_, font_px) => self.pitch(
+                font_px.unwrap_or_default(),
+                letter_spacing_px(letter_spacing, rem_size),
+            ),
         }
+    }
+}
+
+/// Resolve a view's optional [`LetterSpacing`](bevy::text::LetterSpacing) to
+/// logical pixels.
+#[inline]
+pub fn letter_spacing_px(
+    letter_spacing: Option<&bevy::text::LetterSpacing>,
+    rem_size: RemSize,
+) -> f32 {
+    match letter_spacing.copied().unwrap_or_default() {
+        bevy::text::LetterSpacing::Px(px) => px,
+        bevy::text::LetterSpacing::Rem(rem) => rem * rem_size.0,
     }
 }
 
 impl Default for MonoCellWidth {
     fn default() -> Self {
-        Self { px: 0.0 }
-    }
-}
-
-/// Marks a view whose [`MonoCellWidth`] is derived from its font size by
-/// [`sync_auto_cell_width`]. Required by `InstancedText`; removed as soon as
-/// the cell width is set explicitly.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Reflect)]
-#[reflect(Component, Default, Debug, PartialEq)]
-pub struct AutoCellWidth {
-    derived: Option<f32>,
-}
-
-#[derive(bevy::ecs::query::QueryData)]
-#[query_data(mutable)]
-pub struct AutoCellWidthQuery {
-    entity: Entity,
-    font: &'static TextFont,
-    letter_spacing: Option<&'static bevy::text::LetterSpacing>,
-    node: &'static bevy::ui::ComputedNode,
-    target_info: Option<&'static bevy::ui::ComputedUiRenderTargetInfo>,
-    mono: &'static mut MonoCellWidth,
-    auto: &'static mut AutoCellWidth,
-}
-
-/// Keep [`MonoCellWidth`] at `0.6 em` of the view's font size (plus letter
-/// spacing) for views that have not set it explicitly.
-pub fn sync_auto_cell_width(
-    mut commands: Commands,
-    rem_size: Res<RemSize>,
-    mut views: Query<AutoCellWidthQuery>,
-) {
-    for view in &mut views {
-        let AutoCellWidthQueryItem {
-            entity,
-            font,
-            letter_spacing,
-            node,
-            target_info,
-            mut mono,
-            mut auto,
-        } = view;
-        let explicit = match auto.derived {
-            None => mono.px != 0.0,
-            Some(last) => mono.px != last,
-        };
-        if explicit {
-            commands.entity(entity).remove::<AutoCellWidth>();
-            continue;
-        }
-        let viewport = target_info.map_or_else(
-            || node.size() * node.inverse_scale_factor(),
-            |i| i.logical_size(),
-        );
-        let font_px = font_size_px_with(font.font_size, viewport, *rem_size);
-        let Some(font_px) = sanitize_font_px(font_px) else {
-            continue;
-        };
-        let spacing = match letter_spacing.copied().unwrap_or_default() {
-            bevy::text::LetterSpacing::Px(px) => px,
-            bevy::text::LetterSpacing::Rem(rem) => rem * rem_size.0,
-        };
-        let derived = MonoCellWidth::from_font_size(font_px)
-            .with_letter_spacing(spacing)
-            .px;
-        if auto.derived != Some(derived) {
-            auto.derived = Some(derived);
-        }
-        if mono.px != derived {
-            mono.px = derived;
-        }
+        Self::RelativeToFont(0.6)
     }
 }
 
@@ -302,45 +272,20 @@ pub fn row_band_metrics(line_height: f32, baseline_offset: f32) -> RowBandMetric
 mod tests {
     use super::*;
 
-    fn synced_cell_width(world: &mut World, entity: Entity) -> f32 {
-        use bevy::ecs::system::RunSystemOnce;
-        world.run_system_once(sync_auto_cell_width).unwrap();
-        world.get::<MonoCellWidth>(entity).unwrap().px
+    #[test]
+    fn cell_width_follows_font_size_unless_fixed() {
+        let relative = MonoCellWidth::default();
+        let fixed = MonoCellWidth::Px(9.0);
+        assert!((relative.resolve(20.0) - 12.0).abs() < 1e-4);
+        assert_eq!(fixed.resolve(20.0), 9.0);
+        assert!((relative.resolve(30.0) - 18.0).abs() < 1e-4);
+        assert_eq!(fixed.resolve(30.0), 9.0);
     }
 
     #[test]
-    fn cell_width_follows_font_size_until_set_explicitly() {
-        use crate::view::text::InstancedText;
-        let mut world = World::new();
-        world.insert_resource(RemSize::default());
-        let font = |size| TextFont::from_font_size(size);
-        let auto = world
-            .spawn((InstancedText::<String>::new("x"), font(20.0)))
-            .id();
-        let explicit = world
-            .spawn((
-                InstancedText::<String>::new("x"),
-                font(20.0),
-                MonoCellWidth { px: 9.0 },
-            ))
-            .id();
-        assert!((synced_cell_width(&mut world, auto) - 12.0).abs() < 1e-4);
-        assert_eq!(synced_cell_width(&mut world, explicit), 9.0);
-
-        world.entity_mut(auto).insert(font(30.0));
-        world.entity_mut(explicit).insert(font(30.0));
-        assert!((synced_cell_width(&mut world, auto) - 18.0).abs() < 1e-4);
-        assert_eq!(synced_cell_width(&mut world, explicit), 9.0);
-        assert!(world.get::<AutoCellWidth>(explicit).is_none());
-
-        world.get_mut::<MonoCellWidth>(auto).unwrap().px = 7.0;
-        world.entity_mut(auto).insert(font(40.0));
-        assert_eq!(synced_cell_width(&mut world, auto), 7.0);
-    }
-
-    #[test]
-    fn cell_pitch_includes_letter_spacing() {
-        let cell = MonoCellWidth::from_font_size(10.0).with_letter_spacing(1.5);
-        assert!((cell.px - 7.5).abs() < 1e-6);
+    fn relative_pitch_includes_letter_spacing() {
+        let pitch = MonoCellWidth::default().pitch(10.0, 1.5);
+        assert!((pitch - 7.5).abs() < 1e-6);
+        assert_eq!(MonoCellWidth::Px(9.0).pitch(10.0, 1.5), 9.0);
     }
 }

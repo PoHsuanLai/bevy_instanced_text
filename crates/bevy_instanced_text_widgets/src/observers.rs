@@ -53,6 +53,7 @@ pub struct HitGeometryQuery<T: TextContent> {
     pub(crate) font: &'static TextFont,
     pub(crate) lh: &'static bevy::text::LineHeight,
     pub(crate) mono: &'static MonoCellWidth,
+    pub(crate) letter_spacing: Option<&'static bevy::text::LetterSpacing>,
     pub(crate) computed: &'static ComputedNode,
     pub(crate) target_info: Option<&'static ComputedUiRenderTargetInfo>,
     pub(crate) layout: Option<&'static DisplayLayout>,
@@ -75,7 +76,10 @@ impl<T: TextContent> HitGeometryQueryItem<'_, '_, T> {
             text_area_origin: min_inset,
             scroll: self.scroll.0,
             line_height,
-            cell_width: *self.mono,
+            cell_width: self.layout.map(|l| l.char_width).unwrap_or_else(|| {
+                self.mono
+                    .pitch_for_view(self.font, self.letter_spacing, target_logical, rem_size)
+            }),
             justify: self.text_layout.map(|t| t.justify).unwrap_or_default(),
             content_width: ((self.computed.size().x - inset.min_inset.x - inset.max_inset.x) * inv)
                 .max(0.0),

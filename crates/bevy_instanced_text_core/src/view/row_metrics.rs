@@ -70,7 +70,13 @@ pub fn row_metrics(
     mono: &MonoCellWidth,
 ) -> RowMetrics {
     let baseline = super::font::font_size_px(font.font_size) * DEFAULT_BASELINE_OFFSET_RATIO;
-    row_metrics_with_baseline(computed, scroll, line_height, mono, baseline)
+    let char_width = mono.pitch_for_view(
+        font,
+        None,
+        computed.size() * computed.inverse_scale_factor(),
+        RemSize::default(),
+    );
+    row_metrics_with_baseline(computed, scroll, line_height, char_width, baseline)
 }
 
 /// As [`row_metrics`] with an explicit `baseline_offset` (e.g. from [`DisplayLayout::baseline_offset`]).
@@ -78,7 +84,7 @@ pub fn row_metrics_with_baseline(
     computed: &ComputedNode,
     scroll: &ScrollPosition,
     line_height: f32,
-    mono: &MonoCellWidth,
+    char_width: f32,
     baseline_offset: f32,
 ) -> RowMetrics {
     let inv = computed.inverse_scale_factor();
@@ -93,7 +99,7 @@ pub fn row_metrics_with_baseline(
         text_area_right_inset,
         viewport_width: logical.x,
         viewport_height: logical.y,
-        char_width: mono.px,
+        char_width,
         line_height,
         baseline_offset,
         horizontal_scroll: scroll.x,
@@ -243,6 +249,7 @@ pub struct RowMetricsQuery {
     pub(crate) font: &'static TextFont,
     pub(crate) line_height: &'static bevy::text::LineHeight,
     pub(crate) mono: &'static MonoCellWidth,
+    pub(crate) letter_spacing: Option<&'static bevy::text::LetterSpacing>,
     pub(crate) layout: Option<&'static DisplayLayout>,
     pub(crate) target_info: Option<&'static ComputedUiRenderTargetInfo>,
 }
@@ -264,8 +271,17 @@ impl RowMetricsQueryItem<'_, '_> {
             font_size_px_with(self.font.font_size, viewport_logical, rem_size)
                 * DEFAULT_BASELINE_OFFSET_RATIO
         });
-        let metrics =
-            row_metrics_with_baseline(self.computed, self.scroll, line_height, self.mono, baseline);
+        let char_width = self.layout.map(|l| l.char_width).unwrap_or_else(|| {
+            self.mono
+                .pitch_for_view(self.font, self.letter_spacing, viewport_logical, rem_size)
+        });
+        let metrics = row_metrics_with_baseline(
+            self.computed,
+            self.scroll,
+            line_height,
+            char_width,
+            baseline,
+        );
         (line_height, metrics)
     }
 }
@@ -320,8 +336,8 @@ mod tests {
             ..Default::default()
         };
         let scroll = ScrollPosition(Vec2::new(0.0, 100.0));
-        let mono = MonoCellWidth { px: 8.4 };
-        row_metrics_with_baseline(&computed, &scroll, 21.0, &mono, 14.0 * 0.32)
+        let mono = MonoCellWidth::Px(8.4);
+        row_metrics_with_baseline(&computed, &scroll, 21.0, mono.resolve(0.0), 14.0 * 0.32)
     }
 
     #[test]
@@ -444,14 +460,19 @@ mod tests {
         let scroll = ScrollPosition(Vec2::new(0.0, 100.0));
         let font = TextFont::from_font_size(14.0);
         let line_height_comp = bevy::text::LineHeight::Px(21.0);
-        let mono = MonoCellWidth { px: 8.4 };
+        let mono = MonoCellWidth::Px(8.4);
         let layout = DisplayLayout {
             baseline_offset: 14.0 * 0.32,
             ..default()
         };
 
-        let direct =
-            row_metrics_with_baseline(&computed, &scroll, 21.0, &mono, layout.baseline_offset);
+        let direct = row_metrics_with_baseline(
+            &computed,
+            &scroll,
+            21.0,
+            mono.resolve(0.0),
+            layout.baseline_offset,
+        );
 
         let entity = world
             .spawn((

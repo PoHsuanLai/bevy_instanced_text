@@ -189,7 +189,6 @@ fn setup_text_view(mut commands: Commands, asset_server: Res<AssetServer>) {
         },
         TextFont::from_font_size(16.0).with_font(asset_server.load("fonts/FiraMono-Regular.ttf")),
         MonoFontFaces::default().with_bold(asset_server.load("fonts/FiraMono-Medium.ttf")),
-        MonoCellWidth::from_font_size(16.0),
         Node {
             width: Val::Percent(100.0),
             height: Val::Percent(100.0),

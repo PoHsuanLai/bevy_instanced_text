@@ -19,9 +19,9 @@ pub use display_layout::{
     tab_expanded_columns, tab_stop_px,
 };
 pub use font::{
-    AutoCellWidth, BoldSynthesis, FontSizePx, FontSynthesis, ItalicSynthesis, MonoCellWidth,
-    MonoFontFaces, RowBandMetrics, font_size_px, font_size_px_with, resolve_line_height,
-    resolve_line_height_with, row_band_metrics, sync_auto_cell_width,
+    BoldSynthesis, FontSizePx, FontSynthesis, ItalicSynthesis, MonoCellWidth, MonoFontFaces,
+    RowBandMetrics, font_size_px, font_size_px_with, resolve_line_height, resolve_line_height_with,
+    row_band_metrics,
 };
 pub use glyph::{
     BufferLine, DecorationMetrics, DisplayRow, LayoutRow, LineShape, RowByte, ShapedGlyph,

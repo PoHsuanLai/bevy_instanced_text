@@ -139,10 +139,7 @@ impl ShapeSettings {
         hinting: Option<&FontHinting>,
         rem_size: RemSize,
     ) -> Self {
-        let px = match letter_spacing.copied().unwrap_or_default() {
-            LetterSpacing::Px(px) => px,
-            LetterSpacing::Rem(rem) => rem * rem_size.0,
-        };
+        let px = crate::view::font::letter_spacing_px(letter_spacing, rem_size);
         let mut hasher = std::hash::DefaultHasher::new();
         if font.font_features != FontFeatures::default() {
             format!("{:?}", font.font_features).hash(&mut hasher);
