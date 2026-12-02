@@ -175,6 +175,40 @@ fn collect_approx_line_rows(
     out
 }
 
+/// Smallest line height, in logical pixels, that layout will accept.
+const MIN_LINE_HEIGHT_PX: f32 = 0.1;
+
+/// Upper bound on pre-allocated rows for a single layout pass.
+const MAX_PREALLOCATED_ROWS: usize = 4096;
+
+fn is_usable_line_height(line_height: f32) -> bool {
+    line_height.is_finite() && line_height >= MIN_LINE_HEIGHT_PX
+}
+
+/// Replace a non-finite scroll offset: `+inf` scrolls to the end of the
+/// content, `-inf` and NaN to the start.
+fn sanitize_scroll_y(
+    scroll_y: f32,
+    total_rows: u32,
+    line_height: f32,
+    viewport_height: f32,
+    text_area_top: f32,
+) -> f32 {
+    if scroll_y.is_finite() {
+        return scroll_y;
+    }
+    if scroll_y == f32::INFINITY {
+        let viewport_height = if viewport_height.is_finite() {
+            viewport_height
+        } else {
+            0.0
+        };
+        (total_rows as f32 * line_height + text_area_top - viewport_height).max(0.0)
+    } else {
+        0.0
+    }
+}
+
 /// The buffer-line range a layout pass will inspect. Shared between
 /// [`produce_layouts`] and downstream producer systems (e.g. syntax stylers).
 pub fn visible_buffer_range(
@@ -184,32 +218,45 @@ pub fn visible_buffer_range(
     hidden: Option<&HiddenLines>,
 ) -> Range<usize> {
     let total = buffer.line_count();
-    if total == 0 || viewport.line_height <= 0.0 || viewport.char_width <= 0.0 {
+    if total == 0
+        || !is_usable_line_height(viewport.line_height)
+        || !(viewport.char_width.is_finite() && viewport.char_width > 0.0)
+    {
         return 0..0;
     }
 
+    let wrap_budget = ApproxWrapBudget::from_wrap(wrap, viewport.char_width);
+    let visible_rows = collect_approx_line_rows(buffer, wrap_budget, hidden, None);
+    let total_rows = visible_rows
+        .iter()
+        .fold(0u32, |acc, e| acc.saturating_add(e.display_rows));
+
+    let scroll_y = sanitize_scroll_y(
+        viewport.scroll_y,
+        total_rows,
+        viewport.line_height,
+        viewport.viewport_height,
+        viewport.text_area_top,
+    );
     let buf_px = viewport.line_height * VIEWPORT_BUFFER_LINES as f32;
-    let start_pixels = viewport.scroll_y - viewport.text_area_top - buf_px;
+    let start_pixels = scroll_y - viewport.text_area_top - buf_px;
     let first_visible_display_row = (start_pixels / viewport.line_height).floor().max(0.0) as u32;
     let visible_count =
         ((viewport.viewport_height + buf_px * 2.0) / viewport.line_height).ceil() as u32;
-    let last_visible_display_row = first_visible_display_row + visible_count;
-
-    let wrap_budget = ApproxWrapBudget::from_wrap(wrap, viewport.char_width);
-    let visible_rows = collect_approx_line_rows(buffer, wrap_budget, hidden, None);
+    let last_visible_display_row = first_visible_display_row.saturating_add(visible_count);
 
     let mut display_row: u32 = 0;
     let mut idx = 0usize;
     while idx < visible_rows.len()
-        && display_row + visible_rows[idx].display_rows <= first_visible_display_row
+        && display_row.saturating_add(visible_rows[idx].display_rows) <= first_visible_display_row
     {
-        display_row += visible_rows[idx].display_rows;
+        display_row = display_row.saturating_add(visible_rows[idx].display_rows);
         idx += 1;
     }
     let start = visible_rows.get(idx).map_or(total, |e| e.buffer_line);
 
     while idx < visible_rows.len() && display_row <= last_visible_display_row {
-        display_row += visible_rows[idx].display_rows;
+        display_row = display_row.saturating_add(visible_rows[idx].display_rows);
         idx += 1;
     }
     let end = visible_rows.get(idx).map_or(total, |e| e.buffer_line);
@@ -437,10 +484,14 @@ pub(crate) fn build_display_layout_with_env(
     let baseline_offset = font_px * DEFAULT_BASELINE_OFFSET_RATIO;
     let total_buffer_lines = buffer.line_count();
 
-    if line_height <= 0.0 || total_buffer_lines == 0 {
+    if !is_usable_line_height(line_height) || total_buffer_lines == 0 {
         metrics.max_content_width = 0.0;
         return DisplayLayout {
-            line_height,
+            line_height: if line_height.is_finite() {
+                line_height
+            } else {
+                0.0
+            },
             char_width,
             baseline_offset,
             default_fg,
@@ -452,10 +503,6 @@ pub(crate) fn build_display_layout_with_env(
     let logical = viewport.size() * inv;
     let text_area_top = viewport.content_inset().min_inset.y * inv;
     let buf_px = line_height * buffer_lines as f32;
-    let start_pixels = scroll_y - text_area_top - buf_px;
-    let first_visible_display_row = (start_pixels / line_height).floor().max(0.0) as u32;
-    let visible_count = ((logical.y + buf_px * 2.0) / line_height).ceil() as u32;
-    let last_visible_display_row = first_visible_display_row + visible_count;
 
     let effective_wrap = if matches!(linebreak, LineBreak::NoWrap) {
         TextWrap::default()
@@ -465,29 +512,51 @@ pub(crate) fn build_display_layout_with_env(
     let wrap_budget = ApproxWrapBudget::from_wrap(effective_wrap, char_width);
 
     let folding_active = hidden.is_some();
-    let (start_buffer_line, mut current_display_row, total_display_rows) =
-        if wrap_budget.is_wrapped() || folding_active {
-            let line_rows = collect_approx_line_rows(buffer, wrap_budget, hidden, styles);
-            let total_rows: u32 = line_rows.iter().map(|e| e.display_rows).sum();
-            let mut disp: u32 = 0;
-            let mut idx = 0usize;
-            while idx < line_rows.len()
-                && disp + line_rows[idx].display_rows <= first_visible_display_row
-            {
-                disp += line_rows[idx].display_rows;
-                idx += 1;
-            }
-            let start = line_rows
-                .get(idx)
-                .map_or(total_buffer_lines, |e| e.buffer_line);
-            (start, disp, total_rows)
-        } else {
-            let start = (first_visible_display_row as usize).min(total_buffer_lines);
-            (start, first_visible_display_row, total_buffer_lines as u32)
-        };
+    let line_rows = (wrap_budget.is_wrapped() || folding_active)
+        .then(|| collect_approx_line_rows(buffer, wrap_budget, hidden, styles));
+    let total_display_rows: u32 = match &line_rows {
+        Some(rows) => rows
+            .iter()
+            .fold(0u32, |acc, e| acc.saturating_add(e.display_rows)),
+        None => u32::try_from(total_buffer_lines).unwrap_or(u32::MAX),
+    };
+
+    let scroll_y = sanitize_scroll_y(
+        scroll_y,
+        total_display_rows,
+        line_height,
+        logical.y,
+        text_area_top,
+    );
+    let start_pixels = scroll_y - text_area_top - buf_px;
+    let first_visible_display_row = (start_pixels / line_height).floor().max(0.0) as u32;
+    let visible_count = ((logical.y + buf_px * 2.0) / line_height).ceil() as u32;
+    let last_visible_display_row = first_visible_display_row.saturating_add(visible_count);
+
+    let (start_buffer_line, mut current_display_row) = if let Some(line_rows) = &line_rows {
+        let mut disp: u32 = 0;
+        let mut idx = 0usize;
+        while idx < line_rows.len()
+            && disp.saturating_add(line_rows[idx].display_rows) <= first_visible_display_row
+        {
+            disp = disp.saturating_add(line_rows[idx].display_rows);
+            idx += 1;
+        }
+        let start = line_rows
+            .get(idx)
+            .map_or(total_buffer_lines, |e| e.buffer_line);
+        (start, disp)
+    } else {
+        let start = (first_visible_display_row as usize).min(total_buffer_lines);
+        (start, first_visible_display_row)
+    };
 
     metrics.max_content_width = 0.0;
-    let mut shaped_lines: Vec<LayoutRow> = Vec::with_capacity(visible_count as usize);
+    let mut shaped_lines: Vec<LayoutRow> = Vec::with_capacity(
+        (visible_count as usize)
+            .min(total_buffer_lines)
+            .min(MAX_PREALLOCATED_ROWS),
+    );
 
     for buffer_line in start_buffer_line..total_buffer_lines {
         if !is_buffer_line_visible(hidden, buffer_line) {
@@ -594,7 +663,7 @@ pub(crate) fn build_display_layout_with_env(
                         shape: Some(row_shape),
                         virtual_byte_ranges: row.virtual_byte_ranges,
                     });
-                    current_display_row += 1;
+                    current_display_row = current_display_row.saturating_add(1);
                 }
             }
             _ => {
@@ -612,7 +681,7 @@ pub(crate) fn build_display_layout_with_env(
                     shape,
                     virtual_byte_ranges: virtual_ranges,
                 });
-                current_display_row += 1;
+                current_display_row = current_display_row.saturating_add(1);
             }
         }
     }
@@ -1202,5 +1271,87 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1].text, "bc");
         assert_eq!(rows[1].buffer_byte_offset, SourceByte(1));
+    }
+
+    fn build_with(text: &str, scroll_y: f32, line_height: f32, size: Vec2) -> DisplayLayout {
+        let mut metrics = ContentMetrics::default();
+        let font = test_font();
+        build_display_layout_with_env(
+            &text.to_owned(),
+            LayoutInputs {
+                scroll_y,
+                font_px: 14.0,
+                line_height,
+                char_width: test_mono().px,
+                wrap: TextWrap::default(),
+                linebreak: LineBreak::WordBoundary,
+                default_fg: Color::WHITE,
+                font_source: &font.font,
+                shape_settings: &ShapeSettings::default(),
+                buffer_lines: VIEWPORT_BUFFER_LINES,
+            },
+            &mut metrics,
+            &ComputedNode {
+                size,
+                inverse_scale_factor: 1.0,
+                ..ComputedNode::default()
+            },
+            None,
+            None,
+            None,
+        )
+    }
+
+    fn many_lines(n: usize) -> String {
+        (0..n).map(|i| format!("line {i}\n")).collect()
+    }
+
+    #[test]
+    fn huge_scroll_does_not_overflow_row_math() {
+        let text = many_lines(100);
+        for scroll in [f32::MAX, 1.0e30, 4.0e9 * 21.0] {
+            let layout = build_with(&text, scroll, 21.0, Vec2::new(800.0, 600.0));
+            assert!(layout.lines.len() <= 100);
+        }
+    }
+
+    #[test]
+    fn infinite_scroll_shows_end_of_content() {
+        let text = many_lines(100);
+        let layout = build_with(&text, f32::INFINITY, 21.0, Vec2::new(800.0, 600.0));
+        assert!(layout.lines.iter().any(|l| l.text.starts_with("line 99")));
+        let nan = build_with(&text, f32::NAN, 21.0, Vec2::new(800.0, 600.0));
+        assert!(nan.lines.iter().any(|l| l.text.starts_with("line 0")));
+    }
+
+    #[test]
+    fn visible_buffer_range_survives_infinite_scroll() {
+        let text = many_lines(100);
+        let range = visible_buffer_range(
+            &text,
+            ViewportScroll {
+                scroll_y: f32::INFINITY,
+                viewport_height: 600.0,
+                text_area_top: 0.0,
+                line_height: 21.0,
+                char_width: 8.0,
+            },
+            TextWrap::default(),
+            None,
+        );
+        assert!(range.end >= 100 && range.start < 100);
+    }
+
+    #[test]
+    fn degenerate_node_and_line_heights_do_not_allocate_unbounded() {
+        let text = many_lines(10);
+        let inf_node = build_with(&text, 0.0, 21.0, Vec2::splat(f32::INFINITY));
+        assert_eq!(inf_node.lines.len(), 11);
+        let tiny = build_with(&text, 0.0, 1.0e-12, Vec2::new(800.0, 600.0));
+        assert!(tiny.lines.is_empty());
+        let nan = build_with(&text, 0.0, f32::NAN, Vec2::new(800.0, 600.0));
+        assert!(nan.lines.is_empty());
+        let inf = build_with(&text, 0.0, f32::INFINITY, Vec2::new(800.0, 600.0));
+        assert!(inf.lines.is_empty());
     }
 }
