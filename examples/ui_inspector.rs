@@ -445,9 +445,10 @@ fn tick_log_panel(
     }
 }
 
-/// Bevy's `TextCursorStyle` drives the selection look: the focused pane uses
-/// `selection_color`; click the other pane and the first keeps its selection in
-/// the dimmer `unfocused_selection_color`. Corners round by `selection_radius`.
+/// Bevy's `TextCursorStyle` drives the selection look: `selection_color` while
+/// the pane has focus, `unfocused_selection_color` for a selection shown
+/// without focus. Losing focus collapses the selection. Corners round by
+/// `selection_radius`.
 fn selection_style() -> bevy::text::TextCursorStyle {
     bevy::text::TextCursorStyle {
         selection_color: Color::srgba(0.26, 0.48, 0.92, 0.45),
