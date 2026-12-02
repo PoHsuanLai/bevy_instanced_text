@@ -35,15 +35,19 @@
 //! # Semantics and limits
 //!
 //! * Offsets are Unicode scalar values (`char`s), not grapheme clusters.
-//! * `Up`/`Down` and line start/end operate on buffer (hard) lines; there is no
-//!   soft-wrap awareness and no sticky column.
+//! * `Up`/`Down` and `LineStart`/`LineEnd` move by display row (soft wrap
+//!   included) and keep a preferred x position, see [`PreferredCaretX`], when
+//!   the view has a current [`DisplayLayout`]. [`apply_text_edit`] itself has no
+//!   layout and falls back to buffer (hard) lines and char columns, which
+//!   `HardLineStart`/`HardLineEnd` always use.
 //! * Any command collapses secondary cursors to the primary selection.
 //! * Word motion looks at most 256 chars away.
 
 use core::ops::Range;
 use std::sync::Arc;
 
-use crate::view::{InstancedText, TextContent, TextLayoutSystems};
+use crate::view::{DisplayLayout, InstancedText, TextContent, TextLayoutSystems};
+use crate::visual_motion::{PreferredCaretX, apply_visual_motion};
 use bevy::clipboard::{Clipboard, ClipboardPlugin, ClipboardRead};
 use bevy::prelude::*;
 use bevy::text::{TextEdit, TextReadWriteMode};
@@ -92,7 +96,13 @@ pub struct ContentMutator<T: TextContent>(pub(crate) Option<ReplaceChars<T>>);
 /// Editing can be restricted per entity with Bevy's [`TextReadWriteMode`].
 #[derive(Component, Clone, Copy, Debug, Reflect)]
 #[reflect(Component, Default, Debug)]
-#[require(SelectableText, TextEditQueue, ImePreedit, crate::CursorState)]
+#[require(
+    SelectableText,
+    TextEditQueue,
+    ImePreedit,
+    crate::CursorState,
+    crate::PreferredCaretX
+)]
 pub struct TextEditable {
     /// Whether newlines may be entered. Gates the Enter key and rejects
     /// `Insert` / `Paste` / `ImeCommit` text containing a line break
@@ -630,6 +640,8 @@ type EditRow<T> = (
     Option<&'static mut CursorBlink>,
     Option<&'static TextEditable>,
     Option<&'static TextEditFilter>,
+    Option<&'static DisplayLayout>,
+    Option<&'static mut PreferredCaretX>,
 );
 
 /// Drain every [`TextEditQueue`] and apply its commands.
@@ -654,6 +666,8 @@ pub fn apply_text_edit_queue<T: TextContent>(
         mut blink,
         editable,
         filter,
+        layout,
+        mut preferred,
     ) in &mut views
     {
         if queue.is_empty() {
@@ -707,6 +721,23 @@ pub fn apply_text_edit_queue<T: TextContent>(
         let edits = core::mem::take(&mut queue.pending);
         let mut iter = edits.into_iter();
         while let Some(edit) = iter.next() {
+            // The layout describes the content as of the last layout pass, so it
+            // is only trusted until the text changes.
+            if !text_changed
+                && !content.is_changed()
+                && mode != TextReadWriteMode::Static
+                && let Some(layout) = layout
+                && apply_visual_motion(
+                    &edit,
+                    &**content,
+                    &mut sel,
+                    layout,
+                    preferred.as_deref_mut(),
+                )
+            {
+                moved = true;
+                continue;
+            }
             let outcome = apply_text_edit(
                 &edit,
                 &mut content.bypass_change_detection().0,
@@ -826,6 +857,7 @@ impl Plugin for TextEditingTypesPlugin {
             .register_type::<CursorStyle>()
             .register_type::<CursorBlink>()
             .register_type::<CursorState>()
+            .register_type::<PreferredCaretX>()
             .register_type::<SelectionState>()
             .register_type::<TextCursorColor>()
             .register_type::<TextSelectionColor>()
