@@ -2,6 +2,7 @@
 name = "bevy_instanced_text"
 version = "0.2.0"
 edition = "2024"
+rust-version = "1.97.1"
 authors = ["PoHsuanLai"]
 license = "MIT OR Apache-2.0"
 readme = "README.md"
@@ -9,6 +10,10 @@ description = "GPU-accelerated text rendering engine for Bevy. Umbrella crate ov
 repository = "https://github.com/PoHsuanLai/bevy_instanced_text"
 keywords = ["bevy", "text", "rendering", "gpu", "engine"]
 categories = ["game-development", "rendering"]
+
+[package.metadata.docs.rs]
+features = ["render", "widgets", "serialize", "system_clipboard"]
+rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = ["render", "widgets"]
@@ -37,11 +42,3 @@ bevy = { version = "0.20", default-features = false, features = [
     "bevy_ui",
 ] }
 
-[dev-dependencies]
-bevy = { version = "0.20", default-features = false, features = [
-    "bevy_asset",
-    "bevy_camera",
-    "bevy_color",
-    "bevy_text",
-    "bevy_ui",
-] }

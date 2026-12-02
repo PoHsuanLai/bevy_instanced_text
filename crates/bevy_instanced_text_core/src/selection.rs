@@ -3,7 +3,7 @@
 use crate::view::TextContent;
 use bevy::prelude::*;
 
-use crate::text_edit::{Anchor, AnchorSet, CharOffset, EditDelta, EditVersion};
+use crate::text_edit::{AnchorSet, CharAnchor, CharOffset, EditDelta, EditVersion};
 
 /// Default semantic-boundary characters: word breakers + brackets + quotes.
 pub const DEFAULT_SEMANTIC_ESCAPE_CHARS: &str = ",│`|:\"' ()[]{}<>\t";
@@ -29,8 +29,8 @@ pub enum SelectionMode {
 #[derive(Clone, Debug, Reflect)]
 #[reflect(Debug)]
 pub struct Selection {
-    pub head: Anchor,
-    pub anchor: Anchor,
+    pub head: CharAnchor,
+    pub anchor: CharAnchor,
     pub mode: SelectionMode,
     /// Assigned by the owning [`SelectionCollection`]; `SelectionId(0)` while the
     /// selection is not in a collection.
@@ -42,8 +42,8 @@ impl Selection {
     pub fn cursor(offset: impl Into<CharOffset>) -> Self {
         let offset = offset.into();
         Self {
-            head: Anchor::at(offset),
-            anchor: Anchor::at(offset),
+            head: CharAnchor::at(offset),
+            anchor: CharAnchor::at(offset),
             mode: SelectionMode::Simple,
             id: SelectionId(0),
         }
@@ -61,15 +61,15 @@ impl Selection {
         mode: SelectionMode,
     ) -> Self {
         Self {
-            head: Anchor::at(head),
-            anchor: Anchor::at_right(anchor),
+            head: CharAnchor::at(head),
+            anchor: CharAnchor::at_right(anchor),
             mode,
             id: SelectionId(0),
         }
     }
 
-    /// Create a selection from explicit [`Anchor`] values.
-    pub fn from_anchors(head: Anchor, anchor: Anchor) -> Self {
+    /// Create a selection from explicit [`CharAnchor`] values.
+    pub fn from_anchors(head: CharAnchor, anchor: CharAnchor) -> Self {
         Self {
             head,
             anchor,

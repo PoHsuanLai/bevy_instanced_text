@@ -23,6 +23,7 @@
 //!
 //! [`InstancedText<T>`]: InstancedText
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 pub mod atlas;
 pub mod clipboard;
 pub mod color;
@@ -45,14 +46,14 @@ pub use color::{TextCursorColor, TextSelectionColor, caret_color, selection_colo
 pub use cursor::{CursorBlink, CursorSettings, CursorStyle, caret_overlay};
 pub use edit::{
     ContentMutator, EditConstraints, EditOutcome, EditableContent, ImePreedit, ReplaceChars,
-    TextEditChange, TextEditFilter, TextEditQueue, TextEditSystems, TextEditable,
+    TextEditApplied, TextEditFilter, TextEditQueue, TextEditSystems, TextEditable,
     TextEditingPlugin, apply_text_edit, apply_text_edit_queue,
 };
 pub use selection::{
     DEFAULT_SEMANTIC_ESCAPE_CHARS, Selection, SelectionCollection, SelectionId, SelectionMode,
 };
 pub use text_edit::{
-    Anchor, AnchorBias, AnchorId, AnchorSet, CharOffset, EditDelta, EditVersion,
+    AnchorBias, AnchorId, AnchorSet, CharAnchor, CharOffset, EditDelta, EditVersion,
     InvalidTextEditError, TextEditKind,
 };
 pub use text_state::{CursorState, SelectableText, SelectionHighlight, SelectionState};
@@ -73,7 +74,7 @@ pub mod prelude {
         styled_lines,
     };
     pub use crate::{
-        Anchor, AnchorBias, AnchorId, AnchorSet, CharOffset, Clipboard, ClipboardError,
+        AnchorBias, AnchorId, AnchorSet, CharAnchor, CharOffset, Clipboard, ClipboardError,
         ClipboardPlugin, ClipboardRead, CopySelectionError, CursorBlink, CursorSettings,
         CursorState, CursorStyle, DEFAULT_SEMANTIC_ESCAPE_CHARS, EditDelta, EditVersion,
         EditableContent, ImePreedit, InvalidTextEditError, SelectableText, Selection,

@@ -53,6 +53,7 @@ pub struct GlyphAtlasEntry {
 /// Metrics for one rasterized glyph: UV rect, logical size, and baseline offset.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 #[reflect(Debug, PartialEq)]
+#[non_exhaustive]
 pub struct GlyphInfo {
     /// UV coordinates in the atlas (`0.0..=1.0`).
     pub uv: UvRect,
@@ -63,6 +64,18 @@ pub struct GlyphInfo {
     pub offset: Vec2,
     /// `false` for color glyphs (emoji), which are drawn untinted.
     pub is_alpha_mask: bool,
+}
+
+impl GlyphInfo {
+    /// An alpha-mask glyph (tinted by the text color).
+    pub fn new(uv: UvRect, size: Vec2, offset: Vec2) -> Self {
+        Self {
+            uv,
+            size,
+            offset,
+            is_alpha_mask: true,
+        }
+    }
 }
 
 /// Monotonic generation counter bumped whenever [`GlyphAtlas`] invalidates its cache.
@@ -181,6 +194,7 @@ impl Hash for ShapeSettings {
 
 /// Error returned when setting an invalid raster scale on [`GlyphAtlas`].
 #[derive(Debug, Clone, PartialEq, Error)]
+#[non_exhaustive]
 pub enum InvalidRasterScaleError {
     #[error("raster scale must be positive and finite, got {scale}")]
     NonPositiveOrNonFinite { scale: f32 },
@@ -188,6 +202,7 @@ pub enum InvalidRasterScaleError {
 
 /// Typed failure returned by [`GlyphAtlas::try_shape_line_with_source`].
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum ShapeLineError {
     #[error("referenced font handle has not finished loading into FontCx")]
     FontNotLoaded,
@@ -416,7 +431,7 @@ impl bevy::platform::collections::Equivalent<ShapeCacheKey> for ShapeCacheKeyRef
 #[derive(Resource)]
 pub struct GlyphAtlas {
     /// Bumped whenever the shape cache clears.
-    pub generation: AtlasGeneration,
+    generation: AtlasGeneration,
     shape_cache: HashMap<ShapeCacheKey, Arc<crate::view::glyph::LineShape>>,
     shape_cache_order: VecDeque<ShapeCacheKey>,
     raster_scale: f32,
@@ -430,6 +445,12 @@ impl Default for GlyphAtlas {
 }
 
 impl GlyphAtlas {
+    /// Bumped whenever the shape cache clears; compare against a stored value
+    /// to know when cached shapes must be rebuilt.
+    pub fn generation(&self) -> AtlasGeneration {
+        self.generation
+    }
+
     /// Construct a [`GlyphAtlas`] with the default cache capacity.
     pub fn new() -> Self {
         Self::default()

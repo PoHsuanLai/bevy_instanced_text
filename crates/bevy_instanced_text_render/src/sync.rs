@@ -147,8 +147,8 @@ pub(crate) fn sync_text_views(
     }
 
     let atlas_invalidated =
-        *last_atlas_gen != atlas.generation || text_params.rem_size.is_changed();
-    *last_atlas_gen = atlas.generation;
+        *last_atlas_gen != atlas.generation() || text_params.rem_size.is_changed();
+    *last_atlas_gen = atlas.generation();
 
     let mut removed_clip_entities: Vec<Entity> = sync_state.removed_clips.read().collect();
     removed_clip_entities.sort_unstable();

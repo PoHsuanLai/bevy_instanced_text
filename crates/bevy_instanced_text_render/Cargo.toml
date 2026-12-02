@@ -2,6 +2,7 @@
 name = "bevy_instanced_text_render"
 version = "0.2.0"
 edition = "2024"
+rust-version = "1.97.1"
 authors = ["PoHsuanLai"]
 license = "MIT OR Apache-2.0"
 readme = "README.md"
@@ -9,6 +10,9 @@ description = "GPU instanced-quad renderer for bevy_instanced_text: batch buildi
 repository = "https://github.com/PoHsuanLai/bevy_instanced_text"
 keywords = ["bevy", "text", "rendering", "gpu", "instancing"]
 categories = ["game-development", "rendering"]
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 bevy_instanced_text_core = { path = "../bevy_instanced_text_core", version = "0.2.0" }

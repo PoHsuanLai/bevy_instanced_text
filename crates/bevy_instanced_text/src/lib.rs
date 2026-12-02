@@ -96,6 +96,7 @@
 //!     .run();
 //! ```
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 pub use bevy_instanced_text_core::*;
 
 /// The model / layout / CPU-atlas / editing layer (`bevy_instanced_text_core`).
@@ -120,9 +121,6 @@ pub use bevy_instanced_text_render::{
     BatchOf, InstancedTextRenderPlugin, SelectionRenderPlugin, SelectionRenderSystems,
     TextViewBatches, TextViewRenderSystems,
 };
-#[cfg(feature = "widgets")]
-#[allow(deprecated)]
-pub use bevy_instanced_text_widgets::InstancedTextInteractionPlugin;
 #[cfg(feature = "widgets")]
 pub use bevy_instanced_text_widgets::{
     ClickKind, ClickTracker, DragPhase, HitTestMetrics, InstancedTextWidgetsPlugin, LastPress,

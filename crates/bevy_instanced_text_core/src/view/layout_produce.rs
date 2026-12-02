@@ -287,8 +287,8 @@ pub fn produce_layouts<T: TextContent>(
 ) {
     let _span = bevy::prelude::info_span!("produce_layouts").entered();
     let atlas_invalidated =
-        *last_atlas_gen != atlas.generation || text_params.rem_size.is_changed();
-    *last_atlas_gen = atlas.generation;
+        *last_atlas_gen != atlas.generation() || text_params.rem_size.is_changed();
+    *last_atlas_gen = atlas.generation();
 
     let mut env = text_params.borrow_env();
 

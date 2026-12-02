@@ -2,6 +2,7 @@
 name = "bevy_instanced_text_core"
 version = "0.2.0"
 edition = "2024"
+rust-version = "1.97.1"
 authors = ["PoHsuanLai"]
 license = "MIT OR Apache-2.0"
 readme = "README.md"
@@ -9,6 +10,10 @@ description = "Model, layout, CPU glyph atlas and editing model for bevy_instanc
 repository = "https://github.com/PoHsuanLai/bevy_instanced_text"
 keywords = ["bevy", "text", "layout", "editing", "engine"]
 categories = ["game-development"]
+
+[package.metadata.docs.rs]
+features = ["serialize", "system_clipboard"]
+rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = []
@@ -34,5 +39,6 @@ parley = { version = "0.11", default-features = false, features = ["std"] }
 
 serde = { version = "1.0", features = ["derive"], optional = true }
 thiserror = "2"
+unicode-segmentation = "1.12"
 bitflags = "2"
 bytemuck = { version = "1.14", features = ["derive"] }

@@ -183,7 +183,3 @@ impl Plugin for SharedInteractionPlugin {
         );
     }
 }
-
-/// Former name of [`InstancedTextWidgetsPlugin`].
-#[deprecated(since = "0.2.0", note = "renamed to `InstancedTextWidgetsPlugin`")]
-pub type InstancedTextInteractionPlugin<T> = InstancedTextWidgetsPlugin<T>;

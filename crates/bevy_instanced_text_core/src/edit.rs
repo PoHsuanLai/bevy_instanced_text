@@ -53,7 +53,7 @@ use crate::color::{TextCursorColor, TextSelectionColor};
 use crate::cursor::{CursorBlink, CursorSettings, CursorStyle};
 use crate::selection::{Selection, SelectionCollection, SelectionId, SelectionMode};
 use crate::text_edit::{
-    Anchor, AnchorBias, AnchorId, AnchorSet, CharOffset, EditDelta, EditVersion,
+    AnchorBias, AnchorId, AnchorSet, CharAnchor, CharOffset, EditDelta, EditVersion,
 };
 use crate::text_state::{CursorState, SelectableText, SelectionHighlight, SelectionState};
 
@@ -83,7 +83,7 @@ pub type ReplaceChars<T> = fn(&mut T, Range<usize>, &str);
 
 /// Resource holding the mutation hook for content type `T` (`None` = read-only).
 #[derive(Resource)]
-pub struct ContentMutator<T: TextContent>(pub Option<ReplaceChars<T>>);
+pub struct ContentMutator<T: TextContent>(pub(crate) Option<ReplaceChars<T>>);
 
 /// Opt-in marker making a view keyboard-editable: focused keyboard input is
 /// mapped to [`TextEdit`] commands, IME is enabled while focused, and
@@ -141,10 +141,10 @@ impl TextEditFilter {
 ///
 /// As edits include cursor motions, this fires even when the text is
 /// unchanged; check the content's change ticks if only text changes matter.
-/// Same name, shape and timing as Bevy's `bevy::text::TextEditChange`, whose
-/// `entity` field is private and so cannot be constructed here.
+/// Same shape and timing as Bevy's `bevy::text::TextEditChange`, which can only
+/// be constructed inside `bevy_text` (its `entity` field is private).
 #[derive(EntityEvent, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TextEditChange {
+pub struct TextEditApplied {
     /// The view whose content or selection changed.
     pub entity: Entity,
 }
@@ -273,6 +273,29 @@ fn class(c: char) -> CharClass {
 
 const WORD_WINDOW: usize = 256;
 
+/// Chars a grapheme-boundary search looks at on each side of the caret.
+const GRAPHEME_WINDOW: usize = 64;
+
+/// Start of the grapheme cluster (user-perceived character) ending at `pos`, so
+/// `\r\n`, emoji sequences and combining marks move and delete as one unit.
+fn grapheme_start_before<T: TextContent>(content: &T, pos: usize) -> usize {
+    use unicode_segmentation::UnicodeSegmentation;
+    let text = content.slice_chars(pos.saturating_sub(GRAPHEME_WINDOW)..pos);
+    text.graphemes(true)
+        .next_back()
+        .map_or(pos, |g| pos - g.chars().count())
+}
+
+/// End of the grapheme cluster starting at `pos`.
+fn grapheme_end_after<T: TextContent>(content: &T, pos: usize) -> usize {
+    use unicode_segmentation::UnicodeSegmentation;
+    let to = (pos + GRAPHEME_WINDOW).min(content.char_count());
+    let text = content.slice_chars(pos..to);
+    text.graphemes(true)
+        .next()
+        .map_or(pos, |g| pos + g.chars().count())
+}
+
 fn word_start_before<T: TextContent>(content: &T, pos: usize) -> usize {
     let from = pos.saturating_sub(WORD_WINDOW);
     let text = content.slice_chars(from..pos);
@@ -321,17 +344,30 @@ impl<T: TextContent> Editor<'_, T> {
         self.content.char_count()
     }
     fn head(&self) -> usize {
-        self.sel.selections.primary().head_offset().0
+        self.sel
+            .selections
+            .primary()
+            .head_offset()
+            .0
+            .min(self.len())
     }
     fn anchor(&self) -> usize {
-        self.sel.selections.primary().anchor_offset().0
+        self.sel
+            .selections
+            .primary()
+            .anchor_offset()
+            .0
+            .min(self.len())
     }
     fn has_selection(&self) -> bool {
         self.sel.selections.primary().has_selection()
     }
+    /// The primary selection, clamped to the current text: the host may have
+    /// replaced the content since the selection was made.
     fn range(&self) -> (usize, usize) {
         let (s, e) = self.sel.selections.primary().range();
-        (s.0, e.0)
+        let len = self.len();
+        (s.0.min(len), e.0.min(len))
     }
 
     fn set(&mut self, head: usize, anchor: usize) {
@@ -478,7 +514,8 @@ pub fn apply_text_edit<T: TextContent>(
         }
         TextEdit::Backspace => {
             let h = ed.head();
-            ed.delete_or_selection(h.saturating_sub(1)..h);
+            let start = grapheme_start_before(&*ed.content, h);
+            ed.delete_or_selection(start..h);
         }
         TextEdit::BackspaceWord => {
             let h = ed.head();
@@ -487,7 +524,8 @@ pub fn apply_text_edit<T: TextContent>(
         }
         TextEdit::Delete => {
             let h = ed.head();
-            ed.delete_or_selection(h..h + 1);
+            let end = grapheme_end_after(&*ed.content, h);
+            ed.delete_or_selection(h..end);
         }
         TextEdit::DeleteWord => {
             let h = ed.head();
@@ -499,7 +537,7 @@ pub fn apply_text_edit<T: TextContent>(
                 let s = ed.range().0;
                 ed.set(s, s);
             } else {
-                let h = ed.head().saturating_sub(1);
+                let h = grapheme_start_before(&*ed.content, ed.head());
                 ed.move_head(h, *extend);
             }
         }
@@ -508,8 +546,8 @@ pub fn apply_text_edit<T: TextContent>(
                 let e = ed.range().1;
                 ed.set(e, e);
             } else {
-                let h = ed.head() + 1;
-                ed.move_head(h.min(ed.len()), *extend);
+                let h = grapheme_end_after(&*ed.content, ed.head());
+                ed.move_head(h, *extend);
             }
         }
         TextEdit::WordLeft(extend) => {
@@ -631,6 +669,7 @@ pub fn apply_text_edit_queue<T: TextContent>(
             .as_ref()
             .map(|f| f as &(dyn Fn(char) -> bool + Send + Sync));
         let mut text_changed = false;
+        let mut moved = false;
         let mode = mode.copied().unwrap_or_default();
         let mut local_preedit = ImePreedit::default();
         let queue = &mut *queue;
@@ -655,6 +694,7 @@ pub fn apply_text_edit_queue<T: TextContent>(
                         content.set_changed();
                         text_changed = true;
                     }
+                    moved |= outcome.selection_changed || outcome.text_changed;
                 }
                 Some(Err(_)) => {}
                 None => {
@@ -666,7 +706,6 @@ pub fn apply_text_edit_queue<T: TextContent>(
 
         let edits = core::mem::take(&mut queue.pending);
         let mut iter = edits.into_iter();
-        let mut moved = false;
         while let Some(edit) = iter.next() {
             let outcome = apply_text_edit(
                 &edit,
@@ -690,7 +729,7 @@ pub fn apply_text_edit_queue<T: TextContent>(
             }
         }
         if text_changed || moved {
-            commands.trigger(TextEditChange { entity });
+            commands.trigger(TextEditApplied { entity });
         }
         if moved {
             let head = sel.selections.primary().head_offset();
@@ -775,7 +814,7 @@ impl Plugin for TextEditingTypesPlugin {
             .register_type::<SelectionId>()
             .register_type::<EditVersion>()
             .register_type::<AnchorBias>()
-            .register_type::<Anchor>()
+            .register_type::<CharAnchor>()
             .register_type::<EditDelta>()
             .register_type::<AnchorSet>()
             .register_type::<Selection>()
@@ -873,6 +912,42 @@ mod tests {
         f.apply(TextEdit::Delete);
         assert_eq!(f.text, "hélo");
         assert_eq!(f.head(), 2);
+    }
+
+    #[test]
+    fn typing_after_host_shortens_content_does_not_underflow() {
+        let mut f = Fixture::new("hello world", 0);
+        f.apply(TextEdit::SelectAll);
+        f.text = "hi".into();
+        f.constraints.1 = Some(10);
+        assert!(f.apply(TextEdit::Insert("x".into())).text_changed);
+        assert_eq!(f.text, "x");
+        f.text = "ab".into();
+        f.sel.selections.set_cursor(9usize);
+        f.apply(TextEdit::Backspace);
+        assert_eq!(f.text, "a");
+    }
+
+    #[test]
+    fn caret_steps_over_whole_grapheme_clusters() {
+        // "a", CRLF, a family emoji (ZWJ sequence), "e" + combining acute.
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+        let text = format!("a\r\n{family}e\u{301}");
+        let family_len = family.chars().count();
+        let mut f = Fixture::new(&text, 1);
+        f.apply(TextEdit::Right(false));
+        assert_eq!(f.head(), 3, "CRLF is one step");
+        f.apply(TextEdit::Right(false));
+        assert_eq!(f.head(), 3 + family_len, "the emoji sequence is one step");
+        f.apply(TextEdit::Left(false));
+        assert_eq!(f.head(), 3);
+        f.apply(TextEdit::Delete);
+        assert_eq!(f.text, "a\r\ne\u{301}");
+        f.apply(TextEdit::Backspace);
+        assert_eq!(f.text, "ae\u{301}");
+        f.apply(TextEdit::TextEnd(false));
+        f.apply(TextEdit::Backspace);
+        assert_eq!(f.text, "a");
     }
 
     #[test]
@@ -1100,7 +1175,7 @@ mod tests {
             .insert_resource(ContentMutator::<String>(Some(
                 <String as EditableContent>::replace_chars,
             )))
-            .add_observer(|t: On<TextEditChange>, mut c: ResMut<Changes>| c.0.push(t.entity))
+            .add_observer(|t: On<TextEditApplied>, mut c: ResMut<Changes>| c.0.push(t.entity))
             .add_systems(Update, apply_text_edit_queue::<String>);
         let e = app
             .world_mut()

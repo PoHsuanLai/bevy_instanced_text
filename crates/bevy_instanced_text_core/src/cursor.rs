@@ -34,6 +34,7 @@ pub struct CursorSettings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
 #[cfg_attr(feature = "serialize", derive(serde::Serialize, serde::Deserialize))]
 #[reflect(Default, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum CursorStyle {
     #[default]
     Line,

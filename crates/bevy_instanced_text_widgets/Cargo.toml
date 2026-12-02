@@ -2,6 +2,7 @@
 name = "bevy_instanced_text_widgets"
 version = "0.2.0"
 edition = "2024"
+rust-version = "1.97.1"
 authors = ["PoHsuanLai"]
 license = "MIT OR Apache-2.0"
 readme = "README.md"
@@ -9,6 +10,10 @@ description = "Input handling for bevy_instanced_text views: keyboard, pointer s
 repository = "https://github.com/PoHsuanLai/bevy_instanced_text"
 keywords = ["bevy", "text", "selection", "clipboard", "picking"]
 categories = ["game-development"]
+
+[package.metadata.docs.rs]
+features = ["serialize", "system_clipboard"]
+rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = []

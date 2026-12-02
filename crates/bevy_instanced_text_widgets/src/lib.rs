@@ -14,6 +14,7 @@
 //! The selection highlight itself is drawn by `bevy_instanced_text_render`; this
 //! crate does not depend on it.
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 pub mod a11y;
 pub mod bindings;
 pub mod hit_test;
@@ -36,14 +37,10 @@ pub use observers::{
     on_copy_shortcut, on_pointer_cancel, on_pointer_drag, on_pointer_drag_end, on_pointer_press,
     on_pointer_release, on_pointer_scroll,
 };
-#[allow(deprecated)]
-pub use plugin::InstancedTextInteractionPlugin;
 pub use plugin::{InstancedTextWidgetsPlugin, TextInteractionSystems};
 
 pub mod prelude {
     //! Common types for interactive text views.
-    #[allow(deprecated)]
-    pub use crate::InstancedTextInteractionPlugin;
     pub use crate::{
         ClickKind, ClickTracker, DragPhase, HitTestMetrics, InstancedTextWidgetsPlugin, LastPress,
         Modifier, MultiClickSettings, PointerDragState, ScrollDisabled, TextInteractionBindings,

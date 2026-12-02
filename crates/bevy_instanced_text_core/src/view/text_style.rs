@@ -13,6 +13,7 @@ use super::glyph::{BufferLine, TextStyle};
 
 /// Errors returned by [`styled_line`] and [`styled_lines`].
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum StyledLinesError {
     #[error(
         "styled span on line {line} contains '\\n'; split multi-line spans across entries in `styled_lines`"

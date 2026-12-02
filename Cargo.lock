@@ -1133,6 +1133,7 @@ dependencies = [
  "parley",
  "serde",
  "thiserror 2.0.18",
+ "unicode-segmentation",
 ]
 
 [[package]]

@@ -2,7 +2,7 @@
 
 Input handling for [`bevy_instanced_text`](https://crates.io/crates/bevy_instanced_text) views: keyboard mapping to `TextEdit` commands, pointer press/drag/multi-click selection, IME, focus and `Cmd/Ctrl+C` copy.
 
-`InstancedTextWidgetsPlugin<T>` (formerly `InstancedTextInteractionPlugin<T>`, kept as a deprecated alias) also adds the core editing plugin for `T`. It depends on `bevy_instanced_text_core` only, not on the renderer.
+`InstancedTextWidgetsPlugin<T>` also adds the core editing plugin for `T`. It depends on `bevy_instanced_text_core` only, not on the renderer.
 
 ## Features
 
@@ -14,7 +14,7 @@ Input handling for [`bevy_instanced_text`](https://crates.io/crates/bevy_instanc
 
 ## Editing events, constraints and accessibility
 
-- `TextEditChange` (core, an `EntityEvent`) fires once per view per frame when queued edits changed the text or the selection (cursor moves included, as in Bevy).
+- `TextEditApplied` (core, an `EntityEvent`) fires once per view per frame when queued edits changed the text or the selection (cursor moves included, as in Bevy).
 - `TextEditable { allow_newlines, max_characters }` and the `TextEditFilter` component are enforced for typed, pasted and IME-committed text; rejected insertions are ignored whole, like Bevy's `EditableText`.
 - Bevy's `SelectAllOnFocus` works on editable views: keyboard focus selects all at once, pointer focus selects on primary release unless a drag already made a selection.
 - `CursorSettings::blink_period` (default 1s, as in Bevy's `EditableText`) sets the blink cycle.
