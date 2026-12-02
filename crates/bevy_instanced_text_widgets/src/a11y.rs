@@ -18,6 +18,8 @@
 //!
 //! The node is touched only when its value or read-only flag actually changes.
 
+use std::borrow::Cow;
+
 use accesskit::Role;
 use bevy::a11y::{AccessibilityNode, AccessibilitySystems};
 use bevy::prelude::*;
@@ -45,16 +47,27 @@ impl Default for AccessibleTextSettings {
     }
 }
 
-/// The text to publish for a view.
-fn accessible_value<T: TextContent>(
-    content: &T,
-    layout: Option<&DisplayLayout>,
-    limit: usize,
-) -> String {
-    let len = content.char_count();
-    if len <= limit {
-        return content.slice_chars(0..len);
+/// Whether `content` has at most `limit` characters, without counting all of them.
+fn within_limit<T: TextContent>(content: &T, limit: usize) -> bool {
+    match content.as_contiguous_str() {
+        // Bytes bound characters from above (and, divided by four, from below).
+        Some(s) if s.len() <= limit => true,
+        Some(s) if s.len() / 4 > limit => false,
+        Some(s) => s.chars().nth(limit).is_none(),
+        None => content.char_count() <= limit,
     }
+}
+
+/// The full text of a view that is within the limit.
+fn full_text<T: TextContent>(content: &T) -> Cow<'_, str> {
+    match content.as_contiguous_str() {
+        Some(s) => Cow::Borrowed(s),
+        None => Cow::Owned(content.slice_chars(0..content.char_count())),
+    }
+}
+
+/// The rows currently laid out, joined by `\n`.
+fn visible_rows_text(layout: Option<&DisplayLayout>) -> String {
     layout.map_or_else(String::new, |layout| {
         layout
             .lines
@@ -65,10 +78,18 @@ fn accessible_value<T: TextContent>(
     })
 }
 
+fn role_of(editable: Option<&TextEditable>) -> Role {
+    match editable {
+        None => Role::Label,
+        Some(e) if e.allow_newlines => Role::MultilineTextInput,
+        Some(_) => Role::TextInput,
+    }
+}
+
 type A11yRow<T> = (
     Entity,
-    &'static InstancedText<T>,
-    Option<&'static DisplayLayout>,
+    Ref<'static, InstancedText<T>>,
+    Option<Ref<'static, DisplayLayout>>,
     Option<&'static TextEditable>,
     Option<&'static TextReadWriteMode>,
     Option<&'static mut AccessibilityNode>,
@@ -87,22 +108,46 @@ type A11yFilter<T> = (
 
 /// Create and refresh the [`AccessibilityNode`] of every [`SelectableText`] view
 /// whose content, visible rows or mode changed.
+///
+/// The full-text value is only rebuilt when the content changed; scrolling
+/// (a changed [`DisplayLayout`]) only costs the visible-rows value of long views.
 pub fn update_accessibility_nodes<T: TextContent>(
     mut views: Query<A11yRow<T>, A11yFilter<T>>,
     settings: Res<AccessibleTextSettings>,
     mut commands: Commands,
 ) {
     for (entity, content, layout, editable, mode, node) in &mut views {
-        let value = accessible_value(&content.0, layout, settings.full_text_limit);
+        let role = role_of(editable);
         let read_only = editable.is_none()
             || !matches!(
                 mode.copied().unwrap_or_default(),
                 TextReadWriteMode::Editable
             );
+        let full = within_limit(&**content, settings.full_text_limit);
+        let content_changed = content.is_changed();
+        let layout_changed = layout.as_ref().is_some_and(DetectChanges::is_changed);
         match node {
             Some(mut node) => {
-                if node.value() != Some(value.as_str()) {
-                    node.set_value(value);
+                let stale = if full {
+                    content_changed
+                } else {
+                    content_changed || layout_changed
+                };
+                if stale {
+                    if full {
+                        let value = full_text(&**content);
+                        if node.value() != Some(&*value) {
+                            node.set_value(value.into_owned());
+                        }
+                    } else {
+                        let value = visible_rows_text(layout.as_deref());
+                        if node.value() != Some(value.as_str()) {
+                            node.set_value(value);
+                        }
+                    }
+                }
+                if node.role() != role {
+                    node.set_role(role);
                 }
                 if node.is_read_only() != read_only {
                     if read_only {
@@ -113,13 +158,12 @@ pub fn update_accessibility_nodes<T: TextContent>(
                 }
             }
             None => {
-                let role = match editable {
-                    None => Role::Label,
-                    Some(e) if e.allow_newlines => Role::MultilineTextInput,
-                    Some(_) => Role::TextInput,
-                };
                 let mut node = accesskit::Node::new(role);
-                node.set_value(value);
+                if full {
+                    node.set_value(full_text(&**content));
+                } else {
+                    node.set_value(visible_rows_text(layout.as_deref()));
+                }
                 if read_only {
                     node.set_read_only();
                 }
@@ -289,5 +333,73 @@ mod tests {
             .id();
         app.update();
         assert_eq!(node(&app, short).value(), Some(""));
+    }
+
+    #[test]
+    fn role_follows_text_editable_changes() {
+        let mut app = app();
+        let e = app
+            .world_mut()
+            .spawn((InstancedText::<String>::new("ab"), TextEditable::default()))
+            .id();
+        app.update();
+        assert_eq!(node(&app, e).role(), Role::MultilineTextInput);
+        app.world_mut()
+            .get_mut::<TextEditable>(e)
+            .unwrap()
+            .allow_newlines = false;
+        app.update();
+        assert_eq!(node(&app, e).role(), Role::TextInput);
+        app.world_mut().entity_mut(e).remove::<TextEditable>();
+        app.world_mut().entity_mut(e).insert(SelectableText);
+        app.world_mut()
+            .get_mut::<InstancedText<String>>(e)
+            .unwrap()
+            .set_changed();
+        app.update();
+        assert_eq!(node(&app, e).role(), Role::Label);
+        assert!(node(&app, e).is_read_only());
+    }
+
+    #[test]
+    fn layout_changes_do_not_rebuild_the_full_text_value() {
+        let mut app = app();
+        let e = app
+            .world_mut()
+            .spawn((
+                InstancedText::<String>::new("ab"),
+                TextEditable::default(),
+                DisplayLayout::default(),
+            ))
+            .id();
+        app.update();
+        // Overwrite the stored value: a rebuild would reset it.
+        app.world_mut()
+            .get_mut::<AccessibilityNode>(e)
+            .unwrap()
+            .0
+            .set_value("sentinel");
+        app.world_mut()
+            .get_mut::<DisplayLayout>(e)
+            .unwrap()
+            .line_height = 30.0;
+        app.update();
+        assert_eq!(node(&app, e).value(), Some("sentinel"));
+        // A content change does rebuild it.
+        app.world_mut()
+            .get_mut::<InstancedText<String>>(e)
+            .unwrap()
+            .0
+            .push('c');
+        app.update();
+        assert_eq!(node(&app, e).value(), Some("abc"));
+    }
+
+    #[test]
+    fn limit_check_does_not_need_a_full_count() {
+        assert!(within_limit(&"é".repeat(10), 10));
+        assert!(!within_limit(&"é".repeat(11), 10));
+        assert!(within_limit(&String::new(), 0));
+        assert!(!within_limit(&"x".repeat(100), 10));
     }
 }

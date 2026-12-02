@@ -34,7 +34,7 @@ pub use interaction_states::{
 pub use keyboard::{key_to_edit, on_focused_text_edit_keyboard};
 pub use observers::{
     on_copy_shortcut, on_pointer_cancel, on_pointer_drag, on_pointer_drag_end, on_pointer_press,
-    on_pointer_release, on_pointer_scroll,
+    on_pointer_release, on_pointer_scroll, on_select_all_shortcut,
 };
 #[allow(deprecated)]
 pub use plugin::InstancedTextInteractionPlugin;
