@@ -8,6 +8,7 @@ pub mod layout_produce;
 pub mod measurement;
 pub mod overlay;
 pub mod plugin;
+pub(crate) mod preedit;
 pub mod row_metrics;
 pub mod text;
 pub mod text_style;
@@ -31,6 +32,7 @@ pub use overlay::{
     TextUnderlays, for_each_row_in_buffer_span,
 };
 pub use plugin::{InstancedTextPlugin, TextContentPlugin};
+pub use preedit::caret_position;
 pub use row_metrics::{
     RowMetrics, RowMetricsParam, ViewMetricsError, row_metrics, row_metrics_with_baseline,
 };

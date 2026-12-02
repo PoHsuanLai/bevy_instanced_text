@@ -418,7 +418,7 @@ mod tests {
             ))
             .id();
         app.update();
-        let mut queue = |app: &mut App, edits: &[TextEdit]| {
+        let queue = |app: &mut App, edits: &[TextEdit]| {
             let mut q = app.world_mut().get_mut::<TextEditQueue>(e).unwrap();
             for edit in edits {
                 q.queue_edit(edit.clone());

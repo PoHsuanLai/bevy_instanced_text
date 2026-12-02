@@ -222,7 +222,9 @@ impl TextEditQueue {
     }
 }
 
-/// In-progress IME composition (excluded from the content, like Bevy's preedit).
+/// In-progress IME composition. It is excluded from the content, like Bevy's
+/// preedit, and drawn underlined at the caret as a virtual inline span of the
+/// layout; [`caret_position`](crate::caret_position) places the caret within it.
 #[derive(Component, Default, Clone, Debug, PartialEq, Eq)]
 pub struct ImePreedit {
     /// Preedit string; empty when not composing.
@@ -686,6 +688,7 @@ pub fn apply_text_edit_queue<T: TextContent>(
         let mut moved = false;
         let mode = mode.copied().unwrap_or_default();
         let mut local_preedit = ImePreedit::default();
+        let preedit_before = preedit.as_deref().cloned();
         let queue = &mut *queue;
 
         // Resume a paste that was still pending on an earlier frame; edits queued
@@ -698,7 +701,10 @@ pub fn apply_text_edit_queue<T: TextContent>(
                         &mut content.bypass_change_detection().0,
                         mutator.0,
                         &mut sel,
-                        preedit.as_deref_mut().unwrap_or(&mut local_preedit),
+                        preedit
+                            .as_mut()
+                            .map(|p| p.bypass_change_detection())
+                            .unwrap_or(&mut local_preedit),
                         &mut clipboard,
                         mode,
                         &mut None,
@@ -743,7 +749,10 @@ pub fn apply_text_edit_queue<T: TextContent>(
                 &mut content.bypass_change_detection().0,
                 mutator.0,
                 &mut sel,
-                preedit.as_deref_mut().unwrap_or(&mut local_preedit),
+                preedit
+                    .as_mut()
+                    .map(|p| p.bypass_change_detection())
+                    .unwrap_or(&mut local_preedit),
                 &mut clipboard,
                 mode,
                 &mut queue.pending_paste,
@@ -758,6 +767,12 @@ pub fn apply_text_edit_queue<T: TextContent>(
                 queue.pending.extend(iter);
                 break;
             }
+        }
+        // Layout reacts to changes of the composition, so only flag real ones.
+        if let Some(preedit) = preedit.as_mut()
+            && Some(&**preedit) != preedit_before.as_ref()
+        {
+            preedit.set_changed();
         }
         if text_changed || moved {
             commands.trigger(TextEditApplied { entity });
