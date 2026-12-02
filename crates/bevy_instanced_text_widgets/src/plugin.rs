@@ -120,7 +120,7 @@ impl<T: EditableContent> InstancedTextWidgetsPlugin<T> {
     /// Like [`default`](Default::default) but lets queued `TextEdit` commands
     /// (typing, deleting, paste, IME commit) mutate the content.
     ///
-    /// Views must also carry [`TextEditable`] to receive keyboard input.
+    /// Views must also carry `TextEditable` to receive keyboard input.
     ///
     /// ```no_run
     /// use bevy::prelude::*;
