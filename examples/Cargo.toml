@@ -41,3 +41,7 @@ path = "text_edit.rs"
 [[example]]
 name = "ui_inspector"
 path = "ui_inspector.rs"
+
+[[example]]
+name = "perf_scenarios"
+path = "perf_scenarios.rs"
