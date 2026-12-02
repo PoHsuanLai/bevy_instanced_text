@@ -9,6 +9,7 @@ use bevy::prelude::*;
 use bevy::text::FontWeight;
 use core::fmt;
 use core::ops::Range;
+use std::borrow::Cow;
 
 /// Zero-based index of a logical line in the source [`super::text::TextContent`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Reflect)]
@@ -16,12 +17,15 @@ use core::ops::Range;
 pub struct BufferLine(pub u32);
 
 impl BufferLine {
+    /// Line zero.
     pub const ZERO: Self = Self(0);
 
+    /// Wrap a raw line index.
     pub const fn new(index: u32) -> Self {
         Self(index)
     }
 
+    /// The index as a `usize`.
     pub const fn as_usize(self) -> usize {
         self.0 as usize
     }
@@ -60,12 +64,15 @@ impl fmt::Display for BufferLine {
 pub struct DisplayRow(pub u32);
 
 impl DisplayRow {
+    /// Row zero.
     pub const ZERO: Self = Self(0);
 
+    /// Wrap a raw row index.
     pub const fn new(index: u32) -> Self {
         Self(index)
     }
 
+    /// The index as a `usize`.
     pub const fn as_usize(self) -> usize {
         self.0 as usize
     }
@@ -96,6 +103,7 @@ impl fmt::Display for DisplayRow {
 pub struct SourceByte(pub usize);
 
 impl SourceByte {
+    /// Byte offset zero.
     pub const ZERO: Self = Self(0);
 }
 
@@ -113,6 +121,7 @@ impl fmt::Display for SourceByte {
 pub struct RowByte(pub usize);
 
 impl RowByte {
+    /// Byte offset zero.
     pub const ZERO: Self = Self(0);
 }
 
@@ -159,6 +168,9 @@ pub struct LineShape {
     /// The font's underline and strikethrough metrics, from the first shaped
     /// run. `None` for empty or unshaped lines.
     pub decoration: Option<DecorationMetrics>,
+    /// Unrounded advance of the line in pixels; `width` rounded up to a
+    /// whole physical pixel. Words joined into a line add these.
+    pub(crate) advance: f32,
 }
 
 /// A font's underline and strikethrough placement in logical pixels, as parley
@@ -168,9 +180,13 @@ pub struct LineShape {
 #[reflect(Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct DecorationMetrics {
+    /// Offset from the baseline to the top of the underline.
     pub underline_offset: f32,
+    /// Underline thickness.
     pub underline_size: f32,
+    /// Offset from the baseline to the top of the strikethrough.
     pub strikethrough_offset: f32,
+    /// Strikethrough thickness.
     pub strikethrough_size: f32,
 }
 
@@ -180,7 +196,9 @@ bitflags::bitflags! {
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
     #[reflect(opaque, Default, Debug, PartialEq)]
     pub struct TextDecoration: u8 {
+        /// Underline.
         const UNDERLINE      = 0b001;
+        /// Strikethrough.
         const STRIKETHROUGH  = 0b010;
         /// Wavy underline (typically for diagnostics).
         const SQUIGGLE       = 0b100;
@@ -194,7 +212,9 @@ bitflags::bitflags! {
 #[reflect(Debug, PartialEq)]
 #[non_exhaustive]
 pub struct TextStyle {
+    /// Foreground (glyph) color.
     pub fg: Color,
+    /// Background color behind the glyphs, if any.
     pub bg: Option<Color>,
     /// Relative font scale (e.g. `1.3` for headings). `None` = layout default (`1.0`).
     pub font_scale: Option<f32>,
@@ -202,6 +222,7 @@ pub struct TextStyle {
     /// `Some(0.0)` forces upright glyphs even when `italic = true` without an italic face;
     /// `None` uses the layout/synthesis default when `italic = true`.
     pub skew: Option<f32>,
+    /// Corner radius of the background rectangle, in pixels.
     pub corner_radius: f32,
     /// Font weight (`100..=1000`). `None` = layout default. Weights `>= FontWeight::SEMIBOLD`
     /// select the entity's bold face when loaded, or synthesize bold if configured.
@@ -246,41 +267,49 @@ impl TextStyle {
         }
     }
 
+    /// Set the background color.
     pub fn with_bg(mut self, bg: Color) -> Self {
         self.bg = Some(bg);
         self
     }
 
+    /// Set the relative font scale.
     pub fn with_scale(mut self, font_scale: f32) -> Self {
         self.font_scale = Some(font_scale);
         self
     }
 
+    /// Set the horizontal skew applied to glyphs.
     pub fn with_skew(mut self, skew: f32) -> Self {
         self.skew = Some(skew);
         self
     }
 
+    /// Set the background corner radius, in pixels.
     pub fn with_corner_radius(mut self, corner_radius: f32) -> Self {
         self.corner_radius = corner_radius;
         self
     }
 
+    /// Set the font weight.
     pub fn with_weight(mut self, font_weight: FontWeight) -> Self {
         self.font_weight = Some(font_weight);
         self
     }
 
+    /// Mark the run italic.
     pub fn italic(mut self) -> Self {
         self.italic = true;
         self
     }
 
+    /// Use `font` for this run instead of the view's font.
     pub fn with_font(mut self, font: Handle<Font>) -> Self {
         self.font = Some(font);
         self
     }
 
+    /// Set the decorations (underline, strikethrough, squiggle) drawn on this run.
     pub fn with_decoration(mut self, decoration: TextDecoration) -> Self {
         self.decoration = decoration;
         self
@@ -292,6 +321,7 @@ impl TextStyle {
         self
     }
 
+    /// Attach a link target to this run.
     pub fn with_link(mut self, link: impl Into<Arc<str>>) -> Self {
         self.link = Some(link.into());
         self
@@ -306,10 +336,12 @@ impl TextStyle {
 pub struct StyledRun {
     /// Byte range within the parent [`LayoutRow::text`].
     pub byte_range: Range<RowByte>,
+    /// Styling of the run.
     pub style: TextStyle,
 }
 
 impl StyledRun {
+    /// Create a run covering `byte_range` with `style`.
     pub fn new(byte_range: Range<RowByte>, style: TextStyle) -> Self {
         Self { byte_range, style }
     }
@@ -354,6 +386,44 @@ pub struct LayoutRow {
     /// to source-byte-addressed APIs (cursor, selection, `x_at_byte`, `byte_at_x`).
     /// Sorted, non-overlapping, in `text`-relative [`RowByte`] coordinates.
     pub virtual_byte_ranges: Vec<Range<RowByte>>,
+}
+
+/// Strip one trailing line terminator (`"\n"`, `"\r\n"` or a lone `"\r"`)
+/// from a line of text.
+pub fn trim_line_end(text: &str) -> &str {
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    text.strip_suffix('\r').unwrap_or(text)
+}
+
+/// Whether `ch` breaks a line in Unicode terms: CR, LF, VT, FF, NEL, LS or PS.
+pub fn is_line_break_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
+/// The text to hand to the shaper for a row: the line terminator is removed
+/// and every other line-break character is replaced by a blank of the same
+/// UTF-8 length, so byte offsets into the result equal byte offsets into
+/// `text` and the shaper never starts a new line inside a row.
+pub fn shaping_text(text: &str) -> Cow<'_, str> {
+    let text = trim_line_end(text);
+    if !text.chars().any(is_line_break_char) {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(
+        text.chars()
+            .map(|c| match c {
+                c if !is_line_break_char(c) => c,
+                _ => match c.len_utf8() {
+                    1 => ' ',
+                    2 => '\u{a0}',
+                    _ => '\u{2003}',
+                },
+            })
+            .collect(),
+    )
 }
 
 impl LayoutRow {
@@ -473,5 +543,20 @@ mod tests {
             Some(RowByte(5)..RowByte(10))
         );
         assert_eq!(row.virtual_range_at_concat_byte(RowByte(10)), None);
+    }
+
+    #[test]
+    fn shaping_text_keeps_byte_offsets_and_removes_breaks() {
+        assert_eq!(trim_line_end("ab\r\n"), "ab");
+        assert_eq!(trim_line_end("ab\r"), "ab");
+        assert_eq!(trim_line_end("ab\n"), "ab");
+        assert_eq!(shaping_text("ab\r\n"), "ab");
+        for ch in ['\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'] {
+            let input = format!("a{ch}b");
+            let out = shaping_text(&input);
+            assert_eq!(out.len(), input.len(), "{ch:?}");
+            assert!(!out.chars().any(is_line_break_char), "{ch:?}");
+            assert!(out.starts_with('a') && out.ends_with('b'));
+        }
     }
 }

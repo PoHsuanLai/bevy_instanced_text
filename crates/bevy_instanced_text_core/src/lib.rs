@@ -21,8 +21,19 @@
 //! Requires Bevy's `TextPlugin` (included in `DefaultPlugins`) to be added before
 //! [`GlyphAtlasPlugin`].
 //!
+//! # Known limitations
+//!
+//! - `max_characters` counts Unicode scalar values (`char`s), not grapheme
+//!   clusters, as Bevy's `EditableText` does.
+//! - No right-to-left or bidirectional caret and selection behaviour: caret
+//!   placement and selection assume left-to-right order.
+//! - No undo or redo, as in Bevy 0.20's `EditableText`.
+//! - `String` content finds a line by scanning for newlines, so a lookup costs
+//!   O(line index); use a rope-backed [`TextContent`] for large documents.
+//!
 //! [`InstancedText<T>`]: InstancedText
 
+#![warn(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 pub mod atlas;
 pub mod clipboard;
@@ -33,12 +44,13 @@ pub mod selection;
 pub mod text_edit;
 pub mod text_state;
 pub mod view;
+mod visual_motion;
 
 pub use atlas::{
-    AtlasGeneration, BevyTextParams, DEFAULT_RASTER_SCALE, DEFAULT_SHAPE_CACHE_CAPACITY,
-    FontStyleFlags, GlyphAtlas, GlyphAtlasEntry, GlyphAtlasPlugin, GlyphAtlasSystems, GlyphInfo,
-    InvalidRasterScaleError, SOLID_TEXTURE_SIZE, ShapeLineError, ShapeSettings, ShapingScratch,
-    SolidQuadTexture, TextPipelineEnv, UvRect,
+    AtlasGeneration, BevyTextParams, DEFAULT_RASTER_SCALE, DEFAULT_SHAPE_CACHE_BYTES,
+    DEFAULT_SHAPE_CACHE_CAPACITY, FontStyleFlags, GlyphAtlas, GlyphAtlasEntry, GlyphAtlasPlugin,
+    GlyphAtlasSystems, GlyphInfo, InvalidRasterScaleError, SOLID_TEXTURE_SIZE, ShapeLineError,
+    ShapeSettings, ShapingScratch, SolidQuadTexture, TextPipelineEnv, UvRect,
 };
 pub use bevy::clipboard::{Clipboard, ClipboardError, ClipboardPlugin, ClipboardRead};
 pub use clipboard::{CopySelectionError, copy_selection, selection_text};
@@ -58,6 +70,7 @@ pub use text_edit::{
 };
 pub use text_state::{CursorState, SelectableText, SelectionHighlight, SelectionState};
 pub use view::*;
+pub use visual_motion::PreferredCaretX;
 
 pub mod prelude {
     //! Common types for spawning text views and driving the editing model.
@@ -77,10 +90,10 @@ pub mod prelude {
         AnchorBias, AnchorId, AnchorSet, CharAnchor, CharOffset, Clipboard, ClipboardError,
         ClipboardPlugin, ClipboardRead, CopySelectionError, CursorBlink, CursorSettings,
         CursorState, CursorStyle, DEFAULT_SEMANTIC_ESCAPE_CHARS, EditDelta, EditVersion,
-        EditableContent, ImePreedit, InvalidTextEditError, SelectableText, Selection,
-        SelectionCollection, SelectionHighlight, SelectionId, SelectionMode, SelectionState,
-        TextCursorColor, TextEditFilter, TextEditKind, TextEditQueue, TextEditSystems,
-        TextEditable, TextEditingPlugin, TextSelectionColor, caret_color, caret_overlay,
-        copy_selection, selection_color, selection_text,
+        EditableContent, ImePreedit, InvalidTextEditError, PreferredCaretX, SelectableText,
+        Selection, SelectionCollection, SelectionHighlight, SelectionId, SelectionMode,
+        SelectionState, TextCursorColor, TextEditFilter, TextEditKind, TextEditQueue,
+        TextEditSystems, TextEditable, TextEditingPlugin, TextSelectionColor, caret_color,
+        caret_overlay, caret_position, copy_selection, selection_color, selection_text,
     };
 }

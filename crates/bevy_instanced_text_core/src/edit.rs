@@ -35,15 +35,22 @@
 //! # Semantics and limits
 //!
 //! * Offsets are Unicode scalar values (`char`s), not grapheme clusters.
-//! * `Up`/`Down` and line start/end operate on buffer (hard) lines; there is no
-//!   soft-wrap awareness and no sticky column.
+//! * `Up`/`Down` and `LineStart`/`LineEnd` move by display row (soft wrap
+//!   included) and keep a preferred x position, see [`PreferredCaretX`], when
+//!   the view has a current [`DisplayLayout`]. [`apply_text_edit`] itself has no
+//!   layout and falls back to buffer (hard) lines and char columns, which
+//!   `HardLineStart`/`HardLineEnd` always use.
 //! * Any command collapses secondary cursors to the primary selection.
 //! * Word motion looks at most 256 chars away.
 
 use core::ops::Range;
+use std::borrow::Cow;
 use std::sync::Arc;
 
-use crate::view::{InstancedText, TextContent, TextLayoutSystems};
+use crate::view::{
+    DisplayLayout, InstancedText, TextContent, TextLayoutSystems, is_line_break_char,
+};
+use crate::visual_motion::{PreferredCaretX, apply_visual_motion};
 use bevy::clipboard::{Clipboard, ClipboardPlugin, ClipboardRead};
 use bevy::prelude::*;
 use bevy::text::{TextEdit, TextReadWriteMode};
@@ -63,23 +70,38 @@ pub trait EditableContent: TextContent {
     /// Replace the characters in `range` (char offsets, already clamped to the
     /// content length) with `text`.
     fn replace_chars(&mut self, range: Range<usize>, text: &str);
+
+    /// Like [`replace_chars`](Self::replace_chars), given the same range as
+    /// byte offsets of contiguous content. Override when the content can
+    /// skip converting `char` offsets.
+    fn replace_byte_range(&mut self, bytes: Range<usize>, chars: Range<usize>, text: &str) {
+        let _ = bytes;
+        self.replace_chars(chars, text);
+    }
 }
 
 impl EditableContent for String {
     fn replace_chars(&mut self, range: Range<usize>, text: &str) {
-        let byte = |chars: usize| {
-            self.char_indices()
-                .nth(chars)
-                .map_or(self.len(), |(b, _)| b)
+        let mut offsets = self.char_indices().map(|(b, _)| b).skip(range.start);
+        let start = offsets.next().unwrap_or(self.len());
+        let end = if range.end > range.start {
+            offsets
+                .nth(range.end - range.start - 1)
+                .unwrap_or(self.len())
+        } else {
+            start
         };
-        let (start, end) = (byte(range.start), byte(range.end));
         self.replace_range(start..end, text);
+    }
+
+    fn replace_byte_range(&mut self, bytes: Range<usize>, _chars: Range<usize>, text: &str) {
+        self.replace_range(bytes, text);
     }
 }
 
 /// Signature of the mutation hook installed by
 /// [`TextEditingPlugin::editable`](crate::TextEditingPlugin::editable).
-pub type ReplaceChars<T> = fn(&mut T, Range<usize>, &str);
+pub type ReplaceChars<T> = fn(&mut InstancedText<T>, Range<usize>, &str);
 
 /// Resource holding the mutation hook for content type `T` (`None` = read-only).
 #[derive(Resource)]
@@ -90,16 +112,39 @@ pub struct ContentMutator<T: TextContent>(pub(crate) Option<ReplaceChars<T>>);
 /// [`ImePreedit`] tracks composition.
 ///
 /// Editing can be restricted per entity with Bevy's [`TextReadWriteMode`].
+///
+/// ```
+/// use bevy::prelude::*;
+/// use bevy_instanced_text_core::{ImePreedit, InstancedText, TextEditable};
+///
+/// let mut world = World::new();
+/// let view = world.spawn((
+///     InstancedText::<String>::new("one line only"),
+///     TextEditable {
+///         allow_newlines: false,
+///         max_characters: Some(64),
+///     },
+/// ));
+/// // The required components come along.
+/// assert!(view.contains::<ImePreedit>());
+/// ```
 #[derive(Component, Clone, Copy, Debug, Reflect)]
 #[reflect(Component, Default, Debug)]
-#[require(SelectableText, TextEditQueue, ImePreedit, crate::CursorState)]
+#[require(
+    SelectableText,
+    TextEditQueue,
+    ImePreedit,
+    crate::CursorState,
+    crate::PreferredCaretX
+)]
 pub struct TextEditable {
     /// Whether newlines may be entered. Gates the Enter key and rejects
     /// `Insert` / `Paste` / `ImeCommit` text containing a line break
     /// (mirrors `EditableText::allow_newlines`; unlike Bevy this defaults to
     /// `true`, as these views are usually multi-line).
     pub allow_newlines: bool,
-    /// Maximum number of characters the content may hold (mirrors
+    /// Maximum number of characters the content may hold, counted in Unicode
+    /// scalar values (`char`s), not grapheme clusters (mirrors
     /// `EditableText::max_characters`). An `Insert` / `Paste` / `ImeCommit` that
     /// would exceed it is ignored; content that is already longer is left alone.
     pub max_characters: Option<usize>,
@@ -143,7 +188,7 @@ impl TextEditFilter {
 /// unchanged; check the content's change ticks if only text changes matter.
 /// Same shape and timing as Bevy's `bevy::text::TextEditChange`, which can only
 /// be constructed inside `bevy_text` (its `entity` field is private).
-#[derive(EntityEvent, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(EntityEvent, Clone, Copy, Debug, PartialEq, Eq, Reflect)]
 pub struct TextEditApplied {
     /// The view whose content or selection changed.
     pub entity: Entity,
@@ -152,7 +197,8 @@ pub struct TextEditApplied {
 /// Limits enforced by [`apply_text_edit`] on `Insert`, `Paste` and `ImeCommit`.
 #[derive(Clone, Copy)]
 pub struct EditConstraints<'a> {
-    /// Reject text containing `\n` or `\r`.
+    /// Reject text containing a line break: `\n`, `\r`, VT, FF, NEL, U+2028 or
+    /// U+2029.
     pub allow_newlines: bool,
     /// Reject insertions that would push the content past this many characters
     /// (the selection being replaced does not count).
@@ -174,7 +220,7 @@ impl Default for EditConstraints<'_> {
 
 impl EditConstraints<'_> {
     fn accepts(&self, text: &str, len_after_removal: usize) -> bool {
-        (self.allow_newlines || !text.contains(['\n', '\r']))
+        (self.allow_newlines || !text.chars().any(is_line_break_char))
             && self.filter.is_none_or(|f| text.chars().all(f))
             && self
                 .max_characters
@@ -212,8 +258,11 @@ impl TextEditQueue {
     }
 }
 
-/// In-progress IME composition (excluded from the content, like Bevy's preedit).
-#[derive(Component, Default, Clone, Debug, PartialEq, Eq)]
+/// In-progress IME composition. It is excluded from the content, like Bevy's
+/// preedit, and drawn underlined at the caret as a virtual inline span of the
+/// layout; [`caret_position`](crate::caret_position) places the caret within it.
+#[derive(Component, Default, Clone, Debug, PartialEq, Eq, Reflect)]
+#[reflect(Component, Default, Debug, PartialEq)]
 pub struct ImePreedit {
     /// Preedit string; empty when not composing.
     pub value: String,
@@ -231,6 +280,7 @@ impl ImePreedit {
 
 /// Result of applying one command.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EditOutcome {
     /// The content text was mutated.
     pub text_changed: bool,
@@ -271,33 +321,73 @@ fn class(c: char) -> CharClass {
     }
 }
 
+/// Chars a word-boundary search first looks at on each side of the caret; the
+/// window doubles while the word fills it.
 const WORD_WINDOW: usize = 256;
 
-/// Chars a grapheme-boundary search looks at on each side of the caret.
+/// Chars a grapheme-boundary search first looks at on each side of the caret;
+/// the window doubles until the cluster fits inside it.
 const GRAPHEME_WINDOW: usize = 64;
+
+/// Replace `\r\n` and lone `\r` with `\n`.
+fn normalize_newlines(text: &str) -> Cow<'_, str> {
+    if !text.contains('\r') {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+}
 
 /// Start of the grapheme cluster (user-perceived character) ending at `pos`, so
 /// `\r\n`, emoji sequences and combining marks move and delete as one unit.
 fn grapheme_start_before<T: TextContent>(content: &T, pos: usize) -> usize {
     use unicode_segmentation::UnicodeSegmentation;
-    let text = content.slice_chars(pos.saturating_sub(GRAPHEME_WINDOW)..pos);
-    text.graphemes(true)
-        .next_back()
-        .map_or(pos, |g| pos - g.chars().count())
+    let mut window = GRAPHEME_WINDOW;
+    loop {
+        let from = pos.saturating_sub(window);
+        let text = content.slice_chars(from..pos);
+        let Some(last) = text.graphemes(true).next_back() else {
+            return pos;
+        };
+        let len = last.chars().count();
+        if from == 0 || len < pos - from {
+            return pos - len;
+        }
+        window = window.saturating_mul(2);
+    }
 }
 
 /// End of the grapheme cluster starting at `pos`.
 fn grapheme_end_after<T: TextContent>(content: &T, pos: usize) -> usize {
     use unicode_segmentation::UnicodeSegmentation;
-    let to = (pos + GRAPHEME_WINDOW).min(content.char_count());
-    let text = content.slice_chars(pos..to);
-    text.graphemes(true)
-        .next()
-        .map_or(pos, |g| pos + g.chars().count())
+    let total = content.char_count();
+    let mut window = GRAPHEME_WINDOW;
+    loop {
+        let to = pos.saturating_add(window).min(total);
+        let text = content.slice_chars(pos..to);
+        let Some(first) = text.graphemes(true).next() else {
+            return pos;
+        };
+        let len = first.chars().count();
+        if to == total || len < to - pos {
+            return pos + len;
+        }
+        window = window.saturating_mul(2);
+    }
 }
 
 fn word_start_before<T: TextContent>(content: &T, pos: usize) -> usize {
-    let from = pos.saturating_sub(WORD_WINDOW);
+    let mut window = WORD_WINDOW;
+    loop {
+        let from = pos.saturating_sub(window);
+        let idx = word_start_in(content, from, pos);
+        if idx > from || from == 0 {
+            return idx;
+        }
+        window = window.saturating_mul(2);
+    }
+}
+
+fn word_start_in<T: TextContent>(content: &T, from: usize, pos: usize) -> usize {
     let text = content.slice_chars(from..pos);
     let mut idx = pos;
     let mut run: Option<CharClass> = None;
@@ -315,7 +405,19 @@ fn word_start_before<T: TextContent>(content: &T, pos: usize) -> usize {
 }
 
 fn word_end_after<T: TextContent>(content: &T, pos: usize) -> usize {
-    let to = (pos + WORD_WINDOW).min(content.char_count());
+    let total = content.char_count();
+    let mut window = WORD_WINDOW;
+    loop {
+        let to = pos.saturating_add(window).min(total);
+        let idx = word_end_in(content, pos, to);
+        if idx < to || to == total {
+            return idx;
+        }
+        window = window.saturating_mul(2);
+    }
+}
+
+fn word_end_in<T: TextContent>(content: &T, pos: usize, to: usize) -> usize {
     let text = content.slice_chars(pos..to);
     let mut idx = pos;
     let mut run: Option<CharClass> = None;
@@ -333,7 +435,7 @@ fn word_end_after<T: TextContent>(content: &T, pos: usize) -> usize {
 }
 
 struct Editor<'a, T: TextContent> {
-    content: &'a mut T,
+    content: &'a mut InstancedText<T>,
     mutator: Option<ReplaceChars<T>>,
     sel: &'a mut SelectionState,
     text_changed: bool,
@@ -360,7 +462,8 @@ impl<T: TextContent> Editor<'_, T> {
             .min(self.len())
     }
     fn has_selection(&self) -> bool {
-        self.sel.selections.primary().has_selection()
+        let (s, e) = self.range();
+        s < e
     }
     /// The primary selection, clamped to the current text: the host may have
     /// replaced the content since the selection was made.
@@ -399,6 +502,8 @@ impl<T: TextContent> Editor<'_, T> {
 
     /// Replace the selection with `text` unless `constraints` reject it.
     fn insert(&mut self, text: &str, constraints: &EditConstraints) -> bool {
+        let text = normalize_newlines(text);
+        let text = &*text;
         let (s, e) = self.range();
         if !constraints.accepts(text, self.len() - (e - s)) {
             return false;
@@ -454,7 +559,7 @@ impl<T: TextContent> Editor<'_, T> {
 )]
 pub fn apply_text_edit<T: TextContent>(
     edit: &TextEdit,
-    content: &mut T,
+    content: &mut InstancedText<T>,
     mutator: Option<ReplaceChars<T>>,
     sel: &mut SelectionState,
     preedit: &mut ImePreedit,
@@ -630,6 +735,8 @@ type EditRow<T> = (
     Option<&'static mut CursorBlink>,
     Option<&'static TextEditable>,
     Option<&'static TextEditFilter>,
+    Option<&'static DisplayLayout>,
+    Option<&'static mut PreferredCaretX>,
 );
 
 /// Drain every [`TextEditQueue`] and apply its commands.
@@ -654,6 +761,8 @@ pub fn apply_text_edit_queue<T: TextContent>(
         mut blink,
         editable,
         filter,
+        layout,
+        mut preferred,
     ) in &mut views
     {
         if queue.is_empty() {
@@ -672,6 +781,7 @@ pub fn apply_text_edit_queue<T: TextContent>(
         let mut moved = false;
         let mode = mode.copied().unwrap_or_default();
         let mut local_preedit = ImePreedit::default();
+        let preedit_before = preedit.as_deref().cloned();
         let queue = &mut *queue;
 
         // Resume a paste that was still pending on an earlier frame; edits queued
@@ -681,10 +791,13 @@ pub fn apply_text_edit_queue<T: TextContent>(
                 Some(Ok(text)) => {
                     let outcome = apply_text_edit(
                         &TextEdit::Insert(text.as_str().into()),
-                        &mut content.bypass_change_detection().0,
+                        content.bypass_change_detection(),
                         mutator.0,
                         &mut sel,
-                        preedit.as_deref_mut().unwrap_or(&mut local_preedit),
+                        preedit
+                            .as_mut()
+                            .map(|p| p.bypass_change_detection())
+                            .unwrap_or(&mut local_preedit),
                         &mut clipboard,
                         mode,
                         &mut None,
@@ -707,12 +820,32 @@ pub fn apply_text_edit_queue<T: TextContent>(
         let edits = core::mem::take(&mut queue.pending);
         let mut iter = edits.into_iter();
         while let Some(edit) = iter.next() {
+            // The layout describes the content as of the last layout pass, so it
+            // is only trusted until the text changes.
+            if !text_changed
+                && !content.is_changed()
+                && mode != TextReadWriteMode::Static
+                && let Some(layout) = layout
+                && apply_visual_motion(
+                    &edit,
+                    &**content,
+                    &mut sel,
+                    layout,
+                    preferred.as_deref_mut(),
+                )
+            {
+                moved = true;
+                continue;
+            }
             let outcome = apply_text_edit(
                 &edit,
-                &mut content.bypass_change_detection().0,
+                content.bypass_change_detection(),
                 mutator.0,
                 &mut sel,
-                preedit.as_deref_mut().unwrap_or(&mut local_preedit),
+                preedit
+                    .as_mut()
+                    .map(|p| p.bypass_change_detection())
+                    .unwrap_or(&mut local_preedit),
                 &mut clipboard,
                 mode,
                 &mut queue.pending_paste,
@@ -726,6 +859,15 @@ pub fn apply_text_edit_queue<T: TextContent>(
             if queue.pending_paste.is_some() {
                 queue.pending.extend(iter);
                 break;
+            }
+        }
+        // Layout reacts to changes of the composition, so only flag real ones.
+        if let Some(preedit) = preedit.as_mut()
+            && Some(&**preedit) != preedit_before.as_ref()
+        {
+            preedit.set_changed();
+            if let (Some(blink), Some(settings)) = (blink.as_deref_mut(), settings) {
+                blink.reset_on_move(settings);
             }
         }
         if text_changed || moved {
@@ -745,6 +887,7 @@ pub fn apply_text_edit_queue<T: TextContent>(
 
 /// System sets registered by [`TextEditingPlugin`].
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum TextEditSystems {
     /// Applies every [`TextEditQueue`] to content + selection, in `PostUpdate`
     /// before [`TextLayoutSystems`]. Input crates
@@ -783,7 +926,7 @@ impl<T: EditableContent> TextEditingPlugin<T> {
     /// (typing, deleting, paste, IME commit) mutate the content.
     pub fn editable() -> Self {
         Self {
-            mutator: Some(T::replace_chars),
+            mutator: Some(InstancedText::<T>::replace_chars),
         }
     }
 }
@@ -826,10 +969,13 @@ impl Plugin for TextEditingTypesPlugin {
             .register_type::<CursorStyle>()
             .register_type::<CursorBlink>()
             .register_type::<CursorState>()
+            .register_type::<PreferredCaretX>()
             .register_type::<SelectionState>()
             .register_type::<TextCursorColor>()
             .register_type::<TextSelectionColor>()
-            .register_type::<TextEditable>();
+            .register_type::<TextEditable>()
+            .register_type::<ImePreedit>()
+            .register_type::<TextEditApplied>();
         app.configure_sets(
             PostUpdate,
             TextEditSystems::ApplyEdits.before(TextLayoutSystems),
@@ -844,7 +990,7 @@ mod tests {
     type FixtureConstraints = (bool, Option<usize>, Option<fn(char) -> bool>);
 
     struct Fixture {
-        text: String,
+        text: InstancedText<String>,
         sel: SelectionState,
         preedit: ImePreedit,
         clipboard: Clipboard,
@@ -859,12 +1005,12 @@ mod tests {
             let mut sel = SelectionState::default();
             sel.selections.set_cursor(head);
             Self {
-                text: text.into(),
+                text: InstancedText::new(text),
                 sel,
                 preedit: ImePreedit::default(),
                 clipboard: Clipboard::default(),
                 paste: None,
-                mutator: Some(<String as EditableContent>::replace_chars),
+                mutator: Some(InstancedText::<String>::replace_chars),
                 mode: TextReadWriteMode::Editable,
                 constraints: (true, None, None),
             }
@@ -905,12 +1051,12 @@ mod tests {
     fn insert_and_backspace_use_char_offsets() {
         let mut f = Fixture::new("héllo", 2);
         assert!(f.apply(TextEdit::Insert("→".into())).text_changed);
-        assert_eq!(f.text, "hé→llo");
+        assert_eq!(*f.text, "hé→llo");
         assert_eq!(f.head(), 3);
         f.apply(TextEdit::Backspace);
-        assert_eq!(f.text, "héllo");
+        assert_eq!(*f.text, "héllo");
         f.apply(TextEdit::Delete);
-        assert_eq!(f.text, "hélo");
+        assert_eq!(*f.text, "hélo");
         assert_eq!(f.head(), 2);
     }
 
@@ -918,14 +1064,14 @@ mod tests {
     fn typing_after_host_shortens_content_does_not_underflow() {
         let mut f = Fixture::new("hello world", 0);
         f.apply(TextEdit::SelectAll);
-        f.text = "hi".into();
+        f.text = InstancedText::new("hi");
         f.constraints.1 = Some(10);
         assert!(f.apply(TextEdit::Insert("x".into())).text_changed);
-        assert_eq!(f.text, "x");
-        f.text = "ab".into();
+        assert_eq!(*f.text, "x");
+        f.text = InstancedText::new("ab");
         f.sel.selections.set_cursor(9usize);
         f.apply(TextEdit::Backspace);
-        assert_eq!(f.text, "a");
+        assert_eq!(*f.text, "a");
     }
 
     #[test]
@@ -942,12 +1088,12 @@ mod tests {
         f.apply(TextEdit::Left(false));
         assert_eq!(f.head(), 3);
         f.apply(TextEdit::Delete);
-        assert_eq!(f.text, "a\r\ne\u{301}");
+        assert_eq!(*f.text, "a\r\ne\u{301}");
         f.apply(TextEdit::Backspace);
-        assert_eq!(f.text, "ae\u{301}");
+        assert_eq!(*f.text, "ae\u{301}");
         f.apply(TextEdit::TextEnd(false));
         f.apply(TextEdit::Backspace);
-        assert_eq!(f.text, "a");
+        assert_eq!(*f.text, "a");
     }
 
     #[test]
@@ -956,7 +1102,7 @@ mod tests {
         f.apply(TextEdit::SelectAll);
         assert_eq!(f.range(), (0, 11));
         f.apply(TextEdit::Insert("x".into()));
-        assert_eq!(f.text, "x");
+        assert_eq!(*f.text, "x");
         assert_eq!(f.head(), 1);
     }
 
@@ -987,9 +1133,9 @@ mod tests {
         f.apply(TextEdit::WordRight(false));
         assert_eq!(f.head(), 7);
         f.apply(TextEdit::BackspaceWord);
-        assert_eq!(f.text, "foo   baz");
+        assert_eq!(*f.text, "foo   baz");
         f.apply(TextEdit::DeleteWord);
-        assert_eq!(f.text, "foo ");
+        assert_eq!(*f.text, "foo ");
     }
 
     #[test]
@@ -1021,12 +1167,12 @@ mod tests {
         f.apply(TextEdit::Copy);
         f.apply(TextEdit::TextEnd(false));
         f.apply(TextEdit::Paste);
-        assert_eq!(f.text, "hello worldhe");
+        assert_eq!(*f.text, "hello worldhe");
         f.apply(TextEdit::SelectAll);
         f.apply(TextEdit::Cut);
-        assert_eq!(f.text, "");
+        assert_eq!(*f.text, "");
         f.apply(TextEdit::Paste);
-        assert_eq!(f.text, "hello worldhe");
+        assert_eq!(*f.text, "hello worldhe");
     }
 
     #[test]
@@ -1035,7 +1181,7 @@ mod tests {
         f.mutator = None;
         assert!(f.apply(TextEdit::Insert("x".into())).ignored);
         assert!(f.apply(TextEdit::Backspace).ignored);
-        assert_eq!(f.text, "hello");
+        assert_eq!(*f.text, "hello");
         let out = f.apply(TextEdit::Right(false));
         assert!(!out.ignored);
         assert_eq!(f.head(), 1);
@@ -1051,7 +1197,7 @@ mod tests {
         assert!(!f.apply(TextEdit::Left(false)).ignored);
         f.mode = TextReadWriteMode::Static;
         assert!(f.apply(TextEdit::Left(false)).ignored);
-        assert_eq!(f.text, "abc");
+        assert_eq!(*f.text, "abc");
     }
 
     #[test]
@@ -1066,11 +1212,11 @@ mod tests {
         });
         assert!(f.preedit.is_composing());
         assert_eq!(f.preedit.cursor, Some((1, 2)));
-        assert_eq!(f.text, "ab", "preedit is excluded from the content");
+        assert_eq!(*f.text, "ab", "preedit is excluded from the content");
         f.apply(TextEdit::ImeCommit {
             value: "你".into()
         });
-        assert_eq!(f.text, "ab你");
+        assert_eq!(*f.text, "ab你");
         assert!(!f.preedit.is_composing());
         f.apply(TextEdit::clear_ime_compose());
         assert_eq!(f.preedit, ImePreedit::default());
@@ -1089,7 +1235,7 @@ mod tests {
         app.add_plugins(MinimalPlugins)
             .init_resource::<Clipboard>()
             .insert_resource(ContentMutator::<String>(Some(
-                <String as EditableContent>::replace_chars,
+                InstancedText::<String>::replace_chars,
             )))
             .add_systems(Update, apply_text_edit_queue::<String>);
         let e = app
@@ -1109,7 +1255,7 @@ mod tests {
         }
         app.update();
         let w = app.world();
-        assert_eq!(w.get::<InstancedText<String>>(e).unwrap().0, "abc");
+        assert_eq!(w.get::<InstancedText<String>>(e).unwrap().as_str(), "abc");
         assert!(w.get::<TextEditQueue>(e).unwrap().is_empty());
         assert_eq!(w.get::<CursorState>(e).unwrap().position, CharOffset(3));
     }
@@ -1119,21 +1265,21 @@ mod tests {
         let mut f = Fixture::new("abcd", 4);
         f.constraints.1 = Some(5);
         assert!(!f.apply(TextEdit::Insert("x".into())).ignored);
-        assert_eq!(f.text, "abcdx");
+        assert_eq!(*f.text, "abcdx");
         // Full: further insertion, paste-sized text and IME commits are ignored.
         assert!(f.apply(TextEdit::Insert("y".into())).ignored);
         assert!(f.apply(TextEdit::ImeCommit { value: "z".into() }).ignored);
-        assert_eq!(f.text, "abcdx");
+        assert_eq!(*f.text, "abcdx");
         // Replacing a selection frees room for the same amount.
         f.apply(TextEdit::SelectAll);
         assert!(!f.apply(TextEdit::Insert("12345".into())).ignored);
         assert!(f.apply(TextEdit::Insert("123456".into())).ignored);
-        assert_eq!(f.text, "12345");
+        assert_eq!(*f.text, "12345");
         // Deleting is never limited, and over-long existing content is kept.
         f.constraints.1 = Some(2);
         assert!(f.apply(TextEdit::Insert("a".into())).ignored);
         assert!(f.apply(TextEdit::Backspace).text_changed);
-        assert_eq!(f.text, "1234");
+        assert_eq!(*f.text, "1234");
     }
 
     #[test]
@@ -1143,7 +1289,7 @@ mod tests {
         assert!(!f.apply(TextEdit::Insert("23".into())).ignored);
         assert!(f.apply(TextEdit::Insert("4a".into())).ignored);
         assert!(f.apply(TextEdit::ImeCommit { value: "é".into() }).ignored);
-        assert_eq!(f.text, "123");
+        assert_eq!(*f.text, "123");
     }
 
     #[cfg(not(feature = "system_clipboard"))]
@@ -1155,13 +1301,13 @@ mod tests {
         assert!(f.apply(TextEdit::Paste).ignored);
         assert!(f.apply(TextEdit::Insert("\n".into())).ignored);
         assert!(f.apply(TextEdit::ImeCommit { value: "\r".into() }).ignored);
-        assert_eq!(f.text, "");
+        assert_eq!(*f.text, "");
         f.constraints.0 = true;
         f.constraints.1 = Some(2);
         assert!(f.apply(TextEdit::Paste).ignored);
         f.constraints.1 = Some(3);
         assert!(!f.apply(TextEdit::Paste).ignored);
-        assert_eq!(f.text, "a\nb");
+        assert_eq!(*f.text, "a\nb");
     }
 
     #[derive(Resource, Default)]
@@ -1173,7 +1319,7 @@ mod tests {
             .init_resource::<Clipboard>()
             .init_resource::<Changes>()
             .insert_resource(ContentMutator::<String>(Some(
-                <String as EditableContent>::replace_chars,
+                InstancedText::<String>::replace_chars,
             )))
             .add_observer(|t: On<TextEditApplied>, mut c: ResMut<Changes>| c.0.push(t.entity))
             .add_systems(Update, apply_text_edit_queue::<String>);
@@ -1232,6 +1378,74 @@ mod tests {
         // A later pass with a change fires again.
         queue(&mut app, e, &[TextEdit::Insert("z".into())]);
         assert_eq!(app.world().resource::<Changes>().0, [e, e]);
-        assert_eq!(app.world().get::<InstancedText<String>>(e).unwrap().0, "az");
+        assert_eq!(
+            app.world()
+                .get::<InstancedText<String>>(e)
+                .unwrap()
+                .as_str(),
+            "az"
+        );
+    }
+
+    #[test]
+    fn word_motion_and_deletion_cross_the_search_window() {
+        let long = "a".repeat(600);
+        let mut f = Fixture::new(&long, 600);
+        f.apply(TextEdit::WordLeft(false));
+        assert_eq!(f.head(), 0);
+        f.apply(TextEdit::WordRight(false));
+        assert_eq!(f.head(), 600);
+        f.apply(TextEdit::BackspaceWord);
+        assert_eq!(*f.text, "");
+    }
+
+    #[test]
+    fn insert_and_commit_normalize_carriage_returns() {
+        let mut f = Fixture::new("", 0);
+        f.apply(TextEdit::Insert("a\r\nb\rc".into()));
+        assert_eq!(*f.text, "a\nb\nc");
+        f.apply(TextEdit::ImeCommit {
+            value: "x\r\ny".into(),
+        });
+        assert_eq!(*f.text, "a\nb\ncx\ny");
+    }
+
+    #[test]
+    fn single_line_inputs_reject_every_unicode_line_break() {
+        for ch in [
+            '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+        ] {
+            let mut f = Fixture::new("", 0);
+            f.constraints.0 = false;
+            assert!(
+                f.apply(TextEdit::Insert(format!("a{ch}b").into())).ignored,
+                "{ch:?}"
+            );
+            assert_eq!(*f.text, "");
+        }
+    }
+
+    #[test]
+    fn backspace_with_stale_selection_after_content_shrinks() {
+        let mut f = Fixture::new("abc", 0);
+        f.sel.selections.primary_mut().head.offset = CharOffset(10);
+        f.sel.selections.primary_mut().anchor.offset = CharOffset(8);
+        f.apply(TextEdit::Backspace);
+        assert_eq!(*f.text, "ab");
+    }
+
+    #[test]
+    fn long_grapheme_clusters_delete_as_one_unit() {
+        let zalgo = format!("a{}", "\u{301}".repeat(200));
+        let mut f = Fixture::new(&format!("x{zalgo}"), 0);
+        f.sel.selections.set_cursor(f.text.chars().count());
+        f.apply(TextEdit::Backspace);
+        assert_eq!(*f.text, "x");
+        let mut f = Fixture::new(&format!("{zalgo}y"), 0);
+        f.apply(TextEdit::Delete);
+        assert_eq!(*f.text, "y");
+        let mut f = Fixture::new(&format!("{zalgo}y"), 0);
+        f.apply(TextEdit::Right(false));
+        assert_eq!(f.head(), 201);
     }
 }

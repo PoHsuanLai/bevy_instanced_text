@@ -31,16 +31,22 @@ use bevy_instanced_text_core::view::DisplayRow;
 use bevy_instanced_text_core::view::{
     BoldSynthesis, CornerRadii, DecorationMetrics, DisplayLayout, FontSynthesis, ItalicSynthesis,
     LayoutRow, LineShape, RowByte, RowRect, RowSpanX, RowVertical, ShapedGlyph, StyledRun,
-    TextDecoration, TextStyle, line_x_at_byte, row_band_metrics,
+    TextDecoration, TextStyle, expand_tabs, line_width, line_x_at_byte, row_band_metrics,
+    shaping_text, tab_stop_px,
 };
 
 /// Resolved font faces for one render call.
 #[derive(Clone, Debug, Default)]
 pub struct FontFaces {
+    /// Face used for regular text.
     pub regular: FontSource,
+    /// Bold face, if loaded.
     pub bold: Option<Handle<Font>>,
+    /// Italic face, if loaded.
     pub italic: Option<Handle<Font>>,
+    /// Bold italic face, if loaded.
     pub bold_italic: Option<Handle<Font>>,
+    /// Synthesis applied when a face is missing.
     pub synthesis: FontSynthesis,
 }
 
@@ -106,22 +112,74 @@ fn run_is_bold(run: &StyledRun) -> bool {
     matches!(run.style.font_weight, Some(w) if w >= FontWeight::SEMIBOLD)
 }
 
-/// GPU instance data for one quad (glyph, background band, overlay, or underline).
-/// Matches vertex attributes in `text.wesl`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect, bytemuck::Pod, bytemuck::Zeroable)]
-#[reflect(Default, Debug, PartialEq)]
+/// GPU instance data for one quad (glyph, background band, overlay, or underline),
+/// packed into 40 bytes. Matches the vertex attributes in `text.wesl` and
+/// `InstancedTextPipeline::specialize`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 pub struct TextQuadInstance {
+    /// Top-left corner in node-local logical pixels.
     pub position: Vec2,
-    pub uv_min: Vec2,
-    pub uv_max: Vec2,
+    /// Size in logical pixels.
     pub size: Vec2,
-    pub color: [f32; 4],
-    pub corner_radii: CornerRadii,
-    pub z_index: f32,
-    /// Horizontal skew factor for italic simulation (`0.0` = normal).
-    pub skew: f32,
-    pub(crate) _padding: [f32; 2],
+    /// Atlas UV rectangle `[min.x, min.y, max.x, max.y]` as unorm16.
+    pub(crate) uv: [u16; 4],
+    /// Color as sRGB red, green, blue and linear alpha, unorm8.
+    pub(crate) color: [u8; 4],
+    /// Corner radii `[tl, tr, bl, br]` in 1/32 pixel.
+    pub(crate) corner_radii: [u16; 4],
+    /// Draw-order bias and horizontal skew (`0` = upright), as signed 1/4096 units.
+    pub(crate) z_skew: [i16; 2],
+}
+
+/// Fixed-point scale of [`TextQuadInstance::corner_radii`].
+pub(crate) const CORNER_RADIUS_UNITS: f32 = 32.0;
+/// Fixed-point scale of the skew in [`TextQuadInstance::z_skew`].
+pub(crate) const SKEW_UNITS: f32 = 4096.0;
+
+impl TextQuadInstance {
+    /// Pack a quad. `color` is linear RGBA; `skew` is the horizontal shear
+    /// factor used for italic simulation (`0.0` = normal).
+    pub fn new(
+        position: Vec2,
+        size: Vec2,
+        uv: UvRect,
+        color: [f32; 4],
+        corner_radii: CornerRadii,
+        z_index: f32,
+        skew: f32,
+    ) -> Self {
+        let unorm16 = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u16;
+        let radius = |r: f32| (r.max(0.0) * CORNER_RADIUS_UNITS).round().min(65535.0) as u16;
+        let srgb = Srgba::from(LinearRgba::new(color[0], color[1], color[2], color[3]));
+        let unorm8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        Self {
+            position,
+            size,
+            uv: [
+                unorm16(uv.min.x),
+                unorm16(uv.min.y),
+                unorm16(uv.max.x),
+                unorm16(uv.max.y),
+            ],
+            color: [
+                unorm8(srgb.red),
+                unorm8(srgb.green),
+                unorm8(srgb.blue),
+                unorm8(color[3]),
+            ],
+            corner_radii: [
+                radius(corner_radii.tl),
+                radius(corner_radii.tr),
+                radius(corner_radii.bl),
+                radius(corner_radii.br),
+            ],
+            z_skew: [
+                z_index.round().clamp(-32768.0, 32767.0) as i16,
+                (skew * SKEW_UNITS).round().clamp(-32768.0, 32767.0) as i16,
+            ],
+        }
+    }
 }
 
 /// Per-batch render component holding quad instances and the bound atlas image.
@@ -129,7 +187,9 @@ pub struct TextQuadInstance {
 /// instance buffers.
 #[derive(Component, Clone, Debug, PartialEq)]
 pub struct GlyphBatch {
+    /// The quad instances.
     pub instances: Arc<[TextQuadInstance]>,
+    /// The atlas image the instances sample.
     pub atlas_texture: Handle<Image>,
 }
 
@@ -138,13 +198,19 @@ pub struct GlyphBatch {
 #[reflect(Component, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct BatchDrawData {
+    /// Transform from node-local to render space.
     pub affine: Affine2,
+    /// Clip rectangle, if any.
     pub clip: Option<Rect>,
+    /// UI stacking index.
     pub stack_index: u32,
+    /// The camera the batch renders through.
     pub target_camera: Option<Entity>,
+    /// Ordering among batches of the same view.
     pub sub_order: f32,
 }
 
+/// Everything the batch builder needs to turn a view's layout into instances.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct TextBatchContext {
@@ -152,13 +218,19 @@ pub struct TextBatchContext {
     pub view_style: ViewTextStyle,
     /// Selected glyph color and the selected row spans (see [`SelectedText`]).
     pub selected: Option<SelectedText>,
+    /// Left edge of the content area.
     pub content_start_x: f32,
+    /// Inset from the right edge of the content area.
     pub content_end_inset_x: f32,
+    /// Horizontal scroll offset in logical pixels.
     pub horizontal_scroll_offset: f32,
+    /// Font size in logical pixels.
     pub font_size: f32,
+    /// Resolved font faces.
     pub faces: FontFaces,
     /// Shaping settings (weight/width/style/features/variations/spacing/hinting/smoothing).
     pub shape: ShapeSettings,
+    /// Horizontal justification of rows.
     pub justify: bevy::text::Justify,
 }
 
@@ -176,20 +248,30 @@ pub struct TextBatchContext {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct ViewTextStyle {
+    /// View-wide background color.
     pub background: Option<Color>,
+    /// Whether the view is underlined.
     pub underline: bool,
+    /// Color of the view-wide underline.
     pub underline_color: Option<Color>,
+    /// Whether the view is struck through.
     pub strikethrough: bool,
+    /// Color of the view-wide strikethrough.
     pub strikethrough_color: Option<Color>,
+    /// Text shadow.
     pub shadow: Option<TextShadow>,
 }
 
 /// One selected horizontal span on a display row, in row-local pixels (the same
 /// space as [`RowSpanX::Range`]).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Debug, PartialEq)]
 pub struct SelectedRowSpan {
+    /// Row the span is on.
     pub display_row: DisplayRow,
+    /// Left edge of the span.
     pub x0: f32,
+    /// Right edge of the span.
     pub x1: f32,
 }
 
@@ -199,10 +281,13 @@ pub struct SelectedRowSpan {
 /// selected text color; a change rebuilds only the text batches. Bevy has no
 /// equivalent component (it keeps selection rects in `TextLayoutInfo`, which
 /// this crate does not produce).
-#[derive(Component, Clone, Debug, PartialEq)]
+#[derive(Component, Clone, Debug, PartialEq, Reflect)]
+#[reflect(Component, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct SelectedText {
+    /// Color of selected glyphs.
     pub color: Color,
+    /// The selected spans, sorted by display row.
     pub rows: Arc<[SelectedRowSpan]>,
 }
 
@@ -211,12 +296,16 @@ pub struct SelectedText {
 #[reflect(Component, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum BatchTier {
+    /// Drawn below the text, such as backgrounds.
     Below,
+    /// The glyphs themselves.
     Text,
+    /// Drawn above the text, such as carets and underlines.
     Above,
 }
 
 impl BatchTier {
+    /// Sort key; lower tiers draw first.
     pub const fn rank(self) -> u8 {
         match self {
             BatchTier::Below => 0,
@@ -228,9 +317,13 @@ impl BatchTier {
 
 /// CPU-prepared batch ready to sync into a [`GlyphBatch`] entity.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct PreparedBatch {
+    /// Which tier the batch belongs to.
     pub tier: BatchTier,
+    /// The atlas image the instances sample.
     pub texture: Handle<Image>,
+    /// The quad instances.
     pub instances: Arc<[TextQuadInstance]>,
 }
 
@@ -406,10 +499,7 @@ pub fn build_layout_glyph_batches(
     for line in layout.lines.iter() {
         let line_height = line.line_height.unwrap_or(default_line_height);
         let base_y = line.y_top + line_height * 0.5 + baseline_offset;
-        let line_width = line
-            .shape
-            .as_ref()
-            .map_or(line.text.len() as f32 * char_width, |s| s.width);
+        let line_width = line_width(line, char_width);
         let justify_offset = match ctx.justify {
             bevy::text::Justify::Left
             | bevy::text::Justify::Start
@@ -437,17 +527,15 @@ pub fn build_layout_glyph_batches(
                 .fold(0.0_f32, f32::max);
             line_below_bucket.push(
                 solid_id,
-                TextQuadInstance {
-                    position: Vec2::new(margin + bg_x_start, line.y_top),
-                    uv_min: solid_uv.min,
-                    uv_max: solid_uv.max,
-                    size: Vec2::new((content_width - bg_x_start).max(0.0), line_height),
-                    color: linear_rgba(bg),
-                    z_index: 0.0,
-                    corner_radii: CornerRadii::uniform(line_corner_radius),
-                    skew: 0.0,
-                    _padding: [0.0; 2],
-                },
+                TextQuadInstance::new(
+                    Vec2::new(margin + bg_x_start, line.y_top),
+                    Vec2::new((content_width - bg_x_start).max(0.0), line_height),
+                    solid_uv,
+                    linear_rgba(bg),
+                    CornerRadii::uniform(line_corner_radius),
+                    0.0,
+                    0.0,
+                ),
             );
         }
 
@@ -543,6 +631,7 @@ pub fn build_layout_glyph_batches(
                 face,
                 seg_x_start,
                 seg_font_size,
+                tab_px: tab_stop_px(char_width),
             };
 
             let decor = resolve_run_decor(&run.style, view);
@@ -713,17 +802,15 @@ fn glyph_quad(
 ) -> TextQuadInstance {
     let node_x = anchor.line_x + pen_x + info.offset.x;
     let node_y = anchor.base_y - info.offset.y;
-    TextQuadInstance {
-        position: Vec2::new(node_x, node_y),
-        uv_min: info.uv.min,
-        uv_max: info.uv.max,
-        size: info.size,
+    TextQuadInstance::new(
+        Vec2::new(node_x, node_y),
+        info.size,
+        info.uv,
         color,
-        z_index: 0.0,
-        corner_radii: CornerRadii::ZERO,
-        skew: style.skew,
-        _padding: [0.0; 2],
-    }
+        CornerRadii::ZERO,
+        0.0,
+        style.skew,
+    )
 }
 
 fn push_glyph(
@@ -780,6 +867,7 @@ struct RunPaint<'a> {
     face: RunFace,
     seg_x_start: f32,
     seg_font_size: f32,
+    tab_px: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -806,15 +894,16 @@ fn emit_unshaped_run_glyphs(
     let Some(slice) = line.text.get(range) else {
         return;
     };
-    let shape_text = slice.strip_suffix('\n').unwrap_or(slice);
-    let shape = atlas.shape_line_with_source(
-        shape_text,
+    let shape_text = shaping_text(slice);
+    let shaped = atlas.shape_line_with_source(
+        &shape_text,
         paint.seg_font_size,
         &paint.face.source,
         paint.face.flags,
         &paint.face.settings,
         env,
     );
+    let shape = expand_tabs(&shaped, &shape_text, paint.seg_x_start, paint.tab_px);
     for g in &shape.glyphs {
         push_glyph(
             g.atlas_entry.info,
@@ -847,20 +936,18 @@ fn emit_run_with_bg(
     let solid_id = solid.texture.id();
     targets.below.push(
         solid_id,
-        TextQuadInstance {
-            position: Vec2::new(
+        TextQuadInstance::new(
+            Vec2::new(
                 paint.anchor.line_x + paint.seg_x_start,
                 line.y_top + rb.band_top_y_offset,
             ),
-            uv_min: solid.uv.min,
-            uv_max: solid.uv.max,
-            size: Vec2::new(bg_width, rb.cap_to_descender),
-            color: linear_rgba(band.color),
-            z_index: 0.0,
-            corner_radii: CornerRadii::uniform(run.style.corner_radius),
-            skew: 0.0,
-            _padding: [0.0; 2],
-        },
+            Vec2::new(bg_width, rb.cap_to_descender),
+            solid.uv,
+            linear_rgba(band.color),
+            CornerRadii::uniform(run.style.corner_radius),
+            0.0,
+            0.0,
+        ),
     );
 
     emit_run_glyphs_only(line, run, paint, atlas, env, shape_usable, targets.text);
@@ -944,17 +1031,15 @@ fn push_overlay_quad(
 
     out.push(
         solid_id,
-        TextQuadInstance {
-            position: Vec2::new(node_x, node_y),
-            uv_min: solid_uv.min,
-            uv_max: solid_uv.max,
-            size: Vec2::new(width, height),
-            color: linear_rgba(rect.color),
-            z_index: 0.0,
-            corner_radii: rect.corners,
-            skew: 0.0,
-            _padding: [0.0; 2],
-        },
+        TextQuadInstance::new(
+            Vec2::new(node_x, node_y),
+            Vec2::new(width, height),
+            solid_uv,
+            linear_rgba(rect.color),
+            rect.corners,
+            0.0,
+            0.0,
+        ),
     );
 }
 
@@ -1086,17 +1171,15 @@ fn emit_run_decoration(
         let color = linear_rgba(color);
         out.push(
             solid_id,
-            TextQuadInstance {
-                position: Vec2::new(node_x, node_y),
-                uv_min: solid_uv.min,
-                uv_max: solid_uv.max,
-                size: Vec2::new(width, thickness),
+            TextQuadInstance::new(
+                Vec2::new(node_x, node_y),
+                Vec2::new(width, thickness),
+                solid_uv,
                 color,
-                z_index: 1.0,
-                corner_radii: CornerRadii::ZERO,
-                skew: 0.0,
-                _padding: [0.0; 2],
-            },
+                CornerRadii::ZERO,
+                1.0,
+                0.0,
+            ),
         );
     };
 
@@ -1111,6 +1194,19 @@ fn emit_run_decoration(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pack_color(linear: [f32; 4]) -> [u8; 4] {
+        TextQuadInstance::new(
+            Vec2::ZERO,
+            Vec2::ZERO,
+            UvRect::default(),
+            linear,
+            CornerRadii::ZERO,
+            0.0,
+            0.0,
+        )
+        .color
+    }
     use bevy_instanced_text_core::atlas::GlyphAtlasEntry;
 
     const RED: Color = Color::srgb(1.0, 0.0, 0.0);
@@ -1255,8 +1351,8 @@ mod tests {
         let quads = all_instances(&bucket);
         assert_eq!(quads.len(), 2);
         // Strikethrough is pushed first and sits above the underline.
-        assert_eq!(quads[0].color, linear_rgba(RED));
-        assert_eq!(quads[1].color, linear_rgba(GREEN));
+        assert_eq!(quads[0].color, pack_color(linear_rgba(RED)));
+        assert_eq!(quads[1].color, pack_color(linear_rgba(GREEN)));
         assert!(quads[0].position.y < quads[1].position.y);
         assert!(
             quads
@@ -1313,7 +1409,7 @@ mod tests {
             &mut bucket,
         );
         let colors: Vec<_> = all_instances(&bucket).iter().map(|q| q.color).collect();
-        let (blue, red) = (linear_rgba(BLUE), linear_rgba(RED));
+        let (blue, red) = (pack_color(linear_rgba(BLUE)), pack_color(linear_rgba(RED)));
         assert_eq!(colors, [blue, red, red, blue]);
     }
 
@@ -1349,5 +1445,42 @@ mod tests {
             ..style
         };
         assert_eq!(shadow.glyph_color(&emoji, 0.0), linear_rgba(BLUE));
+    }
+
+    #[test]
+    fn quad_instance_is_packed_and_round_trips_within_quantization() {
+        assert_eq!(size_of::<TextQuadInstance>(), 40);
+        let quad = TextQuadInstance::new(
+            Vec2::new(1.5, 2.5),
+            Vec2::new(10.0, 20.0),
+            UvRect {
+                min: Vec2::new(0.25, 0.5),
+                max: Vec2::new(0.75, 1.0),
+            },
+            linear_rgba(Color::srgba(0.8, 0.4, 0.1, 0.5)),
+            CornerRadii {
+                tl: 4.0,
+                tr: 2.5,
+                bl: 0.0,
+                br: 8.125,
+            },
+            1.0,
+            0.21,
+        );
+        let unorm16 = |v: u16| f32::from(v) / 65535.0;
+        assert_eq!(
+            quad.uv.map(unorm16),
+            [0.25, 0.5, 0.75, 1.0].map(|v: f32| unorm16((v * 65535.0).round() as u16))
+        );
+        assert!((unorm16(quad.uv[0]) - 0.25).abs() < 1e-4);
+        // Color is stored sRGB-encoded: the bytes are the original 8-bit sRGB values.
+        assert_eq!(quad.color, [204, 102, 26, 128]);
+        assert_eq!(
+            quad.corner_radii
+                .map(|r| f32::from(r) / CORNER_RADIUS_UNITS),
+            [4.0, 2.5, 0.0, 8.125]
+        );
+        assert_eq!(quad.z_skew[0], 1);
+        assert!((f32::from(quad.z_skew[1]) / SKEW_UNITS - 0.21).abs() < 1e-3);
     }
 }

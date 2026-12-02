@@ -4,11 +4,11 @@
 //! Bevy 0.20's shared `TextPlugin` resources (`TextPipeline`, `FontAtlasSet`,
 //! `FontCx`, `LayoutCx`, `ScaleCx`).
 
+use crate::view::font::sanitize_font_px;
 use bevy::asset::RenderAssetUsages;
 use bevy::asset::{AssetEvent, AssetId};
 use bevy::ecs::system::SystemParam;
 use bevy::math::FloatOrd;
-use bevy::platform::collections::HashMap;
 use bevy::platform::sync::Arc;
 use bevy::prelude::*;
 use bevy::text::{
@@ -18,9 +18,8 @@ use bevy::text::{
     TextLayoutInfo, TextPipeline,
 };
 use bevy::ui::ComputedUiRenderTargetInfo;
-use core::hash::{Hash, Hasher};
+use core::hash::{BuildHasher, Hash, Hasher};
 use core::num::NonZeroUsize;
-use std::collections::VecDeque;
 use thiserror::Error;
 
 /// Edge length in pixels of the solid-white fallback quad texture.
@@ -29,14 +28,20 @@ pub const SOLID_TEXTURE_SIZE: u32 = 4;
 /// Initial raster scale before any text view reports a render-target scale factor.
 pub const DEFAULT_RASTER_SCALE: f32 = 2.0;
 
-/// Default FIFO capacity on the shaped-line cache.
+/// Default entry capacity of the shaped-line cache.
 pub const DEFAULT_SHAPE_CACHE_CAPACITY: usize = 8192;
+
+/// Default memory budget of the shaped-line cache, in bytes (an estimate of
+/// the cached keys and glyph data).
+pub const DEFAULT_SHAPE_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Normalized UV rectangle `[min, max]` within an atlas image.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
 #[reflect(Default, Debug, PartialEq)]
 pub struct UvRect {
+    /// Lower-left (minimum) UV corner.
     pub min: Vec2,
+    /// Upper-right (maximum) UV corner.
     pub max: Vec2,
 }
 
@@ -86,7 +91,9 @@ pub struct AtlasGeneration(pub u64);
 /// Boolean face modifiers used when shaping a run with [`GlyphAtlas`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FontStyleFlags {
+    /// Whether to shape with a bold face.
     pub bold: bool,
+    /// Whether to shape with an italic face.
     pub italic: bool,
 }
 
@@ -138,10 +145,7 @@ impl ShapeSettings {
         hinting: Option<&FontHinting>,
         rem_size: RemSize,
     ) -> Self {
-        let px = match letter_spacing.copied().unwrap_or_default() {
-            LetterSpacing::Px(px) => px,
-            LetterSpacing::Rem(rem) => rem * rem_size.0,
-        };
+        let px = crate::view::font::letter_spacing_px(letter_spacing, rem_size);
         let mut hasher = std::hash::DefaultHasher::new();
         if font.font_features != FontFeatures::default() {
             format!("{:?}", font.font_features).hash(&mut hasher);
@@ -196,27 +200,40 @@ impl Hash for ShapeSettings {
 #[derive(Debug, Clone, PartialEq, Error)]
 #[non_exhaustive]
 pub enum InvalidRasterScaleError {
+    /// The scale was zero, negative, or not finite.
     #[error("raster scale must be positive and finite, got {scale}")]
-    NonPositiveOrNonFinite { scale: f32 },
+    NonPositiveOrNonFinite {
+        /// The rejected scale.
+        scale: f32,
+    },
 }
 
 /// Typed failure returned by [`GlyphAtlas::try_shape_line_with_source`].
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum ShapeLineError {
+    /// The referenced font handle has not finished loading into `FontCx`.
     #[error("referenced font handle has not finished loading into FontCx")]
     FontNotLoaded,
+    /// The font size is not a positive finite number.
+    #[error("font size {0} is not a positive finite number")]
+    InvalidFontSize(f32),
+    /// Bevy's `TextPipeline` failed to shape the line.
     #[error("Bevy TextPipeline failed: {0}")]
     Pipeline(#[from] TextError),
+    /// The atlas image is missing from `Assets<Image>`.
     #[error("atlas image {0:?} missing from Assets<Image>")]
     MissingAtlasImage(AssetId<Image>),
 }
 
 /// Solid-white quad texture and interior UV sample used for backgrounds, carets,
 /// and selection highlights.
-#[derive(Resource, Clone, Debug)]
+#[derive(Resource, Clone, Debug, Reflect)]
+#[reflect(Resource, Debug)]
 pub struct SolidQuadTexture {
+    /// Handle to the white texture.
     pub texture: Handle<Image>,
+    /// UV rectangle sampling the texture interior.
     pub uv: UvRect,
 }
 
@@ -255,14 +272,23 @@ pub struct ShapingScratch {
 /// Borrowed view of Bevy 0.20's shared text-pipeline resources, asset stores,
 /// and reusable shaping scratch buffers.
 pub struct TextPipelineEnv<'a> {
+    /// Bevy's shared `TextPipeline`.
     pub text_pipeline: &'a mut TextPipeline,
+    /// Bevy's glyph atlases, keyed by font and size.
     pub font_atlas_set: &'a mut FontAtlasSet,
+    /// Font collection and font data.
     pub font_cx: &'a mut FontCx,
+    /// Parley layout context.
     pub layout_cx: &'a mut LayoutCx,
+    /// Parley scale context.
     pub scale_cx: &'a mut ScaleCx,
+    /// Loaded font assets.
     pub fonts: &'a Assets<Font>,
+    /// Image assets holding the glyph atlas textures.
     pub images: &'a mut Assets<Image>,
+    /// Root font size used to resolve `rem` units.
     pub rem_size: RemSize,
+    /// Reusable scratch buffers.
     pub scratch: &'a mut ShapingScratch,
 }
 
@@ -270,14 +296,23 @@ pub struct TextPipelineEnv<'a> {
 /// [`ShapingScratch`] so systems can construct a [`TextPipelineEnv`].
 #[derive(SystemParam)]
 pub struct BevyTextParams<'w> {
+    /// Bevy's shared `TextPipeline`.
     pub text_pipeline: ResMut<'w, TextPipeline>,
+    /// Bevy's glyph atlases, keyed by font and size.
     pub font_atlas_set: ResMut<'w, FontAtlasSet>,
+    /// Font collection and font data.
     pub font_cx: ResMut<'w, FontCx>,
+    /// Parley layout context.
     pub layout_cx: ResMut<'w, LayoutCx>,
+    /// Parley scale context.
     pub scale_cx: ResMut<'w, ScaleCx>,
+    /// Loaded font assets.
     pub fonts: Res<'w, Assets<Font>>,
+    /// Image assets holding the glyph atlas textures.
     pub images: ResMut<'w, Assets<Image>>,
+    /// Root font size used to resolve `rem` units.
     pub rem_size: Res<'w, RemSize>,
+    /// Reusable scratch buffers.
     pub scratch: ResMut<'w, ShapingScratch>,
 }
 
@@ -427,15 +462,111 @@ impl bevy::platform::collections::Equivalent<ShapeCacheKey> for ShapeCacheKeyRef
     }
 }
 
+/// Entries per set of the shaped-line cache.
+const SHAPE_CACHE_WAYS: usize = 8;
+
+struct ShapeCacheEntry {
+    hash: u64,
+    key: ShapeCacheKey,
+    shape: Arc<crate::view::glyph::LineShape>,
+    bytes: usize,
+}
+
+/// Set-associative shaped-line cache: a power-of-two number of sets of
+/// [`SHAPE_CACHE_WAYS`] entries each. A hit moves its entry to the back of its
+/// set and a full set evicts its front, so each set is a small LRU. Beyond the
+/// entry capacity the cache is bounded by an estimate of its memory use.
+struct ShapeCache {
+    sets: Vec<Vec<ShapeCacheEntry>>,
+    len: usize,
+    bytes: usize,
+    max_bytes: usize,
+    /// Next set to evict from when over the byte budget.
+    cursor: usize,
+}
+
+impl ShapeCache {
+    fn new(capacity: usize, max_bytes: usize) -> Self {
+        let sets = 1usize << (capacity / SHAPE_CACHE_WAYS).max(1).ilog2();
+        Self {
+            sets: (0..sets).map(|_| Vec::new()).collect(),
+            len: 0,
+            bytes: 0,
+            max_bytes,
+            cursor: 0,
+        }
+    }
+
+    fn set_index(&self, hash: u64) -> usize {
+        hash as usize & (self.sets.len() - 1)
+    }
+
+    fn hash_of(key: &ShapeCacheKeyRef<'_>) -> u64 {
+        bevy::platform::hash::FixedHasher.hash_one(key)
+    }
+
+    fn get(
+        &mut self,
+        lookup: &ShapeCacheKeyRef<'_>,
+        hash: u64,
+    ) -> Option<Arc<crate::view::glyph::LineShape>> {
+        use bevy::platform::collections::Equivalent;
+        let index = self.set_index(hash);
+        let set = &mut self.sets[index];
+        let pos = set
+            .iter()
+            .position(|e| e.hash == hash && lookup.equivalent(&e.key))?;
+        set[pos..].rotate_left(1);
+        set.last().map(|e| Arc::clone(&e.shape))
+    }
+
+    fn insert(&mut self, hash: u64, key: ShapeCacheKey, shape: Arc<crate::view::glyph::LineShape>) {
+        let bytes = core::mem::size_of::<ShapeCacheEntry>()
+            + key.text.len()
+            + shape.glyphs.len() * core::mem::size_of::<crate::view::glyph::ShapedGlyph>();
+        let index = self.set_index(hash);
+        if self.sets[index].len() >= SHAPE_CACHE_WAYS {
+            self.evict_front(index);
+        }
+        self.sets[index].push(ShapeCacheEntry {
+            hash,
+            key,
+            shape,
+            bytes,
+        });
+        self.len += 1;
+        self.bytes += bytes;
+        while self.bytes > self.max_bytes && self.len > 1 {
+            let index = self.cursor % self.sets.len();
+            self.cursor = self.cursor.wrapping_add(1);
+            if !self.sets[index].is_empty() {
+                self.evict_front(index);
+            }
+        }
+    }
+
+    fn evict_front(&mut self, index: usize) {
+        let evicted = self.sets[index].remove(0);
+        self.len -= 1;
+        self.bytes -= evicted.bytes;
+    }
+
+    fn clear(&mut self) {
+        self.sets.iter_mut().for_each(Vec::clear);
+        self.len = 0;
+        self.bytes = 0;
+    }
+}
+
 /// Shaped-line cache and raster scale resource.
 #[derive(Resource)]
 pub struct GlyphAtlas {
     /// Bumped whenever the shape cache clears.
     generation: AtlasGeneration,
-    shape_cache: HashMap<ShapeCacheKey, Arc<crate::view::glyph::LineShape>>,
-    shape_cache_order: VecDeque<ShapeCacheKey>,
+    /// `None` disables caching.
+    shape_cache: Option<ShapeCache>,
     raster_scale: f32,
-    shape_cache_capacity: Option<NonZeroUsize>,
+    shape_by_word: bool,
 }
 
 impl Default for GlyphAtlas {
@@ -458,20 +589,46 @@ impl GlyphAtlas {
 
     /// Construct a [`GlyphAtlas`] with a custom shape-cache capacity (`None` disables caching).
     pub fn with_capacity(shape_cache_capacity: Option<NonZeroUsize>) -> Self {
-        let cap = shape_cache_capacity.map_or(0, NonZeroUsize::get);
+        Self::with_limits(shape_cache_capacity, DEFAULT_SHAPE_CACHE_BYTES)
+    }
+
+    /// Construct a [`GlyphAtlas`] whose shape cache holds at most
+    /// `shape_cache_capacity` lines (`None` disables caching) and roughly
+    /// `shape_cache_bytes` bytes.
+    pub fn with_limits(
+        shape_cache_capacity: Option<NonZeroUsize>,
+        shape_cache_bytes: usize,
+    ) -> Self {
         Self {
             generation: AtlasGeneration(0),
-            shape_cache: HashMap::with_capacity(cap),
-            shape_cache_order: VecDeque::with_capacity(cap),
+            shape_cache: shape_cache_capacity
+                .map(|capacity| ShapeCache::new(capacity.get(), shape_cache_bytes)),
             raster_scale: DEFAULT_RASTER_SCALE,
-            shape_cache_capacity,
+            shape_by_word: true,
         }
+    }
+
+    /// Whether ASCII lines are shaped word by word on a cache miss (the default).
+    ///
+    /// Each word (with the spaces after it) is cached on its own, so editing
+    /// one word of a line reshapes only that word. The glyphs match shaping the
+    /// whole line for monospaced fonts. Views with explicit `font_features` or
+    /// `font_variations` always shape whole lines; disable this for fonts that
+    /// kern or substitute across a space.
+    pub fn shape_by_word(&self) -> bool {
+        self.shape_by_word
+    }
+
+    /// See [`shape_by_word`](Self::shape_by_word).
+    pub fn set_shape_by_word(&mut self, enabled: bool) {
+        self.shape_by_word = enabled;
     }
 
     /// Clear the shaped-line cache and bump `generation`.
     pub fn clear(&mut self) {
-        self.shape_cache.clear();
-        self.shape_cache_order.clear();
+        if let Some(cache) = &mut self.shape_cache {
+            cache.clear();
+        }
         self.generation.0 += 1;
     }
 
@@ -533,7 +690,9 @@ impl Plugin for GlyphAtlasPlugin {
             SolidQuadTexture::new(&mut images)
         };
 
-        app.init_resource::<GlyphAtlas>()
+        app.register_type::<SolidQuadTexture>()
+            .register_type::<UvRect>()
+            .init_resource::<GlyphAtlas>()
             .init_resource::<ShapingScratch>()
             .insert_resource(solid)
             .configure_sets(
@@ -569,6 +728,11 @@ fn sync_atlas_scale(
     else {
         return;
     };
+    // Compare first: `set_raster_scale` goes through `DerefMut`, which would flag
+    // the atlas as changed every frame.
+    if (atlas.raster_scale() - scale).abs() < f32::EPSILON {
+        return;
+    }
     if let Err(err) = atlas.set_raster_scale(scale) {
         warn!("ignoring invalid UI render target scale factor: {err}");
     }
@@ -592,6 +756,34 @@ fn invalidate_shape_cache_on_font_change(
     if mutated {
         atlas.clear();
     }
+}
+
+/// Words of `text`, each with the spaces that follow it, and their byte offsets.
+fn words_with_trailing_spaces(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    core::iter::from_fn(move || {
+        if start >= bytes.len() {
+            return None;
+        }
+        let word_start = start;
+        let mut end = start;
+        while end < bytes.len() && bytes[end] != b' ' {
+            end += 1;
+        }
+        while end < bytes.len() && bytes[end] == b' ' {
+            end += 1;
+        }
+        start = end;
+        Some((word_start, &text[word_start..end]))
+    })
+}
+
+/// Lines worth shaping word by word: plain ASCII with at least two words.
+fn is_word_splittable(text: &str) -> bool {
+    text.is_ascii()
+        && !text.contains(['\t', '\n', '\r'])
+        && words_with_trailing_spaces(text).nth(1).is_some()
 }
 
 mod shaping {
@@ -643,18 +835,22 @@ mod shaping {
                 env,
             ) {
                 Ok(shape) => shape,
-                Err(ShapeLineError::FontNotLoaded) => Arc::new(LineShape {
-                    decoration: None,
-                    glyphs: Vec::new(),
-                    width: 0.0,
-                    font_size,
-                }),
+                Err(ShapeLineError::FontNotLoaded | ShapeLineError::InvalidFontSize(_)) => {
+                    Arc::new(LineShape {
+                        decoration: None,
+                        glyphs: Vec::new(),
+                        width: 0.0,
+                        advance: 0.0,
+                        font_size,
+                    })
+                }
                 Err(err) => {
                     warn!("shape_line_with_source failed: {err}");
                     Arc::new(LineShape {
                         decoration: None,
                         glyphs: Vec::new(),
                         width: 0.0,
+                        advance: 0.0,
                         font_size,
                     })
                 }
@@ -672,6 +868,8 @@ mod shaping {
             settings: &ShapeSettings,
             env: &mut TextPipelineEnv<'_>,
         ) -> Result<Arc<LineShape>, ShapeLineError> {
+            let font_size =
+                sanitize_font_px(font_size).ok_or(ShapeLineError::InvalidFontSize(font_size))?;
             let lookup = ShapeCacheKeyRef {
                 text,
                 font_size: FloatOrd(font_size),
@@ -680,32 +878,79 @@ mod shaping {
                 settings,
             };
 
-            if let Some(cached) = self.shape_cache.get(&lookup) {
-                return Ok(Arc::clone(cached));
+            let hash = ShapeCache::hash_of(&lookup);
+            if let Some(cache) = &mut self.shape_cache
+                && let Some(cached) = cache.get(&lookup, hash)
+            {
+                return Ok(cached);
             }
 
-            let shape = self.drive_pipeline(text, font_size, font_source, style, settings, env)?;
-
-            if let Some(capacity) = self.shape_cache_capacity {
-                if self.shape_cache_order.len() >= capacity.get()
-                    && let Some(victim) = self.shape_cache_order.pop_front()
-                {
-                    self.shape_cache.remove(&victim);
-                }
-                let key = ShapeCacheKey {
-                    text: Arc::from(text),
-                    font_size: FloatOrd(font_size),
-                    font_source: FontSourceKey::from_source(font_source),
-                    style,
-                    settings: settings.clone(),
-                };
-                let arc = Arc::new(shape);
-                self.shape_cache.insert(key.clone(), Arc::clone(&arc));
-                self.shape_cache_order.push_back(key);
-                Ok(arc)
+            // Explicit OpenType features or variations may form ligatures or
+            // contextual forms across spaces, so they keep whole-line shaping.
+            let word_safe = settings.font_features == FontFeatures::default()
+                && settings.font_variations == FontVariations::default();
+            let shape = if self.shape_by_word && word_safe && is_word_splittable(text) {
+                self.shape_words(text, font_size, font_source, style, settings, env)?
             } else {
-                Ok(Arc::new(shape))
+                self.drive_pipeline(text, font_size, font_source, style, settings, env)?
+            };
+
+            let shape = Arc::new(shape);
+            if let Some(cache) = &mut self.shape_cache {
+                cache.insert(
+                    hash,
+                    ShapeCacheKey {
+                        text: Arc::from(text),
+                        font_size: FloatOrd(font_size),
+                        font_source: FontSourceKey::from_source(font_source),
+                        style,
+                        settings: settings.clone(),
+                    },
+                    Arc::clone(&shape),
+                );
             }
+            Ok(shape)
+        }
+
+        /// Shape `text` as consecutive words, each through the shape cache, and
+        /// join the results.
+        fn shape_words(
+            &mut self,
+            text: &str,
+            font_size: f32,
+            font_source: &FontSource,
+            style: FontStyleFlags,
+            settings: &ShapeSettings,
+            env: &mut TextPipelineEnv<'_>,
+        ) -> Result<LineShape, ShapeLineError> {
+            let mut glyphs = Vec::new();
+            let mut advance = 0.0;
+            let mut decoration = None;
+            for (start, word) in words_with_trailing_spaces(text) {
+                let shape = self.try_shape_line_with_source(
+                    word,
+                    font_size,
+                    font_source,
+                    style,
+                    settings,
+                    env,
+                )?;
+                decoration = decoration.or(shape.decoration);
+                glyphs.extend(shape.glyphs.iter().map(|glyph| ShapedGlyph {
+                    x: glyph.x + advance,
+                    byte_index: RowByte(glyph.byte_index.0 + start),
+                    ..*glyph
+                }));
+                advance += shape.advance;
+            }
+            let scale = self.raster_scale;
+            Ok(LineShape {
+                decoration,
+                glyphs,
+                width: (advance * scale).ceil() / scale,
+                font_size,
+                advance,
+            })
         }
 
         /// Drive Bevy's `TextPipeline` for a single span and extract exact
@@ -724,6 +969,7 @@ mod shaping {
                     decoration: None,
                     glyphs: Vec::new(),
                     width: 0.0,
+                    advance: 0.0,
                     font_size,
                 });
             }
@@ -887,12 +1133,14 @@ mod shaping {
             }
 
             let width = scratch.layout_info.size.x * inv;
+            let advance = scratch.computed.buffer().full_width() * inv;
 
             Ok(LineShape {
                 glyphs,
                 width,
                 font_size,
                 decoration,
+                advance,
             })
         }
     }
@@ -1019,6 +1267,86 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
+    use super::{
+        FloatOrd, FontSource, FontSourceKey, SHAPE_CACHE_WAYS, ShapeCache, ShapeCacheEntry,
+        ShapeCacheKey, ShapeCacheKeyRef,
+    };
+
+    fn cache_key(text: &str) -> ShapeCacheKey {
+        ShapeCacheKey {
+            text: Arc::from(text),
+            font_size: FloatOrd(14.0),
+            font_source: FontSourceKey::from_source(&FontSource::default()),
+            style: FontStyleFlags::default(),
+            settings: ShapeSettings::default(),
+        }
+    }
+
+    fn lookup<'a>(
+        text: &'a str,
+        settings: &'a ShapeSettings,
+        source: &'a FontSource,
+    ) -> ShapeCacheKeyRef<'a> {
+        ShapeCacheKeyRef {
+            text,
+            font_size: FloatOrd(14.0),
+            font_source: source,
+            style: FontStyleFlags::default(),
+            settings,
+        }
+    }
+
+    fn empty_shape() -> Arc<crate::view::glyph::LineShape> {
+        Arc::new(crate::view::glyph::LineShape {
+            decoration: None,
+            glyphs: Vec::new(),
+            width: 0.0,
+            advance: 0.0,
+            font_size: 14.0,
+        })
+    }
+
+    #[test]
+    fn shape_cache_evicts_least_recently_used_within_a_set() {
+        let settings = ShapeSettings::default();
+        let source = FontSource::default();
+        // Capacity of one set: eviction order is easy to follow.
+        let mut cache = ShapeCache::new(SHAPE_CACHE_WAYS, usize::MAX);
+        let texts: Vec<String> = (0..SHAPE_CACHE_WAYS).map(|i| format!("line {i}")).collect();
+        let hit = |cache: &mut ShapeCache, text: &str| {
+            let l = lookup(text, &settings, &source);
+            let hash = ShapeCache::hash_of(&l);
+            cache.get(&l, hash).is_some()
+        };
+        for text in &texts {
+            let hash = ShapeCache::hash_of(&lookup(text, &settings, &source));
+            cache.insert(hash, cache_key(text), empty_shape());
+        }
+        assert!(hit(&mut cache, &texts[0]), "oldest entry is still cached");
+        let hash = ShapeCache::hash_of(&lookup("newcomer", &settings, &source));
+        cache.insert(hash, cache_key("newcomer"), empty_shape());
+        assert!(hit(&mut cache, &texts[0]), "a hit refreshes the entry");
+        assert!(
+            !hit(&mut cache, &texts[1]),
+            "the least recently used entry is evicted"
+        );
+        assert!(hit(&mut cache, "newcomer"));
+        assert_eq!(cache.len, SHAPE_CACHE_WAYS);
+    }
+
+    #[test]
+    fn shape_cache_is_bounded_by_bytes() {
+        let settings = ShapeSettings::default();
+        let source = FontSource::default();
+        let mut cache = ShapeCache::new(1024, 4 * core::mem::size_of::<ShapeCacheEntry>() + 64);
+        for i in 0..100 {
+            let text = format!("l{i}");
+            let hash = ShapeCache::hash_of(&lookup(&text, &settings, &source));
+            cache.insert(hash, cache_key(&text), empty_shape());
+        }
+        assert!(cache.len <= 5, "{} entries kept", cache.len);
+        assert!(cache.bytes <= cache.max_bytes + core::mem::size_of::<ShapeCacheEntry>() + 8);
+    }
     use super::test_support::HeadlessTextEnv;
     use super::{FontStyleFlags, InvalidRasterScaleError, ShapeLineError, ShapeSettings, TextFont};
     use bevy::platform::sync::Arc;
@@ -1372,5 +1700,92 @@ mod tests {
                 .unwrap_err()
         };
         assert!(matches!(err, ShapeLineError::FontNotLoaded));
+    }
+
+    fn font_size_env() -> (HeadlessTextEnv, bevy::prelude::Handle<bevy::text::Font>) {
+        let mut env = HeadlessTextEnv::new();
+        let bytes = include_bytes!("../../../examples/assets/fonts/FiraMono-Regular.ttf");
+        let handle = env.add_font(bytes.to_vec());
+        (env, handle)
+    }
+
+    #[test]
+    fn non_finite_and_non_positive_font_sizes_shape_to_nothing() {
+        let (mut env, handle) = font_size_env();
+        for size in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 0.0, -4.0] {
+            let shape = env.shape_line("abc", size, &handle);
+            assert!(shape.glyphs.is_empty(), "size {size}");
+            assert_eq!(shape.width, 0.0);
+        }
+    }
+
+    #[test]
+    fn huge_font_sizes_are_clamped() {
+        let (mut env, handle) = font_size_env();
+        let capped = env.shape_line("ab", crate::view::font::MAX_FONT_SIZE_PX, &handle);
+        for size in [1.0e5, 1.0e6, f32::MAX] {
+            let shape = env.shape_line("ab", size, &handle);
+            assert_eq!(shape.glyphs.len(), 2, "size {size}");
+            assert_eq!(shape.font_size, crate::view::font::MAX_FONT_SIZE_PX);
+            assert_eq!(shape.width, capped.width);
+        }
+    }
+
+    #[test]
+    fn word_shaping_matches_whole_line_shaping() {
+        let mut env = HeadlessTextEnv::new();
+        let flags = FontStyleFlags::default();
+        let settings = ShapeSettings::default();
+        let regular = env.add_font(
+            include_bytes!("../../../examples/assets/fonts/FiraMono-Regular.ttf").to_vec(),
+        );
+        let medium = env.add_font(
+            include_bytes!("../../../examples/assets/fonts/FiraMono-Medium.ttf").to_vec(),
+        );
+        let lines = [
+            "the quick brown fox jumps over the lazy dog",
+            "  leading,  double  spaces and trailing ones   ",
+            "fn main() { println!(\"hi\"); } // -> => != == <= >= :: ... www",
+            "a b",
+            "label 0001 value 0042",
+            "AVATAR To Ty Wa . , ; : ! ? ' \" ( ) [ ] { } / \\ | - _ + * & ^ % $ # @ ~ `",
+        ];
+        for font in [&regular, &medium] {
+            for line in lines {
+                env.atlas.clear();
+                env.atlas.set_shape_by_word(false);
+                let whole = env.shape_line_with(line, 15.0, font, flags, &settings);
+                env.atlas.clear();
+                env.atlas.set_shape_by_word(true);
+                let joined = env.shape_line_with(line, 15.0, font, flags, &settings);
+                assert_eq!(whole.glyphs.len(), joined.glyphs.len(), "{line:?}");
+                assert!(
+                    (whole.width - joined.width).abs() < 1e-3,
+                    "{line:?}: {} vs {}",
+                    whole.width,
+                    joined.width
+                );
+                for (a, b) in whole.glyphs.iter().zip(&joined.glyphs) {
+                    assert!((a.x - b.x).abs() < 1e-3, "{line:?}: {} vs {}", a.x, b.x);
+                    assert_eq!(a.byte_index, b.byte_index, "{line:?}");
+                    assert_eq!(a.atlas_entry, b.atlas_entry, "{line:?}");
+                }
+                assert_eq!(
+                    whole.decoration.is_some(),
+                    joined.decoration.is_some(),
+                    "{line:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn words_keep_their_trailing_spaces_and_offsets() {
+        let words: Vec<_> = super::words_with_trailing_spaces("  ab  cd e").collect();
+        assert_eq!(words, [(0, "  "), (2, "ab  "), (6, "cd "), (9, "e")]);
+        assert!(!super::is_word_splittable("oneword"));
+        assert!(!super::is_word_splittable("two words\there"));
+        assert!(!super::is_word_splittable("two wörds"));
+        assert!(super::is_word_splittable("two words"));
     }
 }

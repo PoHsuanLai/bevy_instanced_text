@@ -6,7 +6,8 @@
 //!   (`ImeSetCompose` / `ImeCommit`) queued on the focused view, which
 //!   [`apply_text_edit_queue`](bevy_instanced_text_core::apply_text_edit_queue) then applies
 //!   (committed text goes through the same path as typed text; preedit text is
-//!   stored in [`ImePreedit`](bevy_instanced_text_core::ImePreedit) and excluded from the content).
+//!   stored in [`ImePreedit`](bevy_instanced_text_core::ImePreedit), excluded from the content and
+//!   drawn inline at the caret by the layout).
 //! * [`update_ime_position`] moves the candidate window to the caret.
 //! * [`on_focus_lost`] cancels composition and collapses the selection.
 //!
@@ -98,7 +99,7 @@ pub fn update_ime_position<T: TextContent>(
     let rem = rem_size.as_deref().copied().unwrap_or_default();
     let metrics = geom.hit_metrics(rem);
     let head = selection.selections.primary().head_offset();
-    let Some(local) = char_offset_to_local_pos(head, &**geom.buffer, layout, &metrics) else {
+    let Some(local) = char_offset_to_local_pos(head, geom.buffer, layout, &metrics) else {
         return;
     };
     let Ok(mut window) = windows.single_mut() else {
@@ -321,7 +322,8 @@ mod tests {
                 buffer_row: BufferLine(0),
                 buffer_byte_offset: SourceByte::ZERO,
                 is_wrap_continuation: false,
-                y_top: 0.0,
+                // As the layout producer places it: inset 2, no vertical scroll.
+                y_top: 2.0,
                 x_offset: 0.0,
                 text: "hello".into(),
                 runs: Vec::new(),

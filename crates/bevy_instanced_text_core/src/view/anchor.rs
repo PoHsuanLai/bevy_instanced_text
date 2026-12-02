@@ -9,13 +9,13 @@ use bevy::ecs::system::{Query, Res, SystemParam};
 use bevy::math::Vec2;
 use bevy::text::RemSize;
 
-use super::font::MonoCellWidth;
 use super::glyph::{BufferLine, DisplayRow, SourceByte};
 use super::row_metrics::{RowMetrics, RowMetricsQuery, RowMetricsQueryItem, ViewMetricsError};
 use super::text::{InstancedText, TextContent};
 
 /// Column addressing unit for [`BufferAnchorParam::at_buffer_pos`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum LineColumn {
     /// Zero-based UTF-8 byte offset within the buffer line.
     Byte(usize),
@@ -25,6 +25,7 @@ pub enum LineColumn {
 
 /// How accurately [`AnchorPoint`] was resolved relative to rendered glyph metrics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum AnchorPrecision {
     /// Mapped through [`DisplayLayout`](super::display_layout::DisplayLayout) using shaped/laid-out row coordinates.
     Shaped,
@@ -37,7 +38,9 @@ pub enum AnchorPrecision {
 /// Resolved coordinates for a buffer position, in node-local logical
 /// pixels (top-left origin, +Y down) — the same space `Node::top` / `Node::left` consume.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct AnchorPoint {
+    /// Display row containing the position.
     pub display_row: DisplayRow,
     /// Line-local pen-x (no `text_area_left`, no horizontal scroll).
     pub pixel_x: f32,
@@ -49,6 +52,7 @@ pub struct AnchorPoint {
     pub band_center: Vec2,
     /// Glyph baseline at this column.
     pub baseline: Vec2,
+    /// Height of the row in logical pixels.
     pub line_height: f32,
     /// `top_left` lies within the visible viewport.
     pub on_screen: bool,
@@ -78,7 +82,7 @@ impl<'w, 's, T: TextContent> BufferAnchorParam<'w, 's, T> {
             .get(entity)
             .map_err(|err| ViewMetricsError::from_query_error(entity, err))?;
         let (line_height, metrics) = row_item.resolve_with_line_height(self.rem_size());
-        Ok((row_item, &**buffer, line_height, metrics))
+        Ok((row_item, buffer, line_height, metrics))
     }
 
     /// Anchor a buffer `(line, column)` on `entity` with typed error reporting.
@@ -107,7 +111,7 @@ impl<'w, 's, T: TextContent> BufferAnchorParam<'w, 's, T> {
             line,
             SourceByte(byte_in_line),
             fallback_col,
-            row_item.mono,
+            metrics.cell_width(),
             row_item.layout,
         );
 
@@ -155,7 +159,7 @@ impl<'w, 's, T: TextContent> BufferAnchorParam<'w, 's, T> {
             buffer_line,
             SourceByte(byte_in_line),
             col_chars,
-            row_item.mono,
+            metrics.cell_width(),
             row_item.layout,
         );
 
@@ -214,13 +218,13 @@ fn resolve_display_row_and_x(
     buffer_line: BufferLine,
     byte_in_line: SourceByte,
     fallback_col: usize,
-    mono: &MonoCellWidth,
+    char_width: f32,
     layout: Option<&super::display_layout::DisplayLayout>,
 ) -> (DisplayRow, f32, AnchorPrecision) {
     let Some(layout) = layout else {
         return (
             DisplayRow(buffer_line.0),
-            fallback_col as f32 * mono.px,
+            fallback_col as f32 * char_width,
             AnchorPrecision::MonospaceFallback,
         );
     };
@@ -231,7 +235,7 @@ fn resolve_display_row_and_x(
     }
     (
         DisplayRow(buffer_line.0),
-        fallback_col as f32 * mono.px,
+        fallback_col as f32 * char_width,
         AnchorPrecision::OffscreenEstimated,
     )
 }
@@ -263,10 +267,11 @@ mod tests {
         let scroll = ScrollPosition(Vec2::new(0.0, 100.0));
         let font = bevy::text::TextFont::from_font_size(14.0);
         let line_height = bevy::text::LineHeight::Px(21.0);
-        let mono = MonoCellWidth { px: 8.4 };
+        let mono = MonoCellWidth::Px(8.4);
         let buffer = InstancedText::<String>::new("hello world\nsecond line\nthird");
         let layout = DisplayLayout {
             baseline_offset: 14.0 * 0.32,
+            char_width: mono.resolve(0.0),
             ..default()
         };
 
@@ -300,7 +305,7 @@ mod tests {
         let scroll = ScrollPosition::default();
         let font = bevy::text::TextFont::from_font_size(14.0);
         let line_height = bevy::text::LineHeight::Px(21.0);
-        let mono = MonoCellWidth { px: 8.4 };
+        let mono = MonoCellWidth::Px(8.4);
         let buffer = InstancedText::<String>::new("plain text");
 
         let mut world = World::new();
@@ -333,9 +338,10 @@ mod tests {
 
         let computed = make_computed();
         let scroll = ScrollPosition(Vec2::new(0.0, 100.0));
-        let mono = MonoCellWidth { px: 8.4 };
-        let metrics = row_metrics_with_baseline(&computed, &scroll, 21.0, &mono, 14.0 * 0.32);
-        let expected = metrics.cell_top_left_at_x(2u32, 4.0 * mono.px);
+        let mono = MonoCellWidth::Px(8.4);
+        let metrics =
+            row_metrics_with_baseline(&computed, &scroll, 21.0, mono.resolve(0.0), 14.0 * 0.32);
+        let expected = metrics.cell_top_left_at_x(2u32, 4.0 * mono.resolve(0.0));
 
         assert!((anchor.top_left - expected).length() < 1e-3);
     }
@@ -385,6 +391,7 @@ mod tests {
                 },
             ],
             width: 50.0,
+            advance: 50.0,
             font_size: 14.0,
         });
         let layout = DisplayLayout {
@@ -412,7 +419,7 @@ mod tests {
                 ScrollPosition::default(),
                 bevy::text::TextFont::from_font_size(14.0),
                 bevy::text::LineHeight::Px(21.0),
-                MonoCellWidth { px: 8.4 },
+                MonoCellWidth::Px(8.4),
                 InstancedText::<String>::new(body),
                 layout,
             ))

@@ -35,20 +35,31 @@ pub struct TextOverlays(pub Vec<RowRect>);
 #[reflect(Debug, PartialEq)]
 pub enum RowSpanX {
     /// Fixed horizontal pixel range `[start, end)`.
-    Range { start: f32, end: f32 },
+    Range {
+        /// Start of the range.
+        start: f32,
+        /// End of the range.
+        end: f32,
+    },
     /// Extend from `start` to the right edge of the content area.
-    ToLineEnd { start: f32 },
+    ToLineEnd {
+        /// Start of the span.
+        start: f32,
+    },
 }
 
 impl RowSpanX {
+    /// A fixed range from `start` to `end`.
     pub const fn new(start: f32, end: f32) -> Self {
         Self::Range { start, end }
     }
 
+    /// The whole line, from the text origin to the right edge.
     pub const fn full_line() -> Self {
         Self::ToLineEnd { start: 0.0 }
     }
 
+    /// From `start` to the right edge of the content area.
     pub const fn to_line_end(start: f32) -> Self {
         Self::ToLineEnd { start }
     }
@@ -75,10 +86,15 @@ impl From<Range<f32>> for RowSpanX {
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 #[reflect(Debug, PartialEq)]
 pub struct RowRect {
+    /// Row the rectangle is drawn on.
     pub display_row: DisplayRow,
+    /// Horizontal extent.
     pub horizontal: RowSpanX,
+    /// Vertical placement.
     pub vertical: RowVertical,
+    /// Fill color.
     pub color: Color,
+    /// Corner rounding.
     pub corners: CornerRadii,
 }
 
@@ -88,13 +104,18 @@ pub struct RowRect {
 #[reflect(Default, Debug, PartialEq)]
 #[repr(C)]
 pub struct CornerRadii {
+    /// Top-left radius.
     pub tl: f32,
+    /// Top-right radius.
     pub tr: f32,
+    /// Bottom-left radius.
     pub bl: f32,
+    /// Bottom-right radius.
     pub br: f32,
 }
 
 impl CornerRadii {
+    /// All corners sharp.
     pub const ZERO: Self = Self {
         tl: 0.0,
         tr: 0.0,
@@ -132,6 +153,7 @@ impl CornerRadii {
         }
     }
 
+    /// The largest of the four radii.
     pub fn max(&self) -> f32 {
         self.tl.max(self.tr).max(self.bl).max(self.br)
     }
@@ -148,23 +170,44 @@ pub enum RowVertical {
     /// rows form a continuous panel without line-spacing gaps.
     FullRow,
     /// Vertically centered on the row, at `height_fraction * line_height` tall.
-    Caret { height_fraction: f32 },
+    Caret {
+        /// Height as a fraction of the row height.
+        height_fraction: f32,
+    },
     /// Thin band along the row's top edge.
-    TopBand { thickness: f32 },
+    TopBand {
+        /// Band thickness in pixels.
+        thickness: f32,
+    },
     /// Thin band along the row's bottom edge.
-    BottomBand { thickness: f32 },
+    BottomBand {
+        /// Band thickness in pixels.
+        thickness: f32,
+    },
     /// Strikethrough at mid-cap height (between baseline and cap-top).
-    Strikethrough { thickness: f32 },
+    Strikethrough {
+        /// Line thickness in pixels.
+        thickness: f32,
+    },
     /// Underline just below the typographic baseline.
-    Underline { thickness: f32, gap: f32 },
+    Underline {
+        /// Line thickness in pixels.
+        thickness: f32,
+        /// Gap below the baseline in pixels.
+        gap: f32,
+    },
 }
 
 /// Where a display row sits within a multi-row span. Drives per-corner rounding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowPosition {
+    /// The only row of the span.
     Only,
+    /// The first of several rows.
     First,
+    /// A row between the first and last.
     Middle,
+    /// The last of several rows.
     Last,
 }
 

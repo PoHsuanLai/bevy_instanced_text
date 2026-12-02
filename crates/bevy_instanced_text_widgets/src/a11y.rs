@@ -32,7 +32,8 @@ use bevy_instanced_text_core::{
 pub const FULL_TEXT_LIMIT: usize = 16 * 1024;
 
 /// Tuning for the accessibility value of views.
-#[derive(Resource, Clone, Copy, Debug)]
+#[derive(Resource, Clone, Copy, Debug, Reflect)]
+#[reflect(Resource, Default, Debug)]
 pub struct AccessibleTextSettings {
     /// Contents up to this many characters are exposed in full; longer ones are
     /// reduced to the visible rows.
@@ -123,7 +124,7 @@ pub fn update_accessibility_nodes<T: TextContent>(
                 mode.copied().unwrap_or_default(),
                 TextReadWriteMode::Editable
             );
-        let full = within_limit(&**content, settings.full_text_limit);
+        let full = within_limit(&*content, settings.full_text_limit);
         let content_changed = content.is_changed();
         let layout_changed = layout.as_ref().is_some_and(DetectChanges::is_changed);
         match node {
@@ -135,7 +136,7 @@ pub fn update_accessibility_nodes<T: TextContent>(
                 };
                 if stale {
                     if full {
-                        let value = full_text(&**content);
+                        let value = full_text(&*content);
                         if node.value() != Some(&*value) {
                             node.set_value(value.into_owned());
                         }
@@ -160,7 +161,7 @@ pub fn update_accessibility_nodes<T: TextContent>(
             None => {
                 let mut node = accesskit::Node::new(role);
                 if full {
-                    node.set_value(full_text(&**content));
+                    node.set_value(full_text(&*content));
                 } else {
                     node.set_value(visible_rows_text(layout.as_deref()));
                 }
@@ -248,7 +249,6 @@ mod tests {
         app.world_mut()
             .get_mut::<InstancedText<String>>(e)
             .unwrap()
-            .0
             .push('c');
         app.world_mut()
             .entity_mut(e)
@@ -389,7 +389,6 @@ mod tests {
         app.world_mut()
             .get_mut::<InstancedText<String>>(e)
             .unwrap()
-            .0
             .push('c');
         app.update();
         assert_eq!(node(&app, e).value(), Some("abc"));

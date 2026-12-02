@@ -10,7 +10,7 @@ GPU-instanced text rendering for Bevy: each `InstancedText<T>` view on a UI `Nod
 
 ## Quick start
 
-```rust
+```rust,no_run
 use bevy::prelude::*;
 use bevy_instanced_text::prelude::*;
 

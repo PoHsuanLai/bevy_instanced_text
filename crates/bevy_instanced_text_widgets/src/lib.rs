@@ -14,6 +14,7 @@
 //! The selection highlight itself is drawn by `bevy_instanced_text_render`; this
 //! crate does not depend on it.
 
+#![warn(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 pub mod a11y;
 pub mod bindings;
@@ -23,6 +24,7 @@ mod interaction_states;
 mod keyboard;
 mod observers;
 mod plugin;
+mod scroll;
 mod select_all;
 
 pub use a11y::{AccessibleTextSettings, FULL_TEXT_LIMIT};

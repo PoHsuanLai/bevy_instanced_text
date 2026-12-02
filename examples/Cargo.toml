@@ -35,5 +35,21 @@ name = "text_view"
 path = "text_view.rs"
 
 [[example]]
+name = "text_edit"
+path = "text_edit.rs"
+
+[[example]]
 name = "ui_inspector"
 path = "ui_inspector.rs"
+
+[[example]]
+name = "perf_scenarios"
+path = "perf_scenarios.rs"
+
+[[example]]
+name = "render_check"
+path = "render_check.rs"
+
+[[example]]
+name = "stress"
+path = "stress.rs"

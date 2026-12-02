@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 use bevy::text::Justify;
 use bevy_instanced_text_core::{
-    CharOffset, DisplayLayout, LayoutRow, MonoCellWidth, SourceByte, TextContent,
+    CharOffset, DisplayLayout, LayoutRow, SourceByte, TextContent, line_width,
 };
 
 /// Geometry inputs required to map node-local coordinates to a [`CharOffset`].
@@ -16,7 +16,7 @@ pub struct HitTestMetrics {
     /// Single row height in logical px.
     pub line_height: f32,
     /// Monospace cell advance width (used as fallback when a row isn't shaped).
-    pub cell_width: MonoCellWidth,
+    pub cell_width: f32,
     /// The view's `TextLayout::justify`.
     pub justify: Justify,
     /// Width of the content box (node width minus insets, logical px) that
@@ -41,10 +41,7 @@ pub(crate) fn row_justify_offset(
     layout: &DisplayLayout,
     metrics: &HitTestMetrics,
 ) -> f32 {
-    let line_width = row
-        .shape
-        .as_ref()
-        .map_or(row.text.len() as f32 * layout.char_width, |s| s.width);
+    let line_width = line_width(row, layout.char_width);
     justify_offset(metrics.justify, metrics.content_width, line_width)
 }
 
@@ -69,15 +66,16 @@ pub fn local_pos_to_char_offset<T: TextContent>(
     if let Some(layout) = layout
         && !layout.lines.is_empty()
     {
-        // Rows are sorted by `y_top` and may differ in height.
+        // Rows are sorted by `y_top` (node-local, scroll already applied) and may
+        // differ in height.
         let idx = layout
             .lines
-            .partition_point(|l| l.y_top <= relative.y)
+            .partition_point(|l| l.y_top <= local_pos.y)
             .saturating_sub(1);
         let row = &layout.lines[idx];
         let height = row.line_height.unwrap_or(layout.line_height);
         let is_last = row.display_row.0 + 1 >= layout.total_display_rows;
-        if is_last && relative.y >= row.y_top + height {
+        if is_last && local_pos.y >= row.y_top + height {
             return CharOffset(content.char_count());
         }
         let x = relative.x - row.x_offset - row_justify_offset(row, layout, &metrics);
@@ -107,8 +105,8 @@ pub fn local_pos_to_char_offset<T: TextContent>(
 
     let fallback_line = display_row.min(line_count.saturating_sub(1));
     let line_start_char = content.line_to_char(fallback_line);
-    let col = if metrics.cell_width.px > 0.0 {
-        (relative.x / metrics.cell_width.px).max(0.0) as usize
+    let col = if metrics.cell_width > 0.0 {
+        (relative.x / metrics.cell_width).max(0.0) as usize
     } else {
         0
     };
@@ -136,13 +134,14 @@ pub(crate) fn char_offset_to_local_pos<T: TextContent>(
     let row = layout.find_line(display_row)?;
     let x = layout.x_at_byte(display_row, byte_in_row)?;
     let height = row.line_height.unwrap_or(layout.line_height);
-    Some(
-        metrics.text_area_origin - metrics.scroll
-            + Vec2::new(
-                row.x_offset + row_justify_offset(row, layout, metrics) + x,
-                row.y_top + height,
-            ),
-    )
+    // `y_top` is node-local with the vertical scroll already applied.
+    Some(Vec2::new(
+        metrics.text_area_origin.x - metrics.scroll.x
+            + row.x_offset
+            + row_justify_offset(row, layout, metrics)
+            + x,
+        row.y_top + height,
+    ))
 }
 
 #[cfg(test)]
@@ -153,7 +152,7 @@ mod tests {
     #[test]
     fn local_pos_handles_stale_layout_utf8_and_horizontal_scroll() {
         let content = String::from("▶ alpha\n");
-        let mono = MonoCellWidth { px: 10.0 };
+        let mono = 10.0;
         let pos = local_pos_to_char_offset(
             Vec2::new(20.0, 5.0),
             &content,
@@ -226,7 +225,7 @@ mod tests {
             text_area_origin: Vec2::ZERO,
             scroll: Vec2::ZERO,
             line_height: 20.0,
-            cell_width: MonoCellWidth { px: 10.0 },
+            cell_width: 10.0,
             justify,
             content_width,
         }
@@ -250,22 +249,16 @@ mod tests {
             row(0, "abcd\n", 0.0, None),
             row(1, "abcd", 20.0, None),
         ]);
-        // Row 0 is 50px wide (the newline is a cell of the text length) inside a
-        // 100px box; the renderer shifts it by 25 (Center) / 50 (Right).
-        for (justify, shift) in [(Justify::Center, 25.0), (Justify::Right, 50.0)] {
+        // Both rows are 40px wide (the line terminator takes no space) inside a
+        // 100px box; the renderer shifts them by 30 (Center) / 60 (Right).
+        for (justify, shift) in [(Justify::Center, 30.0), (Justify::Right, 60.0)] {
             let m = metrics(justify, 100.0);
-            // Row 1 is 40px wide: shift 30 / 60.
-            let shift1 = if justify == Justify::Center {
-                30.0
-            } else {
-                60.0
-            };
             let at = |x: f32, y: f32| {
                 local_pos_to_char_offset(Vec2::new(x, y), &content, Some(&layout), m)
             };
             assert_eq!(at(shift + 20.0, 5.0), CharOffset(2), "{justify:?} row 0");
             assert_eq!(
-                at(shift1 + 20.0, 25.0),
+                at(shift + 20.0, 25.0),
                 CharOffset(5 + 2),
                 "{justify:?} row 1"
             );
@@ -297,6 +290,31 @@ mod tests {
     }
 
     #[test]
+    fn vertical_scroll_is_already_part_of_the_row_positions() {
+        // Rows 5.. of a 20px-row document, scrolled by 100px under a 10px inset:
+        // row 5 starts at y = 10 - 100 + 100 = 10.
+        let content = (0..12)
+            .map(|i| format!("l{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let rows = (5..9)
+            .map(|n| row(n, &format!("l{n}\n"), 10.0 - 100.0 + n as f32 * 20.0, None))
+            .collect();
+        let mut layout = layout(rows);
+        layout.total_display_rows = 12;
+        let m = HitTestMetrics {
+            text_area_origin: Vec2::new(0.0, 10.0),
+            scroll: Vec2::new(0.0, 100.0),
+            ..metrics(Justify::Left, 100.0)
+        };
+        // Pointer 5px into the second visible row (display row 6, line 6).
+        let hit = local_pos_to_char_offset(Vec2::new(0.0, 35.0), &content, Some(&layout), m);
+        assert_eq!(hit, CharOffset(content.line_to_char(6)));
+        let caret = char_offset_to_local_pos(hit, &content, &layout, &m).unwrap();
+        assert_eq!(caret.y, 50.0, "bottom of the row that sits at y = 30..50");
+    }
+
+    #[test]
     fn caret_position_round_trips_with_justify_and_row_heights() {
         let content = String::from("aa\nbbbb");
         let layout = layout(vec![
@@ -309,5 +327,36 @@ mod tests {
         assert_eq!(pos, Vec2::new(80.0, 60.0));
         let back = local_pos_to_char_offset(pos - Vec2::new(0.0, 5.0), &content, Some(&layout), m);
         assert_eq!(back, CharOffset(5));
+    }
+
+    #[test]
+    fn justify_offset_counts_chars_not_bytes_for_unshaped_rows() {
+        let row = LayoutRow {
+            display_row: DisplayRow(0),
+            buffer_row: BufferLine(0),
+            buffer_byte_offset: SourceByte::ZERO,
+            is_wrap_continuation: false,
+            y_top: 0.0,
+            x_offset: 0.0,
+            text: "ééé".to_string(),
+            runs: Vec::new(),
+            line_bg: None,
+            line_height: None,
+            shape: None,
+            virtual_byte_ranges: Vec::new(),
+        };
+        let layout = DisplayLayout {
+            char_width: 10.0,
+            ..Default::default()
+        };
+        let metrics = HitTestMetrics {
+            text_area_origin: Vec2::ZERO,
+            scroll: Vec2::ZERO,
+            line_height: 20.0,
+            cell_width: 10.0,
+            justify: Justify::Right,
+            content_width: 100.0,
+        };
+        assert_eq!(row_justify_offset(&row, &layout, &metrics), 70.0);
     }
 }

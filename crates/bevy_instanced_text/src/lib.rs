@@ -96,6 +96,7 @@
 //!     .run();
 //! ```
 
+#![warn(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 pub use bevy_instanced_text_core::*;
 
@@ -162,3 +163,7 @@ pub mod prelude {
 
     pub use crate::InstancedTextPlugins;
 }
+
+#[cfg(all(doctest, feature = "render", feature = "widgets"))]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

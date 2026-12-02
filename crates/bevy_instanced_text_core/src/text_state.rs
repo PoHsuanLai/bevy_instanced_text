@@ -25,6 +25,19 @@ pub struct SelectableText;
 /// [`TextCursorStyle`](bevy::text::TextCursorStyle) when present
 /// (`selection_color` while focused, `unfocused_selection_color` otherwise,
 /// `selection_radius`), else from [`TextSelectionColor`] with square corners.
+///
+/// ```
+/// use bevy::prelude::*;
+/// use bevy_instanced_text_core::{InstancedText, SelectableText, SelectionHighlight};
+///
+/// let mut world = World::new();
+/// let view = world.spawn((
+///     InstancedText::<String>::new("select me"),
+///     SelectionHighlight { newline_marker: false },
+/// ));
+/// // The required components come along.
+/// assert!(view.contains::<SelectableText>());
+/// ```
 #[derive(Component, Clone, Copy, Debug, PartialEq, Reflect)]
 #[reflect(Component, Default, Debug, PartialEq)]
 #[require(SelectableText, TextSelectionColor, crate::SelectionUnderlays)]
@@ -60,6 +73,7 @@ impl SelectionHighlight {
 #[reflect(Component, Default, Debug, PartialEq)]
 #[require(CursorSettings, TextCursorColor, CursorBlink)]
 pub struct CursorState {
+    /// Caret offset in the buffer.
     pub position: CharOffset,
 }
 
@@ -67,6 +81,7 @@ pub struct CursorState {
 #[derive(Component, Clone, Debug, Default, PartialEq, Reflect)]
 #[reflect(Component, Default, Debug)]
 pub struct SelectionState {
+    /// The selections, edit-resilient.
     pub selections: SelectionCollection,
 }
 
@@ -124,26 +139,32 @@ impl SelectionState {
         self.refresh_primary_cursor(cursor);
     }
 
+    /// Whether more than one selection is active.
     pub fn has_multiple_selections(&self) -> bool {
         self.selections.is_multiple()
     }
 
+    /// Number of active selections.
     pub fn selection_count(&self) -> usize {
         self.selections.len()
     }
 
+    /// Apply queued buffer edits to the selections.
     pub fn apply_selection_edits(&mut self) {
         self.selections.apply_pending_edits();
     }
 
+    /// The primary selection.
     pub fn primary_selection(&self) -> &Selection {
         self.selections.primary()
     }
 
+    /// The range of every selection.
     pub fn selection_ranges(&self) -> Vec<(CharOffset, CharOffset)> {
         self.selections.ranges()
     }
 
+    /// The primary selection's range, or `None` when it is only a caret.
     pub fn primary_range(&self) -> Option<(CharOffset, CharOffset)> {
         let primary = self.selections.primary();
         if primary.has_selection() {

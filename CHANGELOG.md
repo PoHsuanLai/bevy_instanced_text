@@ -17,9 +17,33 @@ First release on crates.io, targeting Bevy 0.20.
 - Decorations: `TextBackgroundColor`, `Underline` / `UnderlineColor`, `Strikethrough` / `StrikethroughColor` with the font's metrics, and bevy_ui's `TextShadow`.
 - Editing is driven by `bevy::text::TextEdit`; `TextReadWriteMode`, `TextCursorStyle` (focused / unfocused selection colors, `selection_radius`, `selected_text_color`) and `SelectAllOnFocus` are honored.
 - `TextEditApplied` fires after queued edits change a view's text or selection, with the timing of Bevy's `TextEditChange`.
-- Edit constraints: `TextEditable::max_characters`, `allow_newlines` and `TextEditFilter`.
+- Edit constraints: `TextEditable::max_characters`, `allow_newlines` (rejects every Unicode line break) and `TextEditFilter`.
 - AccessKit nodes for selectable views; the value is capped at `AccessibleTextSettings::full_text_limit` characters, above which only the visible rows are published.
-- Caret movement and deletion step over whole grapheme clusters.
+- `MonoCellWidth` works like `LineHeight`: `Px` or `RelativeToFont` (default `0.6` em).
+
+### Editing
+
+- Caret movement and deletion step over whole grapheme clusters; Up/Down and Home/End follow wrapped display rows and keep the preferred column.
+- The caret scrolls into view while typing and moving; dragging a selection past the edge auto-scrolls.
+- IME composition text is drawn inline, underlined, at the caret.
+- Double-click selects Unicode (UAX #29) words; `expand_semantic` keeps configurable separators for terminal-style selection.
+- Pasted and typed `\r\n` and `\r` are normalized to `\n`; CRLF content is hit-tested, selected and copied without splitting the terminator. Tabs advance to tab stops.
+
+### Performance
+
+- One instanced draw call per view, 40-byte instances, buffers with 2x headroom.
+- `InstancedText<T>` caches a line index and per-line widths for large contiguous content (such as `String`), patched incrementally by `push_str` and `replace_chars`, so lookups, edits, measurement and selection don't scan the whole document.
+- Shape cache: set-associative LRU bounded by entries and bytes; plain ASCII lines are shaped word by word (`GlyphAtlas::set_shape_by_word`), except views with explicit font features or variations.
+- Only visible rows are laid out; wrapped row estimates are cached between scrolls.
+- Degenerate input is handled: infinite scroll offsets, huge or non-finite sizes and font sizes (clamped to 1000 px) don't panic, hang or over-allocate.
+
+### Known limitations
+
+- `max_characters` counts Unicode scalar values (`char`s), not grapheme clusters, as Bevy's `EditableText` does.
+- No right-to-left or bidirectional caret and selection behaviour.
+- No undo or redo, as in Bevy 0.20's `EditableText`.
+- On a soft wrap inside a word, the caret at the row end is shown at the start of the next row (no caret affinity).
+- Content types other than `InstancedText`'s indexed contiguous storage (for example a custom `TextContent`) should provide their own efficient line lookup, such as a rope.
 
 ### Earlier work
 

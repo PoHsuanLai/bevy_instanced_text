@@ -1,6 +1,6 @@
 //! Clipboard extraction and typed clipboard-copy errors.
 
-use crate::view::TextContent;
+use crate::view::{TextContent, trim_line_end};
 use bevy::clipboard::{Clipboard, ClipboardError};
 use thiserror::Error;
 
@@ -9,9 +9,12 @@ use crate::text_state::SelectionState;
 
 /// Typed failure returned by [`copy_selection`].
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum CopySelectionError {
+    /// There is no non-empty selection to copy.
     #[error("no non-empty selection to copy")]
     EmptySelection,
+    /// Writing to the system clipboard failed.
     #[error("clipboard write failed: {0}")]
     Clipboard(#[from] ClipboardError),
 }
@@ -63,7 +66,7 @@ fn block_slice<T: TextContent>(content: &T, start: usize, end: usize) -> String 
     let mut out = String::new();
     for line_idx in start_line..=end_line {
         let line = content.line(line_idx);
-        let line_str = line.trim_end_matches('\n');
+        let line_str = trim_line_end(&line);
         let line_len = line_str.chars().count();
         let lo = col_lo.min(line_len);
         let hi = col_hi.min(line_len);
@@ -75,4 +78,15 @@ fn block_slice<T: TextContent>(content: &T, start: usize, end: usize) -> String 
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::block_slice;
+
+    #[test]
+    fn block_copy_drops_crlf_terminators() {
+        let text = "ab\r\ncd\r\nefgh".to_string();
+        assert_eq!(block_slice(&text, 1, 12), "b\nd\nfgh");
+    }
 }

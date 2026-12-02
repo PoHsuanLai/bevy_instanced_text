@@ -12,6 +12,7 @@
 //! [`InstancedTextPlugin`](bevy_instanced_text_core::InstancedTextPlugin).
 //! Selection highlights are painted by [`SelectionRenderPlugin<T>`].
 
+#![warn(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 pub mod batch;
 mod pipeline;
@@ -38,6 +39,17 @@ use bevy_instanced_text_core::TextLayoutSystems;
 ///
 /// Requires Bevy's `TextPlugin`, `bevy_ui_render`'s `UiRenderPlugin`
 /// (both part of `DefaultPlugins`) and the core plugins to be added first.
+///
+/// ```no_run
+/// use bevy::prelude::*;
+/// use bevy_instanced_text_core::{GlyphAtlasPlugin, InstancedTextPlugin};
+/// use bevy_instanced_text_render::InstancedTextRenderPlugin;
+///
+/// App::new()
+///     .add_plugins(DefaultPlugins)
+///     .add_plugins((GlyphAtlasPlugin, InstancedTextPlugin, InstancedTextRenderPlugin))
+///     .run();
+/// ```
 #[derive(Default)]
 pub struct InstancedTextRenderPlugin;
 
@@ -46,7 +58,8 @@ impl Plugin for InstancedTextRenderPlugin {
         app.register_type::<BatchOf>()
             .register_type::<TextViewBatches>()
             .register_type::<BatchDrawData>()
-            .register_type::<BatchTier>();
+            .register_type::<BatchTier>()
+            .register_type::<SelectedText>();
         sync::register_types(app);
 
         app.add_plugins(pipeline::InstancedTextPipelinePlugin);
