@@ -69,15 +69,16 @@ pub fn local_pos_to_char_offset<T: TextContent>(
     if let Some(layout) = layout
         && !layout.lines.is_empty()
     {
-        // Rows are sorted by `y_top` and may differ in height.
+        // Rows are sorted by `y_top` (node-local, scroll already applied) and may
+        // differ in height.
         let idx = layout
             .lines
-            .partition_point(|l| l.y_top <= relative.y)
+            .partition_point(|l| l.y_top <= local_pos.y)
             .saturating_sub(1);
         let row = &layout.lines[idx];
         let height = row.line_height.unwrap_or(layout.line_height);
         let is_last = row.display_row.0 + 1 >= layout.total_display_rows;
-        if is_last && relative.y >= row.y_top + height {
+        if is_last && local_pos.y >= row.y_top + height {
             return CharOffset(content.char_count());
         }
         let x = relative.x - row.x_offset - row_justify_offset(row, layout, &metrics);
@@ -136,13 +137,14 @@ pub(crate) fn char_offset_to_local_pos<T: TextContent>(
     let row = layout.find_line(display_row)?;
     let x = layout.x_at_byte(display_row, byte_in_row)?;
     let height = row.line_height.unwrap_or(layout.line_height);
-    Some(
-        metrics.text_area_origin - metrics.scroll
-            + Vec2::new(
-                row.x_offset + row_justify_offset(row, layout, metrics) + x,
-                row.y_top + height,
-            ),
-    )
+    // `y_top` is node-local with the vertical scroll already applied.
+    Some(Vec2::new(
+        metrics.text_area_origin.x - metrics.scroll.x
+            + row.x_offset
+            + row_justify_offset(row, layout, metrics)
+            + x,
+        row.y_top + height,
+    ))
 }
 
 #[cfg(test)]
@@ -294,6 +296,31 @@ mod tests {
         assert_eq!(at(65.0), CharOffset(6));
         // Below the last row: end of content.
         assert_eq!(at(90.0), CharOffset(8));
+    }
+
+    #[test]
+    fn vertical_scroll_is_already_part_of_the_row_positions() {
+        // Rows 5.. of a 20px-row document, scrolled by 100px under a 10px inset:
+        // row 5 starts at y = 10 - 100 + 100 = 10.
+        let content = (0..12)
+            .map(|i| format!("l{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let rows = (5..9)
+            .map(|n| row(n, &format!("l{n}\n"), 10.0 - 100.0 + n as f32 * 20.0, None))
+            .collect();
+        let mut layout = layout(rows);
+        layout.total_display_rows = 12;
+        let m = HitTestMetrics {
+            text_area_origin: Vec2::new(0.0, 10.0),
+            scroll: Vec2::new(0.0, 100.0),
+            ..metrics(Justify::Left, 100.0)
+        };
+        // Pointer 5px into the second visible row (display row 6, line 6).
+        let hit = local_pos_to_char_offset(Vec2::new(0.0, 35.0), &content, Some(&layout), m);
+        assert_eq!(hit, CharOffset(content.line_to_char(6)));
+        let caret = char_offset_to_local_pos(hit, &content, &layout, &m).unwrap();
+        assert_eq!(caret.y, 50.0, "bottom of the row that sits at y = 30..50");
     }
 
     #[test]
