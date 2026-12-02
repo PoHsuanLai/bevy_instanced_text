@@ -15,6 +15,7 @@ pub const DEFAULT_BASELINE_OFFSET_RATIO: f32 = 0.32;
 /// Faux-bold synthesis strategy when no bold font face is loaded.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 #[reflect(Default, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum BoldSynthesis {
     Disabled,
     /// Double-draw glyphs offset horizontally by `offset_px` pixels (~0.6 px).
@@ -32,6 +33,7 @@ impl Default for BoldSynthesis {
 /// Faux-italic synthesis strategy when no italic font face is loaded.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 #[reflect(Default, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum ItalicSynthesis {
     Disabled,
     /// Shear glyphs horizontally by `skew` (~0.21 ≈ 12°).

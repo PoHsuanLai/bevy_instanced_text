@@ -7,6 +7,7 @@
 //!   [`apply_text_edit_queue`](bevy_instanced_text_core::apply_text_edit_queue) then applies
 //!   (committed text goes through the same path as typed text; preedit text is
 //!   stored in [`ImePreedit`](bevy_instanced_text_core::ImePreedit) and excluded from the content).
+//! * [`update_ime_position`] moves the candidate window to the caret.
 //! * [`on_focus_lost`] cancels composition and collapses the selection.
 //!
 //! Both systems run in `PreUpdate` after `InputSystems` and
@@ -14,10 +15,18 @@
 
 use bevy::input_focus::{FocusLost, InputFocus};
 use bevy::prelude::*;
+use bevy::text::RemSize;
 use bevy::text::{PreeditCursor, TextEdit, TextReadWriteMode};
+use bevy::ui::ui_transform::UiGlobalTransform;
+use bevy::ui::{InteractionDisabled, UiScale};
 use bevy::window::{Ime, PrimaryWindow};
 
-use bevy_instanced_text_core::{SelectableText, SelectionState, TextEditQueue, TextEditable};
+use bevy_instanced_text_core::{
+    SelectableText, SelectionState, TextContent, TextEditQueue, TextEditable,
+};
+
+use crate::hit_test::char_offset_to_local_pos;
+use crate::observers::HitGeometryQuery;
 
 /// Enable the primary window's IME while an editable view is focused.
 ///
@@ -47,6 +56,59 @@ pub fn toggle_window_ime(
         }
         *enabled_by_us = false;
     }
+}
+
+type ImeView<T> = (
+    HitGeometryQuery<T>,
+    &'static SelectionState,
+    &'static UiGlobalTransform,
+    Option<&'static TextReadWriteMode>,
+    Has<InteractionDisabled>,
+);
+
+/// Move the primary window's IME candidate window to the caret of the focused
+/// editable view.
+///
+/// The reported position is the bottom-left of the caret, so the candidate box
+/// sits below the line being composed. Like Bevy's text input, it is expressed
+/// in window logical coordinates.
+pub fn update_ime_position<T: TextContent>(
+    input_focus: Res<InputFocus>,
+    views: Query<ImeView<T>, With<TextEditable>>,
+    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    ui_scale: Option<Res<UiScale>>,
+    rem_size: Option<Res<RemSize>>,
+) {
+    let Some(focused) = input_focus.get() else {
+        return;
+    };
+    let Ok((geom, selection, transform, mode, disabled)) = views.get(focused) else {
+        return;
+    };
+    if mode.copied().unwrap_or_default() != TextReadWriteMode::Editable || disabled {
+        return;
+    }
+    let (Some(layout), Some(target)) = (geom.layout, geom.target_info) else {
+        return;
+    };
+    let inv = geom.computed.inverse_scale_factor();
+    if inv <= 0.0 {
+        return;
+    }
+    let rem = rem_size.as_deref().copied().unwrap_or_default();
+    let metrics = geom.hit_metrics(rem);
+    let head = selection.selections.primary().head_offset();
+    let Some(local) = char_offset_to_local_pos(head, &**geom.buffer, layout, &metrics) else {
+        return;
+    };
+    let Ok(mut window) = windows.single_mut() else {
+        return;
+    };
+    // Node-local logical, top-left origin -> object-centered physical.
+    let centered = local / inv - geom.computed.size() * 0.5;
+    window.ime_position = transform.affine().transform_point2(centered)
+        * ui_scale.map_or(1.0, |s| s.0)
+        / target.scale_factor();
 }
 
 /// Convert [`Ime`] messages into queued edits on the focused editable view.
@@ -230,5 +292,81 @@ mod tests {
             .clone();
         assert!(primary.is_empty());
         assert_eq!(primary.head_offset().0, 4);
+    }
+
+    #[test]
+    fn ime_position_tracks_the_caret_in_window_coordinates() {
+        use bevy::sprite::BorderRect;
+        use bevy::ui::{ComputedNode, ScrollPosition};
+        use bevy_instanced_text_core::{
+            BufferLine, DisplayLayout, DisplayRow, InstancedText, LayoutRow, SourceByte,
+        };
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<InputFocus>()
+            .init_resource::<UiScale>()
+            .add_systems(Update, update_ime_position::<String>);
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        let layout = DisplayLayout {
+            total_display_rows: 1,
+            visible_rows: 0..1,
+            line_height: 20.0,
+            char_width: 10.0,
+            lines: std::sync::Arc::new(vec![LayoutRow {
+                display_row: DisplayRow(0),
+                buffer_row: BufferLine(0),
+                buffer_byte_offset: SourceByte::ZERO,
+                is_wrap_continuation: false,
+                y_top: 0.0,
+                x_offset: 0.0,
+                text: "hello".into(),
+                runs: Vec::new(),
+                line_bg: None,
+                line_height: None,
+                shape: None,
+                virtual_byte_ranges: Vec::new(),
+            }]),
+            ..default()
+        };
+        let mut selection = SelectionState::default();
+        selection.selections.set_cursor(2usize);
+        let view = app
+            .world_mut()
+            .spawn((
+                InstancedText::<String>::new("hello"),
+                TextEditable::default(),
+                selection,
+                layout,
+                ComputedNode {
+                    size: Vec2::new(200.0, 100.0),
+                    inverse_scale_factor: 1.0,
+                    padding: BorderRect {
+                        min_inset: Vec2::new(4.0, 2.0),
+                        max_inset: Vec2::ZERO,
+                    },
+                    ..default()
+                },
+                // Node top-left at (50, 20).
+                UiGlobalTransform::from_xy(150.0, 70.0),
+                ComputedUiRenderTargetInfo::default(),
+                ScrollPosition(Vec2::new(5.0, 0.0)),
+            ))
+            .id();
+        let ime_position = |app: &App| app.world().get::<Window>(window).unwrap().ime_position;
+
+        // Not focused: untouched.
+        app.update();
+        assert_eq!(ime_position(&app), Vec2::ZERO);
+
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(view, bevy::input_focus::FocusCause::Pressed);
+        app.update();
+        // inset (4, 2) - scroll 5 + caret x 20 -> 19; bottom of the row -> 22.
+        assert_eq!(ime_position(&app), Vec2::new(50.0 + 19.0, 20.0 + 22.0));
     }
 }

@@ -5,12 +5,14 @@ use core::marker::PhantomData;
 use bevy::input::InputSystems;
 use bevy::input_focus::{InputFocus, InputFocusSystems};
 use bevy::prelude::*;
+use bevy::ui::UiSystems;
 use bevy_instanced_text_core::{
     EditableContent, ReplaceChars, SelectableText, TextContent, TextEditSystems, TextEditingPlugin,
+    TextLayoutSystems,
 };
 
 use crate::bindings::TextInteractionBindings;
-use crate::ime::{handle_ime_events, on_focus_lost, toggle_window_ime};
+use crate::ime::{handle_ime_events, on_focus_lost, toggle_window_ime, update_ime_position};
 use crate::interaction_states::{
     ClickKind, ClickTracker, DragPhase, LastPress, MultiClickSettings, PointerDragState,
     ScrollDisabled,
@@ -18,9 +20,12 @@ use crate::interaction_states::{
 use crate::keyboard::on_focused_text_edit_keyboard;
 use crate::observers::{
     on_copy_shortcut, on_pointer_cancel, on_pointer_drag, on_pointer_drag_end, on_pointer_press,
-    on_pointer_release, on_pointer_scroll,
+    on_pointer_release, on_pointer_scroll, on_select_all_shortcut,
 };
-use crate::select_all::{QueuedSelectAll, apply_queued_select_all, on_focus_select_all};
+use crate::select_all::{
+    QueuedSelectAll, apply_queued_select_all, on_focus_lost_clear_queued, on_focus_select_all,
+    on_pointer_cancel_clear_queued,
+};
 
 /// System sets of this crate, ordered like Bevy's own text input.
 ///
@@ -30,7 +35,8 @@ use crate::select_all::{QueuedSelectAll, apply_queued_select_all, on_focus_selec
 ///
 /// * `PreUpdate`: [`ImeToggle`](Self::ImeToggle) then [`ImeEvents`](Self::ImeEvents),
 ///   both after `InputSystems` and `InputFocusSystems::Dispatch`.
-/// * `PostUpdate`: the core crate's
+/// * `PostUpdate`: [`ImePosition`](Self::ImePosition) after `UiSystems::PostLayout`
+///   and the text layout; the core crate's
 ///   [`TextEditSystems::ApplyEdits`] is additionally ordered after
 ///   `InputFocusSystems::FocusChangeEvents`.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -39,6 +45,9 @@ pub enum TextInteractionSystems {
     ImeToggle,
     /// Converts `Ime` messages into queued `TextEdit` commands.
     ImeEvents,
+    /// Sets `Window::ime_position` from the focused view's caret (`PostUpdate`,
+    /// after layout).
+    ImePosition,
 }
 
 /// Picking, keyboard, clipboard and IME interaction for text-view entities of
@@ -105,10 +114,19 @@ impl<T: TextContent> Plugin for InstancedTextWidgetsPlugin<T> {
 
         crate::a11y::build::<T>(app);
 
+        app.add_systems(
+            PostUpdate,
+            update_ime_position::<T>
+                .in_set(TextInteractionSystems::ImePosition)
+                .after(UiSystems::PostLayout)
+                .after(TextLayoutSystems),
+        );
+
         app.add_observer(on_pointer_press::<T>);
         app.add_observer(on_pointer_drag::<T>);
         app.add_observer(on_pointer_scroll::<T>);
         app.add_observer(on_copy_shortcut::<T>);
+        app.add_observer(on_select_all_shortcut::<T>);
     }
 
     fn finish(&self, app: &mut App) {
@@ -135,7 +153,9 @@ impl Plugin for SharedInteractionPlugin {
 
         app.init_resource::<TextInteractionBindings>();
         app.init_resource::<QueuedSelectAll>();
-        app.add_observer(on_focus_select_all);
+        app.add_observer(on_focus_select_all)
+            .add_observer(on_focus_lost_clear_queued)
+            .add_observer(on_pointer_cancel_clear_queued);
         // After focus changes are dispatched, before queued edits are applied, so a
         // press and its release in one frame still resolve in order.
         app.add_systems(
@@ -183,7 +203,3 @@ impl Plugin for SharedInteractionPlugin {
         );
     }
 }
-
-/// Former name of [`InstancedTextWidgetsPlugin`].
-#[deprecated(since = "0.2.0", note = "renamed to `InstancedTextWidgetsPlugin`")]
-pub type InstancedTextInteractionPlugin<T> = InstancedTextWidgetsPlugin<T>;

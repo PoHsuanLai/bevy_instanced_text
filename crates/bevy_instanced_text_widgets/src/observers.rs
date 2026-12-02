@@ -15,13 +15,13 @@ use bevy::picking::events::{
 };
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
-use bevy::text::RemSize;
+use bevy::text::{RemSize, TextLayout};
 use bevy::ui::ui_transform::UiGlobalTransform;
 use bevy::ui::{ComputedNode, ComputedUiRenderTargetInfo, ComputedUiTargetCamera, ScrollPosition};
 use bevy_instanced_text_core::{
-    ContentMetrics, CopySelectionError, CursorState, DEFAULT_SEMANTIC_ESCAPE_CHARS, DisplayLayout,
-    InstancedText, MonoCellWidth, SelectableText, Selection, SelectionMode, SelectionState,
-    TextContent, TextEditable, copy_selection, resolve_line_height_with,
+    CharOffset, ContentMetrics, CopySelectionError, CursorState, DEFAULT_SEMANTIC_ESCAPE_CHARS,
+    DisplayLayout, InstancedText, MonoCellWidth, SelectableText, Selection, SelectionMode,
+    SelectionState, TextContent, TextEditable, copy_selection, resolve_line_height_with,
 };
 
 use crate::bindings::TextInteractionBindings;
@@ -48,18 +48,19 @@ type ScrollQuery<'w, 's, T> = Query<
 
 #[derive(bevy::ecs::query::QueryData)]
 pub struct HitGeometryQuery<T: TextContent> {
-    buffer: &'static InstancedText<T>,
-    scroll: &'static ScrollPosition,
-    font: &'static TextFont,
-    lh: &'static bevy::text::LineHeight,
-    mono: &'static MonoCellWidth,
-    computed: &'static ComputedNode,
-    target_info: Option<&'static ComputedUiRenderTargetInfo>,
-    layout: Option<&'static DisplayLayout>,
+    pub(crate) buffer: &'static InstancedText<T>,
+    pub(crate) scroll: &'static ScrollPosition,
+    pub(crate) font: &'static TextFont,
+    pub(crate) lh: &'static bevy::text::LineHeight,
+    pub(crate) mono: &'static MonoCellWidth,
+    pub(crate) computed: &'static ComputedNode,
+    pub(crate) target_info: Option<&'static ComputedUiRenderTargetInfo>,
+    pub(crate) layout: Option<&'static DisplayLayout>,
+    pub(crate) text_layout: Option<&'static TextLayout>,
 }
 
 impl<T: TextContent> HitGeometryQueryItem<'_, '_, T> {
-    fn hit_metrics(&self, rem_size: RemSize) -> HitTestMetrics {
+    pub(crate) fn hit_metrics(&self, rem_size: RemSize) -> HitTestMetrics {
         let inv = self.computed.inverse_scale_factor();
         let target_logical = self
             .target_info
@@ -68,12 +69,16 @@ impl<T: TextContent> HitGeometryQueryItem<'_, '_, T> {
         let line_height = self.layout.map(|l| l.line_height).unwrap_or_else(|| {
             resolve_line_height_with(*self.lh, self.font.font_size, target_logical, rem_size)
         });
-        let min_inset = self.computed.content_inset().min_inset * inv;
+        let inset = self.computed.content_inset();
+        let min_inset = inset.min_inset * inv;
         HitTestMetrics {
             text_area_origin: min_inset,
             scroll: self.scroll.0,
             line_height,
             cell_width: *self.mono,
+            justify: self.text_layout.map(|t| t.justify).unwrap_or_default(),
+            content_width: ((self.computed.size().x - inset.min_inset.x - inset.max_inset.x) * inv)
+                .max(0.0),
         }
     }
 }
@@ -111,6 +116,22 @@ type CopyQuery<'w, 's, T> = Query<
     'w,
     's,
     (&'static SelectionState, &'static InstancedText<T>),
+    (
+        With<DisplayLayout>,
+        With<SelectableText>,
+        Without<TextEditable>,
+    ),
+>;
+
+/// Read-only views handled by [`on_select_all_shortcut`].
+type SelectAllQuery<'w, 's, T> = Query<
+    'w,
+    's,
+    (
+        &'static InstancedText<T>,
+        &'static mut SelectionState,
+        Option<&'static mut CursorState>,
+    ),
     (
         With<DisplayLayout>,
         With<SelectableText>,
@@ -427,6 +448,34 @@ pub fn on_copy_shortcut<T: TextContent>(
     }
 }
 
+/// Focused-keyboard observer: select all text of a read-only [`SelectableText`]
+/// view on the bound select-all shortcut ([`TextInteractionBindings::select_all`]
+/// with a command modifier). [`TextEditable`] views apply `TextEdit::SelectAll`
+/// through their edit queue instead.
+pub fn on_select_all_shortcut<T: TextContent>(
+    trigger: On<FocusedInput<KeyboardInput>>,
+    mut views: SelectAllQuery<T>,
+    keyboard: Res<ButtonInput<Key>>,
+    bindings: Res<TextInteractionBindings>,
+) {
+    let entity = trigger.event().focused_entity;
+    let Ok((buffer, mut sel, cursor)) = views.get_mut(entity) else {
+        return;
+    };
+    let event = &trigger.event().input;
+    if event.state != ButtonState::Pressed
+        || !bindings.select_all.matches(event)
+        || !bindings.command_pressed(&keyboard)
+    {
+        return;
+    }
+    let len = buffer.char_count();
+    sel.selections.set_selection(len, 0usize);
+    if let Some(mut cursor) = cursor {
+        cursor.position = CharOffset(len);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -525,5 +574,66 @@ mod tests {
                 .unwrap()
                 .is_dragging()
         );
+    }
+
+    #[test]
+    fn read_only_selectable_views_select_all_on_the_shortcut() {
+        use bevy::input::keyboard::KeyCode;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<ButtonInput<Key>>()
+            .init_resource::<TextInteractionBindings>()
+            .add_observer(on_select_all_shortcut::<String>);
+        let make = |app: &mut App, editable: bool| {
+            let mut e = app.world_mut().spawn((
+                InstancedText::<String>::new("héllo"),
+                SelectableText,
+                DisplayLayout::default(),
+                SelectionState::default(),
+                CursorState::default(),
+            ));
+            if editable {
+                e.insert(TextEditable::default());
+            }
+            e.id()
+        };
+        let read_only = make(&mut app, false);
+        let editable = make(&mut app, true);
+        app.world_mut()
+            .resource_mut::<ButtonInput<Key>>()
+            .press(Key::Control);
+        let key = |entity| {
+            FocusedInput::new(
+                entity,
+                KeyboardInput {
+                    key_code: KeyCode::KeyA,
+                    logical_key: Key::Character("a".into()),
+                    state: ButtonState::Pressed,
+                    text: None,
+                    repeat: false,
+                    window: Entity::PLACEHOLDER,
+                },
+                Entity::PLACEHOLDER,
+            )
+        };
+        app.world_mut().trigger(key(read_only));
+        app.world_mut().trigger(key(editable));
+        let sel = |app: &App, e| {
+            let p = app
+                .world()
+                .get::<SelectionState>(e)
+                .unwrap()
+                .selections
+                .primary()
+                .clone();
+            (p.anchor_offset().0, p.head_offset().0)
+        };
+        assert_eq!(sel(&app, read_only), (0, 5));
+        assert_eq!(
+            app.world().get::<CursorState>(read_only).unwrap().position,
+            CharOffset(5)
+        );
+        // Editable views go through their edit queue instead.
+        assert_eq!(sel(&app, editable), (0, 0));
     }
 }

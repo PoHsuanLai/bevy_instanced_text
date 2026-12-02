@@ -24,6 +24,7 @@ pub const DEFAULT_BASELINE_OFFSET_RATIO: f32 = FONT_BASELINE_OFFSET_RATIO;
 
 /// Typed error returned by [`RowMetricsParam::try_get`] and [`super::anchor::BufferAnchorParam::try_at_buffer_pos`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum ViewMetricsError {
     #[error("entity {0:?} does not exist")]
     EntityNotFound(Entity),

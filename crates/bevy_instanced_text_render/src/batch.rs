@@ -121,7 +121,7 @@ pub struct TextQuadInstance {
     pub z_index: f32,
     /// Horizontal skew factor for italic simulation (`0.0` = normal).
     pub skew: f32,
-    pub _padding: [f32; 2],
+    pub(crate) _padding: [f32; 2],
 }
 
 /// Per-batch render component holding quad instances and the bound atlas image.
@@ -136,6 +136,7 @@ pub struct GlyphBatch {
 /// Per-batch affine, clip rect, and UI camera routing for one text view batch.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Reflect)]
 #[reflect(Component, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct BatchDrawData {
     pub affine: Affine2,
     pub clip: Option<Rect>,
@@ -145,6 +146,7 @@ pub struct BatchDrawData {
 }
 
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct TextBatchContext {
     /// View-level defaults from Bevy's text decoration components.
     pub view_style: ViewTextStyle,
@@ -172,6 +174,7 @@ pub struct TextBatchContext {
 /// [`TextStyle`] `bg` wins over the view background, and run decoration flags
 /// are added to the view's.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct ViewTextStyle {
     pub background: Option<Color>,
     pub underline: bool,
@@ -197,6 +200,7 @@ pub struct SelectedRowSpan {
 /// equivalent component (it keeps selection rects in `TextLayoutInfo`, which
 /// this crate does not produce).
 #[derive(Component, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct SelectedText {
     pub color: Color,
     pub rows: Arc<[SelectedRowSpan]>,
@@ -205,6 +209,7 @@ pub struct SelectedText {
 /// Render layer ordering within a text view.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
 #[reflect(Component, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum BatchTier {
     Below,
     Text,
@@ -1188,11 +1193,13 @@ mod tests {
         emit_run_decoration(
             TextDecoration::UNDERLINE | TextDecoration::STRIKETHROUGH,
             DecorColors::all([1.0; 4]),
-            Some(DecorationMetrics {
-                underline_offset: -2.0,
-                underline_size: 1.5,
-                strikethrough_offset: 4.0,
-                strikethrough_size: 1.25,
+            Some({
+                let mut m = DecorationMetrics::default();
+                m.underline_offset = -2.0;
+                m.underline_size = 1.5;
+                m.strikethrough_offset = 4.0;
+                m.strikethrough_size = 1.25;
+                m
             }),
             RowBand {
                 anchor: RowAnchor {
@@ -1264,15 +1271,14 @@ mod tests {
             byte_index: RowByte(byte),
             atlas_entry: GlyphAtlasEntry {
                 texture: AssetId::default(),
-                info: GlyphInfo {
-                    uv: UvRect {
+                info: GlyphInfo::new(
+                    UvRect {
                         min: Vec2::ZERO,
                         max: Vec2::ONE,
                     },
-                    size: Vec2::splat(8.0),
-                    offset: Vec2::ZERO,
-                    is_alpha_mask: true,
-                },
+                    Vec2::splat(8.0),
+                    Vec2::ZERO,
+                ),
             },
         }
     }
@@ -1330,10 +1336,8 @@ mod tests {
             tint_color_glyphs: false,
         };
         let mask = shaped(0.0, 0).atlas_entry.info;
-        let emoji = GlyphInfo {
-            is_alpha_mask: false,
-            ..mask
-        };
+        let mut emoji = mask;
+        emoji.is_alpha_mask = false;
         // Whole rect inside: selected. Rect crossing the span end: not.
         assert_eq!(style.glyph_color(&mask, 10.0), linear_rgba(RED));
         assert_eq!(style.glyph_color(&mask, 20.0), linear_rgba(BLUE));

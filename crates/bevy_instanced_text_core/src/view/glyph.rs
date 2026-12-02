@@ -145,6 +145,7 @@ pub struct ShapedGlyph {
 /// shape cleanly.
 #[derive(Clone, Debug, Reflect)]
 #[reflect(Debug)]
+#[non_exhaustive]
 pub struct LineShape {
     /// Shaped glyphs in visual order. Indices align 1:1 with the parley
     /// `PositionedGlyph`s they were derived from.
@@ -165,6 +166,7 @@ pub struct LineShape {
 /// decoration, positive upward.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
 #[reflect(Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct DecorationMetrics {
     pub underline_offset: f32,
     pub underline_size: f32,
@@ -190,6 +192,7 @@ bitflags::bitflags! {
 /// Most fields are `Option`s with `None` meaning "use the layout default."
 #[derive(Clone, Debug, PartialEq, Reflect)]
 #[reflect(Debug, PartialEq)]
+#[non_exhaustive]
 pub struct TextStyle {
     pub fg: Color,
     pub bg: Option<Color>,
@@ -299,6 +302,7 @@ impl TextStyle {
 /// Sorted by `byte_range.start`, non-overlapping.
 #[derive(Clone, Debug, PartialEq, Reflect)]
 #[reflect(Debug, PartialEq)]
+#[non_exhaustive]
 pub struct StyledRun {
     /// Byte range within the parent [`LayoutRow::text`].
     pub byte_range: Range<RowByte>,
