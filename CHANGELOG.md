@@ -44,7 +44,3 @@ First release on crates.io, targeting Bevy 0.20.
 - No undo or redo, as in Bevy 0.20's `EditableText`.
 - On a soft wrap inside a word, the caret at the row end is shown at the start of the next row (no caret affinity).
 - Content types other than `InstancedText`'s indexed contiguous storage (for example a custom `TextContent`) should provide their own efficient line lookup, such as a rope.
-
-### Earlier work
-
-An unpublished Bevy 0.18 version lives on the `v0.1-bevy0.18` git branch.
