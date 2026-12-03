@@ -2,12 +2,19 @@
 
 ## Unreleased
 
+### Added
+
+- `TextStyle::underline_color` / `strikethrough_color` (`with_underline_color`, `with_strikethrough_color`): a run's own decorations take their own color, falling back to its `fg`, as a Bevy `TextSpan`'s `UnderlineColor` / `StrikethroughColor` fall back to its `TextColor`. A white run can now carry a red squiggle.
+- `TextStyle::font_style: Option<FontStyle>` (`with_font_style`, `is_italic`), mirroring `TextFont::style`. A synthesized `Oblique(Some(degrees))` leans by that angle.
+
 ### Fixed
 
+- `TextDecoration::SQUIGGLE` is drawn: a zigzag at the underline position in the underline color. It was accepted but never rendered.
 - Unwrapped views (`LineBreak::NoWrap`) report their widest line as the UI node's content width, as Bevy's `Text` does, so Bevy's `Scrollbar` gets a horizontal range. Wrapped views already reported their full height.
 
 ### Deprecated
 
+- `TextStyle::italic`: use `font_style` or `is_italic()`. `italic()` now sets `font_style`.
 - `font_size_px` and `row_metrics`: they resolve `Vw`/`Vh`/`Rem` font sizes against a fixed 1280×720 viewport (and, for `row_metrics`, the node size) with the default `RemSize`. Use `font_size_px_with` with the view's render-target size and `RemSize`, and `RowMetricsParam` or `row_metrics_with_baseline`. `FALLBACK_VIEWPORT` names the fixed viewport; `From<FontSize> for FontSizePx` keeps using it and is documented as such.
 
 ## 0.1.0

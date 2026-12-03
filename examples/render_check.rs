@@ -1,7 +1,7 @@
 //! Render a fixed scene exercising every quad kind (glyphs, background bands,
-//! rounded backgrounds, underline, strikethrough, shadow, italic skew, selection
-//! with rounded corners, color emoji) and save a screenshot, to compare renderer
-//! changes before and after.
+//! rounded backgrounds, underline, strikethrough, squiggle in the run's own
+//! color, shadow, italic skew, selection with rounded corners, color emoji)
+//! and save a screenshot, to compare renderer changes before and after.
 //!
 //! ```text
 //! BEVY_ASSET_ROOT=examples cargo run --release -p examples --features bevy/png \
@@ -107,7 +107,15 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>, mut fonts: ResM
             "second selected row, longer than the first one above it".into(),
             TextStyle::fg(plain),
         )],
-        vec![("third row".into(), TextStyle::fg(plain))],
+        vec![
+            ("third row ".into(), TextStyle::fg(plain)),
+            (
+                "red squiggle".into(),
+                TextStyle::fg(plain)
+                    .with_decoration(TextDecoration::SQUIGGLE)
+                    .with_underline_color(Color::srgb(1.0, 0.2, 0.2)),
+            ),
+        ],
         vec![(
             "Heading scale".into(),
             TextStyle::fg(Color::srgb(0.6, 0.8, 1.0)).with_scale(1.6),

@@ -549,7 +549,7 @@ pub fn build_layout_glyph_batches(
                 line.runs.iter().all(|r| {
                     r.style.font_scale.is_none_or(|scale| scale == 1.0)
                         && !run_is_bold(r)
-                        && !r.style.italic
+                        && !r.style.is_italic()
                         && r.style.font.is_none()
                 })
             });
@@ -590,7 +590,7 @@ pub fn build_layout_glyph_batches(
             let seg_x_end = line_x_at_byte(line, run.byte_range.end, char_width);
 
             let bold = run_is_bold(run);
-            let italic = run.style.italic;
+            let italic = run.style.is_italic();
             let (synth_bold, synth_italic) =
                 ctx.faces
                     .needs_synth(bold, italic, run.style.font.is_some());
@@ -608,7 +608,7 @@ pub fn build_layout_glyph_batches(
             };
 
             let effective_skew = run.style.skew.unwrap_or(match ctx.faces.synthesis.italic {
-                ItalicSynthesis::Skew(s) if synth_italic => s,
+                ItalicSynthesis::Skew(s) if synth_italic => run.style.oblique_skew().unwrap_or(s),
                 _ => 0.0,
             });
             let stroke_offset_px = match ctx.faces.synthesis.bold {
@@ -1085,25 +1085,35 @@ struct RunDecor {
 
 /// The view's decorations apply to runs that neither draw that decoration
 /// themselves nor opt out of it; the view's decoration colors apply only to the
-/// decorations it contributes. A run's own decorations use its text color.
+/// decorations it contributes. A run's own decorations use its own decoration
+/// colors, falling back to its text color, as a Bevy `TextSpan`'s
+/// `UnderlineColor` / `StrikethroughColor` fall back to its `TextColor`.
 fn resolve_run_decor(style: &TextStyle, view: &ViewTextStyle) -> RunDecor {
     let mut from_view = TextDecoration::empty();
     from_view.set(TextDecoration::UNDERLINE, view.underline);
     from_view.set(TextDecoration::STRIKETHROUGH, view.strikethrough);
     from_view &= !(style.decoration | style.without_decoration);
-    let color = |flag, view_color: Option<Color>| {
+    let color = |flag, view_color: Option<Color>, run_color: Option<Color>| {
         if from_view.contains(flag) {
             view_color.unwrap_or(style.fg)
         } else {
-            style.fg
+            run_color.unwrap_or(style.fg)
         }
     };
     RunDecor {
         background: style.bg.or(view.background),
         decoration: style.decoration | from_view,
         colors: DecorColors {
-            underline: color(TextDecoration::UNDERLINE, view.underline_color),
-            strikethrough: color(TextDecoration::STRIKETHROUGH, view.strikethrough_color),
+            underline: color(
+                TextDecoration::UNDERLINE,
+                view.underline_color,
+                style.underline_color,
+            ),
+            strikethrough: color(
+                TextDecoration::STRIKETHROUGH,
+                view.strikethrough_color,
+                style.strikethrough_color,
+            ),
         },
     }
 }
@@ -1188,6 +1198,63 @@ fn emit_run_decoration(
     }
     if decoration.contains(TextDecoration::UNDERLINE) {
         push(under, colors.underline);
+    }
+    if decoration.contains(TextDecoration::SQUIGGLE) {
+        emit_squiggle(
+            node_x,
+            width,
+            under,
+            linear_rgba(colors.underline),
+            solid_uv,
+            solid_id,
+            out,
+        );
+    }
+}
+
+/// Upper bound on squiggle segments per run, so a pathological run width can't
+/// flood the batch.
+const MAX_SQUIGGLE_SEGMENTS: usize = 4096;
+
+/// A wavy underline as a zigzag of sheared quads (`/\/\`), starting at the
+/// underline's top edge. Each segment rises or falls `amplitude` over
+/// `amplitude` horizontally (45°) with a stroke `thickness` thick.
+fn emit_squiggle(
+    x: f32,
+    width: f32,
+    (top, thickness): (f32, f32),
+    color: [f32; 4],
+    solid_uv: UvRect,
+    solid_id: AssetId<Image>,
+    out: &mut TierBucket,
+) {
+    let thickness = thickness.max(1.0);
+    let amplitude = (thickness * 2.5).max(2.0);
+    let step = amplitude;
+    let segments = ((width / step).floor() as usize).clamp(1, MAX_SQUIGGLE_SEGMENTS);
+    // Horizontal stroke width of a 45° segment with the given thickness.
+    let stroke = thickness * core::f32::consts::SQRT_2;
+    for i in 0..segments {
+        let x0 = x + i as f32 * step;
+        // The shader shifts a quad's top edge by `skew * height` relative to
+        // its bottom edge: rising segments start at `x0`, falling ones end there.
+        let (left, skew) = if i % 2 == 0 {
+            (x0, step / amplitude)
+        } else {
+            (x0 + step, -step / amplitude)
+        };
+        out.push(
+            solid_id,
+            TextQuadInstance::new(
+                Vec2::new(left, top),
+                Vec2::new(stroke, amplitude),
+                solid_uv,
+                color,
+                CornerRadii::ZERO,
+                1.0,
+                skew,
+            ),
+        );
     }
 }
 
@@ -1281,6 +1348,100 @@ mod tests {
         );
         assert_eq!(own.colors.underline, BLUE);
         assert_eq!(own.colors.strikethrough, RED);
+    }
+
+    #[test]
+    fn runs_color_their_own_decorations() {
+        // Like a Bevy `TextSpan` with `UnderlineColor` / `StrikethroughColor`.
+        let run = TextStyle::fg(BLUE)
+            .with_decoration(TextDecoration::SQUIGGLE | TextDecoration::STRIKETHROUGH)
+            .with_underline_color(RED)
+            .with_strikethrough_color(GREEN);
+        let decor = resolve_run_decor(&run, &ViewTextStyle::default());
+        assert_eq!(decor.colors.underline, RED);
+        assert_eq!(decor.colors.strikethrough, GREEN);
+
+        // The view's color still wins for the decorations the view contributes.
+        let view = ViewTextStyle {
+            strikethrough: true,
+            strikethrough_color: Some(GREEN),
+            ..default()
+        };
+        let decor = resolve_run_decor(&TextStyle::fg(BLUE).with_underline_color(RED), &view);
+        assert_eq!(decor.decoration, TextDecoration::STRIKETHROUGH);
+        assert_eq!(decor.colors.strikethrough, GREEN);
+    }
+
+    #[test]
+    fn squiggle_is_a_zigzag_under_the_run() {
+        let mut bucket = TierBucket::default();
+        emit_run_decoration(
+            TextDecoration::SQUIGGLE,
+            DecorColors {
+                underline: RED,
+                strikethrough: GREEN,
+            },
+            Some({
+                let mut m = DecorationMetrics::default();
+                m.underline_offset = -2.0;
+                m.underline_size = 1.0;
+                m.strikethrough_offset = 4.0;
+                m.strikethrough_size = 1.0;
+                m
+            }),
+            RowBand {
+                anchor: RowAnchor {
+                    line_x: 0.0,
+                    base_y: 30.0,
+                },
+                line_height: 20.0,
+                baseline_offset: 0.0,
+                x_start: 0.0,
+                x_end: 25.0,
+            },
+            UvRect {
+                min: Vec2::ZERO,
+                max: Vec2::ONE,
+            },
+            AssetId::<Image>::default(),
+            &mut bucket,
+        );
+        let quads = all_instances(&bucket);
+        // Amplitude 2.5 × thickness, so a 25 px run holds 10 segments.
+        assert_eq!(quads.len(), 10);
+        let skew = |q: &TextQuadInstance| f32::from(q.z_skew[1]) / SKEW_UNITS;
+        for (i, q) in quads.iter().enumerate() {
+            // Every segment starts at the underline's top edge and alternates
+            // rising and falling.
+            assert_eq!(q.position.y, 32.0);
+            assert_eq!(q.size.y, 2.5);
+            let expected = if i % 2 == 0 { 1.0 } else { -1.0 };
+            assert!(
+                (skew(q) - expected).abs() < 1e-3,
+                "segment {i} skew {}",
+                skew(q)
+            );
+            assert_eq!(
+                q.color,
+                TextQuadInstance::new(
+                    Vec2::ZERO,
+                    Vec2::ONE,
+                    UvRect {
+                        min: Vec2::ZERO,
+                        max: Vec2::ONE
+                    },
+                    linear_rgba(RED),
+                    CornerRadii::ZERO,
+                    0.0,
+                    0.0
+                )
+                .color
+            );
+        }
+        // Rising segments start where the previous falling one ended.
+        assert_eq!(quads[0].position.x, 0.0);
+        assert_eq!(quads[1].position.x, 5.0);
+        assert_eq!(quads[2].position.x, 5.0);
     }
 
     #[test]
