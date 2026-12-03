@@ -43,9 +43,9 @@
 //! * Any command collapses secondary cursors to the primary selection.
 //! * Word motion looks at most 256 chars away.
 
+use bevy::platform::sync::Arc;
 use core::ops::Range;
 use std::borrow::Cow;
-use std::sync::Arc;
 
 use crate::view::{
     DisplayLayout, InstancedText, TextContent, TextLayoutSystems, is_line_break_char,

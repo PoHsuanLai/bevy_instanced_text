@@ -57,7 +57,6 @@ Scrolling uses Bevy's `ScrollPosition`.
 | `render` | yes | The GPU renderer. Disable for layout-only builds. |
 | `widgets` | yes | Keyboard, pointer, IME, focus and accessibility. |
 | `system_clipboard` | no | OS clipboard (implies `widgets`). |
-| `wayland` | no | Wayland clipboard protocol (implies `widgets`). |
 | `serialize` | no | `serde` derives for settings types. |
 
 ## Bevy compatibility
