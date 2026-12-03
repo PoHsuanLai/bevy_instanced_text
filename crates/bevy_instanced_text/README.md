@@ -8,6 +8,8 @@
 
 GPU-instanced text rendering for Bevy: each `InstancedText<T>` view on a UI `Node` is drawn in one instanced draw call. This umbrella crate re-exports [`bevy_instanced_text_core`](https://crates.io/crates/bevy_instanced_text_core) at the root, plus the `render` and `widgets` crates behind features.
 
+[![A 100,000-line syntax-highlighted view and a live log at about 370 FPS (click for the video)](https://raw.githubusercontent.com/PoHsuanLai/bevy_instanced_text/main/examples/assets/demo/stress.png)](https://github.com/user-attachments/assets/08084b48-ad22-4aed-807e-ca3e66f23cf1)
+
 ## Quick start
 
 ```rust,no_run
