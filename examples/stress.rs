@@ -2095,7 +2095,6 @@ impl Recorder {
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "system params")]
 fn record_driver(
     mut commands: Commands,
     mut rec: ResMut<Recorder>,
