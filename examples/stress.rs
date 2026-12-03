@@ -33,9 +33,9 @@
 //!   `STRESS_BENCH_SIZES` (comma separated, default `1000,10000,100000,1000000`),
 //!   `STRESS_BENCH_BEVY_MAX` (largest size run in Bevy mode, default 10000)
 //! * `STRESS_RECORD=dir` — capture one screenshot (Bevy screenshot API) per frame
-//!   for 4 s of each mode into `dir`, then exit. The app clock advances exactly
+//!   for 8 s of the instanced mode into `dir`, then exit. The app clock advances exactly
 //!   1/60 s per captured frame; the status bar shows the frame time measured in an
-//!   uncaptured 2 s run, labelled `(measured)`
+//!   uncaptured 2 s run, shown in the pills
 //!
 //! Run with:
 //!   cargo run --release -p examples --example stress
@@ -1788,16 +1788,16 @@ fn update_status(
                 Some(m) => {
                     let fps = 1000.0 / m;
                     let digits = if fps >= 100.0 { 0 } else { 1 };
-                    (format!("{fps:.digits$} measured"), fps_color(fps))
+                    (format!("{fps:.digits$}"), fps_color(fps))
                 }
                 None => (format!("{:.0}", fps.1), fps_color(fps.1)),
             },
             StatusField::FrameCurrent => match measured.0 {
-                Some(m) => (format!("{m:.2}ms measured"), hex(pal::BRIGHT)),
+                Some(m) => (format!("{m:.2}ms"), hex(pal::BRIGHT)),
                 None => (format!("{:.2}ms", ms.0), hex(pal::BRIGHT)),
             },
             StatusField::FrameSmoothed => match measured.0 {
-                Some(_) => ("-".to_string(), hex(pal::DIM)),
+                Some(m) => (format!("{m:.2}ms"), hex(pal::BRIGHT)),
                 None => (format!("{:.2}ms", ms.1), hex(pal::BRIGHT)),
             },
             StatusField::CodeLines => (group(state.code_lines_shown as u64), hex(pal::BRIGHT)),
@@ -2052,16 +2052,11 @@ struct Recorder {
 enum RecPhase {
     /// Wait for fonts and the first layout.
     Boot,
-    /// Switch to Bevy `Text` once so its content is built before filming.
-    PrebuildBevy(u32),
     /// Back to the instanced mode and let it settle.
     SettleInstanced(u32),
     /// Uncaptured run on real time to measure the mean frame time.
     MeasureInstanced,
     FilmInstanced,
-    SettleBevy(u32),
-    MeasureBevy,
-    FilmBevy,
     Flush(u32),
 }
 
@@ -2071,7 +2066,7 @@ enum RecPhase {
 struct Measured(Option<f64>);
 
 /// Frames per film segment; the app clock advances exactly `FILM_STEP` per frame.
-const FILM_FRAMES: u32 = 240;
+const FILM_FRAMES: u32 = 480;
 const FILM_STEP: Duration = Duration::from_nanos(1_000_000_000 / 60);
 const MEASURE_SECS: f64 = 2.0;
 /// Screenshots allowed in flight before the frame loop waits for the encoders.
@@ -2104,7 +2099,6 @@ impl Recorder {
 fn record_driver(
     mut commands: Commands,
     mut rec: ResMut<Recorder>,
-    mut mode: ResMut<Mode>,
     mut measured: ResMut<Measured>,
     mut strategy: ResMut<TimeUpdateStrategy>,
     real: Res<Time<Real>>,
@@ -2143,16 +2137,7 @@ fn record_driver(
                 .iter()
                 .any(|(p, l)| *p == Pane::Code && !l.lines.is_empty());
             if ready && rec.frame > 90 {
-                *mode = Mode::BevyText;
-                rec.phase = RecPhase::PrebuildBevy(0);
-            }
-        }
-        RecPhase::PrebuildBevy(n) => {
-            if n >= 12 {
-                *mode = Mode::Instanced;
                 rec.phase = RecPhase::SettleInstanced(0);
-            } else {
-                rec.phase = RecPhase::PrebuildBevy(n + 1);
             }
         }
         RecPhase::SettleInstanced(n) => {
@@ -2179,30 +2164,6 @@ fn record_driver(
             if film(&mut rec, &mut commands, "a") {
                 *strategy = TimeUpdateStrategy::Automatic;
                 measured.0 = None;
-                *mode = Mode::BevyText;
-                rec.phase = RecPhase::SettleBevy(0);
-            }
-        }
-        RecPhase::SettleBevy(n) => {
-            if n >= 10 {
-                rec.start_measure();
-                rec.phase = RecPhase::MeasureBevy;
-            } else {
-                rec.phase = RecPhase::SettleBevy(n + 1);
-            }
-        }
-        RecPhase::MeasureBevy => {
-            if let Some(ms) = measure(&mut rec) {
-                println!("measured bevy: {ms:.3} ms/frame ({:.1} FPS)", 1000.0 / ms);
-                measured.0 = Some(ms);
-                *strategy = TimeUpdateStrategy::ManualDuration(FILM_STEP);
-                rec.film_frame = 0;
-                rec.phase = RecPhase::FilmBevy;
-            }
-        }
-        RecPhase::FilmBevy => {
-            if film(&mut rec, &mut commands, "b") {
-                *strategy = TimeUpdateStrategy::Automatic;
                 rec.started = Instant::now();
                 rec.phase = RecPhase::Flush(0);
             }
