@@ -317,7 +317,7 @@ mod tests {
             visible_rows: 0..1,
             line_height: 20.0,
             char_width: 10.0,
-            lines: std::sync::Arc::new(vec![LayoutRow {
+            lines: bevy::platform::sync::Arc::new(vec![LayoutRow {
                 display_row: DisplayRow(0),
                 buffer_row: BufferLine(0),
                 buffer_byte_offset: SourceByte::ZERO,

@@ -25,7 +25,6 @@ widgets = ["dep:bevy_instanced_text_widgets"]
 # Enables OS-integrated clipboard access (`arboard` on desktop). Needs `widgets`.
 system_clipboard = ["widgets", "bevy_instanced_text_widgets/system_clipboard"]
 # Wayland data-control clipboard protocol (only meaningful with `system_clipboard`).
-wayland = ["widgets", "bevy_instanced_text_widgets/wayland"]
 # Derives `serde::{Serialize, Deserialize}` for the settings types.
 serialize = ["bevy_instanced_text_core/serialize", "bevy_instanced_text_widgets?/serialize"]
 

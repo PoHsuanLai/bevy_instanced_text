@@ -1,8 +1,8 @@
 //! Generic text state component ([`InstancedText<T>`]) and buffer abstraction ([`TextContent`]).
 
+use bevy::platform::sync::OnceLock;
 use core::ops::{Deref, DerefMut, Range};
 use std::borrow::Cow;
-use std::sync::OnceLock;
 
 use bevy::prelude::*;
 use bevy::text::{LineHeight as BevyLineHeight, TextColor, TextFont, TextLayout};

@@ -188,8 +188,8 @@ pub(crate) fn build<T: TextContent>(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::platform::sync::Arc;
     use bevy_instanced_text_core::{BufferLine, DisplayRow, LayoutRow, SourceByte};
-    use std::sync::Arc;
 
     fn app() -> App {
         let mut app = App::new();

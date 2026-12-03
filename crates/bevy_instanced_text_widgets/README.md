@@ -15,7 +15,6 @@ Input for [`bevy_instanced_text`](https://crates.io/crates/bevy_instanced_text) 
 | Feature | Effect |
 |---|---|
 | `system_clipboard` | OS clipboard. |
-| `wayland` | Wayland clipboard protocol. |
 | `serialize` | `serde` derives for settings types. |
 
 ## License
