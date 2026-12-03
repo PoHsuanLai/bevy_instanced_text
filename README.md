@@ -39,7 +39,7 @@ Demo: `cargo run -p examples --example text_view`, `cargo run --release -p examp
 
 ## Performance
 
-https://github.com/user-attachments/assets/d373ae6b-a7bb-4ad8-9ee7-bdeec1a88628
+https://github.com/user-attachments/assets/08084b48-ad22-4aed-807e-ca3e66f23cf1
 
 | Lines | InstancedText | Bevy `Text` |
 |---:|---:|---:|
