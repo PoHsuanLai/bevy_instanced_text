@@ -32,8 +32,10 @@
 //! * `STRESS_BENCH=1` — headless-ish benchmark: print a markdown table and exit.
 //!   `STRESS_BENCH_SIZES` (comma separated, default `1000,10000,100000,1000000`),
 //!   `STRESS_BENCH_BEVY_MAX` (largest size run in Bevy mode, default 10000)
-//! * `STRESS_RECORD=dir` — capture screenshots (Bevy screenshot API) of ~3 s
-//!   per mode into `dir`, then exit
+//! * `STRESS_RECORD=dir` — capture one screenshot (Bevy screenshot API) per frame
+//!   for 4 s of each mode into `dir`, then exit. The app clock advances exactly
+//!   1/60 s per captured frame; the status bar shows the frame time measured in an
+//!   uncaptured 2 s run, labelled `(measured)`
 //!
 //! Run with:
 //!   cargo run --release -p examples --example stress
@@ -46,7 +48,9 @@
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::platform::collections::HashMap;
@@ -54,6 +58,7 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::tasks::AsyncComputeTaskPool;
 use bevy::text::LineHeight;
+use bevy::time::TimeUpdateStrategy;
 use bevy::window::{PresentMode, WindowResolution};
 use bevy_instanced_text::prelude::*;
 
@@ -1016,6 +1021,7 @@ fn main() {
     .insert_resource(CodeSource::load())
     .insert_resource(LogStream::new())
     .init_resource::<ViewState>()
+    .init_resource::<Measured>()
     .add_systems(Startup, setup)
     .add_systems(
         Update,
@@ -1206,6 +1212,7 @@ fn pill(
             Text::new("-"),
             TextFont::from_font_size(13.0).with_font(font.clone()),
             TextColor(hex(pal::BRIGHT)),
+            TextLayout::default().with_no_wrap(),
             field,
         ));
     });
@@ -1755,6 +1762,7 @@ fn update_status(
     stream: Res<LogStream>,
     state: Res<ViewState>,
     diagnostics: Res<DiagnosticsStore>,
+    measured: Res<Measured>,
     mut fields: Query<(&StatusField, &mut Text, &mut TextColor)>,
 ) {
     let fps = diagnostics
@@ -1776,9 +1784,22 @@ fn update_status(
                     Mode::BevyText => hex(pal::NUMBER),
                 },
             ),
-            StatusField::Fps => (format!("{:.0}", fps.1), fps_color(fps.1)),
-            StatusField::FrameCurrent => (format!("{:.2}ms", ms.0), hex(pal::BRIGHT)),
-            StatusField::FrameSmoothed => (format!("{:.2}ms", ms.1), hex(pal::BRIGHT)),
+            StatusField::Fps => match measured.0 {
+                Some(m) => {
+                    let fps = 1000.0 / m;
+                    let digits = if fps >= 100.0 { 0 } else { 1 };
+                    (format!("{fps:.digits$} measured"), fps_color(fps))
+                }
+                None => (format!("{:.0}", fps.1), fps_color(fps.1)),
+            },
+            StatusField::FrameCurrent => match measured.0 {
+                Some(m) => (format!("{m:.2}ms measured"), hex(pal::BRIGHT)),
+                None => (format!("{:.2}ms", ms.0), hex(pal::BRIGHT)),
+            },
+            StatusField::FrameSmoothed => match measured.0 {
+                Some(_) => ("-".to_string(), hex(pal::DIM)),
+                None => (format!("{:.2}ms", ms.1), hex(pal::BRIGHT)),
+            },
             StatusField::CodeLines => (group(state.code_lines_shown as u64), hex(pal::BRIGHT)),
             StatusField::LogLines => (group(state.log_lines as u64), hex(pal::BRIGHT)),
             StatusField::PerSecond => (
@@ -2021,8 +2042,11 @@ struct Recorder {
     phase: RecPhase,
     frame: u32,
     started: Instant,
-    last_slot: i64,
+    film_frame: u32,
+    measure_frames: u32,
+    measure_secs: f64,
     taken: usize,
+    pending: Arc<AtomicUsize>,
 }
 
 enum RecPhase {
@@ -2032,14 +2056,26 @@ enum RecPhase {
     PrebuildBevy(u32),
     /// Back to the instanced mode and let it settle.
     SettleInstanced(u32),
+    /// Uncaptured run on real time to measure the mean frame time.
+    MeasureInstanced,
     FilmInstanced,
     SettleBevy(u32),
+    MeasureBevy,
     FilmBevy,
     Flush(u32),
 }
 
-const FILM_SECS: f64 = 3.0;
-const SLOT_SECS: f64 = 0.04;
+/// Frame time (ms) measured uncaptured for the mode being filmed; the status
+/// bar shows it, labelled as measured, instead of the live (capture-bound) one.
+#[derive(Resource, Default)]
+struct Measured(Option<f64>);
+
+/// Frames per film segment; the app clock advances exactly `FILM_STEP` per frame.
+const FILM_FRAMES: u32 = 240;
+const FILM_STEP: Duration = Duration::from_nanos(1_000_000_000 / 60);
+const MEASURE_SECS: f64 = 2.0;
+/// Screenshots allowed in flight before the frame loop waits for the encoders.
+const MAX_PENDING: usize = 6;
 
 impl Recorder {
     fn new(dir: PathBuf) -> Self {
@@ -2049,39 +2085,56 @@ impl Recorder {
             phase: RecPhase::Boot,
             frame: 0,
             started: Instant::now(),
-            last_slot: -1,
+            film_frame: 0,
+            measure_frames: 0,
+            measure_secs: 0.0,
             taken: 0,
+            pending: Arc::new(AtomicUsize::new(0)),
         }
     }
 
-    fn start_film(&mut self) {
-        self.started = Instant::now();
-        self.last_slot = -1;
+    fn start_measure(&mut self) {
+        self.measure_frames = 0;
+        self.measure_secs = 0.0;
+        self.film_frame = 0;
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "system params")]
 fn record_driver(
     mut commands: Commands,
     mut rec: ResMut<Recorder>,
     mut mode: ResMut<Mode>,
+    mut measured: ResMut<Measured>,
+    mut strategy: ResMut<TimeUpdateStrategy>,
+    real: Res<Time<Real>>,
     mut exit: MessageWriter<AppExit>,
     views: Query<(&Pane, &DisplayLayout), With<InstancedView>>,
 ) {
     rec.frame += 1;
+    // Mean uncaptured frame time over `MEASURE_SECS` of real time (first
+    // frames after a mode switch are skipped by the settle phases).
+    let measure = |rec: &mut Recorder| -> Option<f64> {
+        rec.measure_frames += 1;
+        rec.measure_secs += real.delta_secs_f64();
+        (rec.measure_secs >= MEASURE_SECS)
+            .then(|| rec.measure_secs * 1000.0 / f64::from(rec.measure_frames))
+    };
+    // One screenshot per frame; the clock steps a fixed 1/60 s per frame.
     let film = |rec: &mut Recorder, commands: &mut Commands, prefix: &str| -> bool {
-        let t = rec.started.elapsed().as_secs_f64();
-        if t >= FILM_SECS {
+        if rec.film_frame >= FILM_FRAMES {
             return true;
         }
-        let slot = (t / SLOT_SECS) as i64;
-        if slot > rec.last_slot {
-            rec.last_slot = slot;
-            rec.taken += 1;
-            let path = rec.dir.join(format!("{prefix}_{slot:04}.png"));
-            commands
-                .spawn(Screenshot::primary_window())
-                .observe(save_off_thread(path));
+        while rec.pending.load(Ordering::Relaxed) >= MAX_PENDING {
+            std::thread::sleep(Duration::from_millis(5));
         }
+        let path = rec.dir.join(format!("{prefix}_{:04}.png", rec.film_frame));
+        rec.film_frame += 1;
+        rec.taken += 1;
+        rec.pending.fetch_add(1, Ordering::Relaxed);
+        commands
+            .spawn(Screenshot::primary_window())
+            .observe(save_off_thread(path, rec.pending.clone()));
         false
     };
     match rec.phase {
@@ -2104,28 +2157,52 @@ fn record_driver(
         }
         RecPhase::SettleInstanced(n) => {
             if n >= 90 {
-                rec.start_film();
-                rec.phase = RecPhase::FilmInstanced;
+                rec.start_measure();
+                rec.phase = RecPhase::MeasureInstanced;
             } else {
                 rec.phase = RecPhase::SettleInstanced(n + 1);
             }
         }
+        RecPhase::MeasureInstanced => {
+            if let Some(ms) = measure(&mut rec) {
+                println!(
+                    "measured instanced: {ms:.3} ms/frame ({:.0} FPS)",
+                    1000.0 / ms
+                );
+                measured.0 = Some(ms);
+                *strategy = TimeUpdateStrategy::ManualDuration(FILM_STEP);
+                rec.film_frame = 0;
+                rec.phase = RecPhase::FilmInstanced;
+            }
+        }
         RecPhase::FilmInstanced => {
             if film(&mut rec, &mut commands, "a") {
+                *strategy = TimeUpdateStrategy::Automatic;
+                measured.0 = None;
                 *mode = Mode::BevyText;
                 rec.phase = RecPhase::SettleBevy(0);
             }
         }
         RecPhase::SettleBevy(n) => {
-            if n >= 6 {
-                rec.start_film();
-                rec.phase = RecPhase::FilmBevy;
+            if n >= 10 {
+                rec.start_measure();
+                rec.phase = RecPhase::MeasureBevy;
             } else {
                 rec.phase = RecPhase::SettleBevy(n + 1);
             }
         }
+        RecPhase::MeasureBevy => {
+            if let Some(ms) = measure(&mut rec) {
+                println!("measured bevy: {ms:.3} ms/frame ({:.1} FPS)", 1000.0 / ms);
+                measured.0 = Some(ms);
+                *strategy = TimeUpdateStrategy::ManualDuration(FILM_STEP);
+                rec.film_frame = 0;
+                rec.phase = RecPhase::FilmBevy;
+            }
+        }
         RecPhase::FilmBevy => {
             if film(&mut rec, &mut commands, "b") {
+                *strategy = TimeUpdateStrategy::Automatic;
                 rec.started = Instant::now();
                 rec.phase = RecPhase::Flush(0);
             }
@@ -2138,7 +2215,7 @@ fn record_driver(
                         .count()
                 })
                 .unwrap_or(0);
-            if (written >= rec.taken && n > 10) || rec.started.elapsed().as_secs_f64() > 30.0 {
+            if (written >= rec.taken && n > 10) || rec.started.elapsed().as_secs_f64() > 60.0 {
                 println!(
                     "recorded {written}/{} frames into {}",
                     rec.taken,
@@ -2153,10 +2230,11 @@ fn record_driver(
 
 /// Like `save_to_disk`, but encodes the PNG on a task pool thread so recording
 /// does not stall the frame loop being measured.
-fn save_off_thread(path: PathBuf) -> impl FnMut(On<ScreenshotCaptured>) {
+fn save_off_thread(path: PathBuf, pending: Arc<AtomicUsize>) -> impl FnMut(On<ScreenshotCaptured>) {
     move |captured| {
         let image = captured.image.clone();
         let path = path.clone();
+        let pending = pending.clone();
         AsyncComputeTaskPool::get()
             .spawn(async move {
                 match image.try_into_dynamic() {
@@ -2167,6 +2245,7 @@ fn save_off_thread(path: PathBuf) -> impl FnMut(On<ScreenshotCaptured>) {
                     }
                     Err(err) => error!("cannot convert screenshot: {err}"),
                 }
+                pending.fetch_sub(1, Ordering::Relaxed);
             })
             .detach();
     }

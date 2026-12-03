@@ -39,7 +39,9 @@ Demo: `cargo run -p examples --example text_view`, `cargo run --release -p examp
 
 ## Performance
 
-![InstancedText vs Bevy Text: a scrolling 100,000-line code pane and a live log](examples/assets/demo/stress.gif)
+[![InstancedText: a scrolling 100,000-line code pane and a live log](examples/assets/demo/stress.png)](VIDEO_URL)
+
+Video: VIDEO_URL
 
 | Lines | InstancedText | Bevy `Text` |
 |---:|---:|---:|
