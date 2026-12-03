@@ -6,6 +6,10 @@
 
 - Unwrapped views (`LineBreak::NoWrap`) report their widest line as the UI node's content width, as Bevy's `Text` does, so Bevy's `Scrollbar` gets a horizontal range. Wrapped views already reported their full height.
 
+### Deprecated
+
+- `font_size_px` and `row_metrics`: they resolve `Vw`/`Vh`/`Rem` font sizes against a fixed 1280×720 viewport (and, for `row_metrics`, the node size) with the default `RemSize`. Use `font_size_px_with` with the view's render-target size and `RemSize`, and `RowMetricsParam` or `row_metrics_with_baseline`. `FALLBACK_VIEWPORT` names the fixed viewport; `From<FontSize> for FontSizePx` keeps using it and is documented as such.
+
 ## 0.1.0
 
 First release on crates.io, targeting Bevy 0.20.

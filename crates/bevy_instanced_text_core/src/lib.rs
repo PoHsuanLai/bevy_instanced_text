@@ -75,6 +75,10 @@ pub use visual_motion::PreferredCaretX;
 pub mod prelude {
     //! Common types for spawning text views and driving the editing model.
     pub use crate::atlas::{GlyphAtlasPlugin, GlyphAtlasSystems};
+    #[allow(
+        deprecated,
+        reason = "re-exports the deprecated fixed-viewport helpers until 0.2"
+    )]
     pub use crate::view::{
         AnchorPoint, AnchorPrecision, BoldSynthesis, BufferAnchorParam, BufferLine, ContentMetrics,
         CornerRadii, DisplayLayout, DisplayRow, FontSynthesis, FormattedSpan, HiddenLines,

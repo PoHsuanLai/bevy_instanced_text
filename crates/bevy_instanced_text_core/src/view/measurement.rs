@@ -267,7 +267,7 @@ pub(crate) fn measure_text_buffer<T: TextContent>(
         let viewport_logical = row
             .target_info
             .map(|i| i.logical_size())
-            .unwrap_or(Vec2::new(1280.0, 720.0));
+            .unwrap_or(super::font::FALLBACK_VIEWPORT);
         let lh =
             resolve_line_height_with(*row.line_height, row.font.font_size, viewport_logical, rem);
         let cell_px = row

@@ -63,8 +63,10 @@ pub struct RowMetrics {
 }
 
 /// Build a [`RowMetrics`] using the canonical baseline ratio.
-/// Prefer [`row_metrics_with_baseline`] passing `DisplayLayout::baseline_offset`
-/// when a layout is available.
+#[deprecated(
+    since = "0.1.1",
+    note = "resolves viewport and rem font sizes against the node size and a default `RemSize`; use `RowMetricsParam`, or `row_metrics_with_baseline` with `DisplayLayout::baseline_offset` and `char_width`"
+)]
 pub fn row_metrics(
     computed: &ComputedNode,
     scroll: &ScrollPosition,
@@ -72,7 +74,11 @@ pub fn row_metrics(
     line_height: f32,
     mono: &MonoCellWidth,
 ) -> RowMetrics {
-    let baseline = super::font::font_size_px(font.font_size) * DEFAULT_BASELINE_OFFSET_RATIO;
+    let baseline = super::font::font_size_px_with(
+        font.font_size,
+        super::font::FALLBACK_VIEWPORT,
+        RemSize::default(),
+    ) * DEFAULT_BASELINE_OFFSET_RATIO;
     let char_width = mono.pitch_for_view(
         font,
         None,

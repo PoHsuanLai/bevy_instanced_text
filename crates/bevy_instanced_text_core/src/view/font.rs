@@ -235,18 +235,28 @@ impl From<f32> for FontSizePx {
     }
 }
 
+/// Resolves `Vw`/`Vh`/`VMin`/`VMax`/`Rem` sizes against the fixed
+/// [`FALLBACK_VIEWPORT`] and `RemSize::default()`, not the real render target.
+/// Use [`resolve_line_height_with`] for those sizes.
 impl From<FontSize> for FontSizePx {
     fn from(v: FontSize) -> Self {
-        FontSizePx(font_size_px(v))
+        FontSizePx(font_size_px_with(v, FALLBACK_VIEWPORT, RemSize::default()))
     }
 }
 
-/// Resolve a Bevy 0.20 [`FontSize`] to logical pixels with a fallback
-/// 1280×720 viewport and `RemSize::default()`. Prefer [`font_size_px_with`]
-/// when the ECS `RemSize` and render-target size are available.
+/// Viewport assumed by the fixed-viewport fallbacks when no render target is
+/// known.
+pub const FALLBACK_VIEWPORT: Vec2 = Vec2::new(1280.0, 720.0);
+
+/// Resolve a Bevy 0.20 [`FontSize`] to logical pixels with a fixed 1280×720
+/// viewport and `RemSize::default()`.
+#[deprecated(
+    since = "0.1.1",
+    note = "resolves viewport and rem sizes against a fixed 1280×720 viewport; use `font_size_px_with` with the view's `ComputedUiRenderTargetInfo::logical_size()` and the `RemSize` resource"
+)]
 #[inline]
 pub fn font_size_px(font_size: FontSize) -> f32 {
-    font_size_px_with(font_size, Vec2::new(1280.0, 720.0), RemSize::default())
+    font_size_px_with(font_size, FALLBACK_VIEWPORT, RemSize::default())
 }
 
 /// Resolve a Bevy 0.20 [`FontSize`] using an explicit viewport size and [`RemSize`].
