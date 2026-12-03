@@ -75,10 +75,6 @@ pub use visual_motion::PreferredCaretX;
 pub mod prelude {
     //! Common types for spawning text views and driving the editing model.
     pub use crate::atlas::{GlyphAtlasPlugin, GlyphAtlasSystems};
-    #[allow(
-        deprecated,
-        reason = "re-exports the deprecated fixed-viewport helpers until 0.2"
-    )]
     pub use crate::view::{
         AnchorPoint, AnchorPrecision, BoldSynthesis, BufferAnchorParam, BufferLine, ContentMetrics,
         CornerRadii, DisplayLayout, DisplayRow, FontSynthesis, FormattedSpan, HiddenLines,
@@ -87,8 +83,7 @@ pub mod prelude {
         RowSpanX, RowVertical, SelectionUnderlays, SourceByte, StyledLinesError, StyledRun,
         TextColor, TextContent, TextContentPlugin, TextDecoration, TextLayoutSystems, TextOverlays,
         TextStyle, TextUnderlays, TextWrap, ViewMetricsError, resolve_line_height,
-        resolve_line_height_with, row_metrics, row_metrics_with_baseline, styled_line,
-        styled_lines,
+        resolve_line_height_with, row_metrics_with_baseline, styled_line, styled_lines,
     };
     pub use crate::{
         AnchorBias, AnchorId, AnchorSet, CharAnchor, CharOffset, Clipboard, ClipboardError,

@@ -228,15 +228,8 @@ pub struct TextStyle {
     /// Font weight (`100..=1000`). `None` = layout default. Weights `>= FontWeight::SEMIBOLD`
     /// select the entity's bold face when loaded, or synthesize bold if configured.
     pub font_weight: Option<FontWeight>,
-    /// Italic flag. Maps `true` to the entity's italic face when loaded, or
-    /// synthesizes skew when `MonoFontFaces.synthesis.italic` is enabled.
-    #[deprecated(
-        since = "0.1.1",
-        note = "use `font_style` (Bevy's `FontStyle`) or `TextStyle::is_italic`"
-    )]
-    pub italic: bool,
-    /// Slant of the run, like Bevy's `TextFont::style`. `None` = upright unless
-    /// the deprecated `italic` flag is set. `Italic` and `Oblique` select the
+    /// Slant of the run, like Bevy's `TextFont::style`. `None` = upright.
+    /// `Italic` and `Oblique` select the
     /// entity's italic face when loaded, or synthesize skew when
     /// `MonoFontFaces.synthesis.italic` is enabled; a synthesized
     /// `Oblique(Some(degrees))` leans by that angle.
@@ -268,10 +261,6 @@ impl Default for TextStyle {
 impl TextStyle {
     /// Foreground-only style. Every other attribute stays at its layout default;
     /// chain `.with_*` / `.italic()` to layer on more attributes.
-    #[allow(
-        deprecated,
-        reason = "keeps the deprecated `italic` flag in step until 0.2"
-    )]
     pub fn fg(fg: Color) -> Self {
         Self {
             fg,
@@ -280,7 +269,6 @@ impl TextStyle {
             skew: None,
             corner_radius: 0.0,
             font_weight: None,
-            italic: false,
             font_style: None,
             font: None,
             decoration: TextDecoration::empty(),
@@ -327,25 +315,15 @@ impl TextStyle {
     }
 
     /// Set the run's slant, like Bevy's `TextFont::style`.
-    #[allow(
-        deprecated,
-        reason = "keeps the deprecated `italic` flag in step until 0.2"
-    )]
     pub fn with_font_style(mut self, font_style: FontStyle) -> Self {
-        self.italic = !matches!(font_style, FontStyle::Normal);
         self.font_style = Some(font_style);
         self
     }
 
-    /// Whether the run is drawn slanted: `font_style` is `Italic` or
-    /// `Oblique`, or, without a `font_style`, the deprecated `italic` flag.
-    #[allow(
-        deprecated,
-        reason = "keeps the deprecated `italic` flag in step until 0.2"
-    )]
+    /// Whether the run is drawn slanted: `font_style` is `Italic` or `Oblique`.
     pub fn is_italic(&self) -> bool {
         self.font_style
-            .map_or(self.italic, |style| !matches!(style, FontStyle::Normal))
+            .is_some_and(|style| !matches!(style, FontStyle::Normal))
     }
 
     /// The skew a synthesized `Oblique(Some(degrees))` run leans by, if any.
@@ -635,13 +613,11 @@ mod tests {
                 .with_font_style(FontStyle::Oblique(None))
                 .is_italic()
         );
-        // An explicit `Normal` overrides the deprecated flag.
-        let mut normal = TextStyle::fg(Color::WHITE).with_font_style(FontStyle::Normal);
-        #[allow(deprecated, reason = "exercises the deprecated flag")]
-        {
-            normal.italic = true;
-        }
-        assert!(!normal.is_italic());
+        assert!(
+            !TextStyle::fg(Color::WHITE)
+                .with_font_style(FontStyle::Normal)
+                .is_italic()
+        );
     }
 
     #[test]
