@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Unwrapped views (`LineBreak::NoWrap`) report their widest line as the UI node's content width, as Bevy's `Text` does, so Bevy's `Scrollbar` gets a horizontal range. Wrapped views already reported their full height.
+
 ## 0.1.0
 
 First release on crates.io, targeting Bevy 0.20.

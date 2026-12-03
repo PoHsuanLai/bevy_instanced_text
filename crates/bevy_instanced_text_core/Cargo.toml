@@ -43,3 +43,11 @@ unicode-segmentation = "1.12"
 memchr = "2"
 bitflags = "2"
 bytemuck = { version = "1.14", features = ["derive"] }
+
+[dev-dependencies]
+bevy = { version = "0.20", default-features = false, features = [
+    "bevy_window",
+    "bevy_ui_widgets",
+    "bevy_image",
+    "debug",
+] }

@@ -62,9 +62,14 @@ struct InstancedTextMeasure {
 
 impl Measure for InstancedTextMeasure {
     fn measure(&mut self, args: MeasureArgs<'_>) -> Vec2 {
+        let no_wrap = matches!(self.wrap, MeasureWrapMode::Disabled);
         let width = args
             .known_width
             .unwrap_or_else(|| match args.available_width {
+                // Unwrapped lines keep their full width, as Bevy's `Text` does
+                // with `LineBreak::NoWrap`. Taffy reports this as the node's
+                // content size, which is what Bevy's `Scrollbar` scrolls over.
+                AvailableSpace::Definite(_) if no_wrap => self.max_content_width,
                 AvailableSpace::Definite(w) => w.min(self.max_content_width),
                 AvailableSpace::MinContent => self.min_content_width,
                 AvailableSpace::MaxContent => self.max_content_width,
