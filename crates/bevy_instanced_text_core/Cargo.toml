@@ -50,4 +50,5 @@ bevy = { version = "0.20", default-features = false, features = [
     "bevy_ui_widgets",
     "bevy_image",
     "debug",
+    "bevy_picking",
 ] }

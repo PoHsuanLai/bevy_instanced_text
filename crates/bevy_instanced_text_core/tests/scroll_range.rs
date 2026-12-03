@@ -38,6 +38,9 @@ fn app() -> App {
     app.init_asset::<TextureAtlasLayout>()
         .init_asset::<bevy::mesh::Mesh>()
         .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>();
+    // With picking enabled (feature unification in workspace builds),
+    // bevy_ui's viewport picking reads the picking resources.
+    app.add_plugins(bevy::picking::DefaultPickingPlugins);
     app.world_mut().spawn(Camera2d);
     app
 }
