@@ -76,7 +76,7 @@ impl Shortcut {
     }
 }
 
-/// Keybindings used by the pointer and keyboard handlers of this crate.
+/// Keybindings for text view selection and editing.
 ///
 /// Insert your own value to rebind; the [`Default`] reproduces the previous
 /// hard-coded behavior (either Control or Super acts as the "command" key).

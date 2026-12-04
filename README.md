@@ -91,6 +91,7 @@ cargo run --release -p examples --example stress
 
 - No right-to-left caret or selection
 - No undo/redo (as in Bevy 0.20)
+- Color emoji need a COLRv0 or bitmap font: Bevy 0.20 does not draw COLRv1 fonts such as Fedora's Noto Color Emoji
 
 ## License
 

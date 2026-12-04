@@ -890,8 +890,7 @@ pub fn apply_text_edit_queue<T: TextContent>(
 #[non_exhaustive]
 pub enum TextEditSystems {
     /// Applies every [`TextEditQueue`] to content + selection, in `PostUpdate`
-    /// before [`TextLayoutSystems`]. Input crates
-    /// (e.g. `bevy_instanced_text_widgets`) order themselves around this set.
+    /// before [`TextLayoutSystems`].
     ApplyEdits,
 }
 

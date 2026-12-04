@@ -10,16 +10,15 @@ use crate::view::TextContent;
 
 /// Opt-in marker making an [`InstancedText<T>`](crate::InstancedText) selectable.
 ///
-/// Requires a [`SelectionState`]. The `bevy_instanced_text_widgets` crate
-/// layers pointer selection, keyboard focus and `Cmd/Ctrl+C` copy on top.
+/// With the widgets plugin, the view can be focused, selected with the pointer
+/// and keyboard, and copied with `Cmd/Ctrl+C`.
 #[derive(Component, Default, Clone, Copy, Debug, Reflect)]
 #[reflect(Component, Default, Debug)]
 #[require(SelectionState)]
 pub struct SelectableText;
 
-/// Paints [`SelectionState`] ranges into [`SelectionUnderlays`](crate::SelectionUnderlays)
-/// (the painting system lives in `bevy_instanced_text_render`). Requires
-/// [`SelectableText`].
+/// Paints [`SelectionState`] ranges into [`SelectionUnderlays`](crate::SelectionUnderlays).
+/// Requires [`SelectableText`].
 ///
 /// Colors and corner radius come from Bevy's
 /// [`TextCursorStyle`](bevy::text::TextCursorStyle) when present

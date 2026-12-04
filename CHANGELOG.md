@@ -20,6 +20,12 @@ These match Bevy's `Text` and change how existing views look:
 - Views wrap to their node's content width unless `TextLayout` uses `LineBreak::NoWrap`, like `Text`. `TextWrap::width` now overrides that width instead of switching wrapping on. Code and log views should add `TextLayout::no_wrap()`.
 - `InstancedText` requires `LineHeight::default()` (`RelativeToFont(1.2)`, was 1.5) and `FontHinting::Enabled`, as `Text` does.
 
+### Fixed in Bevy UI apps
+
+- Clicking a selectable or editable view keeps it focused. Bevy's `PointerFocusPlugin` (in `DefaultPlugins`) cleared focus on every press, since only entities with a `TabIndex` accept it. `SelectableText` now requires `TabIndex`, which also puts views in Tab order.
+- A focused editable view keeps the window's IME on next to Bevy's `TextInputPlugin`, which turned it off every frame while no `EditableText` was focused.
+- Views clip to their own content box, as Bevy clips an `EditableText`. Rows laid out past the edges and long unwrapped lines no longer draw outside the node.
+
 ### Removed
 
 These break the API inside 0.1.x on purpose: the crate's minor version tracks Bevy's (0.1 = Bevy 0.20), so it doesn't bump for its own breaking changes.

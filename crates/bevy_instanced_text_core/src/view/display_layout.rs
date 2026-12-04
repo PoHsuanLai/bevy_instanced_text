@@ -289,8 +289,7 @@ fn concat_to_source_with_snap(
     line.source_byte_for_concat_byte(edge_concat)
 }
 
-/// Line-local pixel x for a [`RowByte`] offset. Low-level helper shared with the
-/// render crate's batch builder.
+/// Line-local pixel x for a [`RowByte`] offset.
 pub fn line_x_at_byte(line: &LayoutRow, byte: RowByte, char_width_fallback: f32) -> f32 {
     if let Some(shape) = &line.shape {
         for g in &shape.glyphs {

@@ -13,8 +13,8 @@ pub use super::line_index::LineWidth;
 use super::overlay::{TextOverlays, TextUnderlays};
 use crate::edit::EditableContent;
 
-/// Read-only buffer contract between [`InstancedText<T>`] and the layout /
-/// interaction crates. Implement for ropes, gap buffers, or terminal grids.
+/// Text an [`InstancedText<T>`] can hold. Implemented for `String`; implement
+/// it for ropes, gap buffers or terminal grids.
 pub trait TextContent: Send + Sync + 'static {
     /// Number of lines.
     fn line_count(&self) -> usize;

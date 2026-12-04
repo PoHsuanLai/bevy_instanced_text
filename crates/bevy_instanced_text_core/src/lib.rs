@@ -1,35 +1,22 @@
-//! Model, layout, CPU glyph atlas and editing model for `bevy_instanced_text`.
+//! Content, layout, glyph atlas and editing model for `bevy_instanced_text`.
 //!
-//! Everything here works without the GPU or the input stack.
+//! # Content
 //!
-//! - **Layout** ([`view`]): the generic [`InstancedText<T>`] content component,
-//!   per-line styling, soft wrap, and the [`DisplayLayout`] snapshot produced
-//!   each frame, plus [`TextUnderlays`] / [`TextOverlays`] decoration rectangles.
-//! - **Glyph atlas** ([`atlas`]): shaping and rasterization through Bevy's shared
-//!   `TextPipeline` / `FontAtlasSet`, the CPU-side [`GlyphAtlas`], and
-//!   [`GlyphAtlasPlugin`].
-//! - **Editing model**: multi-cursor [`SelectionState`], [`CursorState`], anchors
-//!   and [`EditDelta`]s, clipboard copy ([`copy_selection`]), and the bridge
-//!   from Bevy's [`TextEdit`](bevy::text::TextEdit) commands
-//!   ([`TextEditQueue`], [`TextEditingPlugin`]).
+//! [`InstancedText<T>`] holds a view's text, for any `T: TextContent`; `String`
+//! is built in, and a rope can implement [`TextContent`] for large documents.
 //!
-//! It depends on neither `bevy_render` nor `bevy_input` / `bevy_window`.
-//! Drawing lives in `bevy_instanced_text_render`; keyboard, pointer and IME
-//! handling live in `bevy_instanced_text_widgets`, which feed this crate through
-//! [`TextEditQueue`]. Most applications use the `bevy_instanced_text` umbrella.
+//! # Layout
 //!
-//! Requires Bevy's `TextPlugin` (included in `DefaultPlugins`) to be added before
-//! [`GlyphAtlasPlugin`].
+//! Each frame the rows inside a view's node are shaped through Bevy's
+//! `TextPipeline` and laid out into its [`DisplayLayout`], with the styles from
+//! [`LineStyles`] and the wrapping from `TextLayout` and [`TextWrap`]. Glyphs are
+//! cached in the [`GlyphAtlas`].
 //!
-//! # Known limitations
+//! # Editing
 //!
-//! - `max_characters` counts Unicode scalar values (`char`s), not grapheme
-//!   clusters, as Bevy's `EditableText` does.
-//! - No right-to-left or bidirectional caret and selection behaviour: caret
-//!   placement and selection assume left-to-right order.
-//! - No undo or redo, as in Bevy 0.20's `EditableText`.
-//! - `String` content finds a line by scanning for newlines, so a lookup costs
-//!   O(line index); use a rope-backed [`TextContent`] for large documents.
+//! A view's [`SelectionState`] holds its selections. [`TextEditable`] views apply
+//! Bevy's `TextEdit` commands queued on their [`TextEditQueue`], and report
+//! each change with a [`TextEditApplied`] event.
 //!
 //! [`InstancedText<T>`]: InstancedText
 

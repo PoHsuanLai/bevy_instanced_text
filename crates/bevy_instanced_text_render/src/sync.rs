@@ -228,7 +228,7 @@ pub(crate) fn sync_text_views(
 
         let base_draw_data = BatchDrawData {
             affine: composed,
-            clip: resolve_calculated_clip(row.clip.as_deref()),
+            clip: view_clip(row.clip.as_deref(), &row.computed, &row.ui_transform),
             stack_index: row.stack_index.0,
             target_camera: row.target_cam.as_ref().and_then(|c| c.get()),
             sub_order: 0.0,
@@ -541,6 +541,21 @@ impl ClipResult {
     }
 }
 
+/// The clip for a view's batches: its ancestors' clip narrowed to the view's
+/// own content box, as Bevy clips an `EditableText`. Layout shapes a few rows
+/// past each edge of the viewport, and those must not draw outside the node.
+fn view_clip(
+    clip: Option<&CalculatedClip>,
+    computed: &ComputedNode,
+    transform: &UiGlobalTransform,
+) -> Option<Rect> {
+    let clip = clip
+        .cloned()
+        .unwrap_or_default()
+        .with_rect(computed.content_box(), transform);
+    resolve_calculated_clip(Some(&clip))
+}
+
 /// Convert Bevy 0.20's `CalculatedClip` into a viewport-local AABB `Rect` in
 /// physical pixels.
 fn resolve_calculated_clip(clip: Option<&CalculatedClip>) -> Option<Rect> {
@@ -643,6 +658,40 @@ mod tests {
         let shown = BatchVisibility::from_view(true);
         assert_eq!(shown.visibility, Visibility::Visible);
         assert_eq!(shown.inherited, InheritedVisibility::VISIBLE);
+    }
+
+    #[test]
+    fn views_clip_to_their_own_content_box() {
+        use bevy::ui::CalculatedClipRect;
+
+        // 100x50 node with 10 px padding, centred at (200, 100).
+        let mut computed = ComputedNode {
+            size: Vec2::new(100.0, 50.0),
+            ..default()
+        };
+        computed.padding.min_inset = Vec2::splat(10.0);
+        computed.padding.max_inset = Vec2::splat(10.0);
+        let transform = UiGlobalTransform::from_xy(200.0, 100.0);
+
+        // Even without a clipping ancestor, rows past the edges are cut off.
+        assert_eq!(
+            view_clip(None, &computed, &transform),
+            Some(Rect::new(160.0, 85.0, 240.0, 115.0))
+        );
+
+        // An ancestor's clip still narrows it.
+        let ancestor = CalculatedClip::Rects(
+            [CalculatedClipRect {
+                rect: Rect::new(0.0, 0.0, 200.0, 1000.0),
+                world_to_clip_local: Affine2::IDENTITY,
+            }]
+            .into_iter()
+            .collect(),
+        );
+        assert_eq!(
+            view_clip(Some(&ancestor), &computed, &transform),
+            Some(Rect::new(160.0, 85.0, 200.0, 115.0))
+        );
     }
 
     #[test]
