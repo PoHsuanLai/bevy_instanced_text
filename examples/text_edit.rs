@@ -5,16 +5,19 @@
 //! [`caret_position`] with [`caret_overlay`]; the library keeps it in view.
 //!
 //! Setting `TEXT_EDIT_SCRIPT=<dir>` replays a fixed sequence of edits and IME
-//! events, saves screenshots into `<dir>` and exits (needs `bevy/png`).
+//! events without a window, saves screenshots into `<dir>` and exits.
 
 use std::path::PathBuf;
 
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
-use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::text::{TextEdit, TextFont};
 use bevy::window::Ime;
 use bevy_instanced_text::prelude::*;
+
+#[path = "support/headless.rs"]
+mod headless;
+use headless::HeadlessTarget;
 
 const TEXT: &str = "Bevy is a refreshingly simple data-driven game engine built in Rust. \
 It is free and open-source forever, and the soft wrap of this paragraph shows that the \
@@ -37,33 +40,50 @@ struct Script {
 }
 
 fn main() {
+    let script = std::env::var("TEXT_EDIT_SCRIPT").ok();
+    let window = Window {
+        title: "Editable text".to_string(),
+        resolution: (640, 360).into(),
+        ..default()
+    };
+    let assets = bevy::asset::AssetPlugin {
+        file_path: "assets".into(),
+        ..default()
+    };
     let mut app = App::new();
-    app.add_plugins(
-        DefaultPlugins
-            .set(WindowPlugin {
-                primary_window: Some(Window {
-                    title: "Editable text".to_string(),
-                    resolution: (640, 360).into(),
+    if script.is_some() {
+        // 640x360 at a scale factor of 2, like a HiDPI window.
+        let window = Window {
+            resolution: bevy::window::WindowResolution::new(1280, 720)
+                .with_scale_factor_override(2.0),
+            ..window
+        };
+        app.add_plugins((
+            headless::default_plugins(window).set(assets),
+            headless::runner(),
+        ));
+        headless::create_target(&mut app, UVec2::new(1280, 720), 2.0);
+    } else {
+        app.add_plugins(
+            DefaultPlugins
+                .set(WindowPlugin {
+                    primary_window: Some(window),
                     ..default()
-                }),
-                ..default()
-            })
-            .set(bevy::asset::AssetPlugin {
-                file_path: "assets".into(),
-                ..default()
-            }),
-    )
-    .add_plugins(InstancedTextPlugins)
-    .add_plugins(InstancedTextWidgetsPlugin::<String>::editable())
-    .add_systems(Startup, setup)
-    .add_systems(
-        PostUpdate,
-        (tick_blink, draw_caret)
-            .chain()
-            .after(TextLayoutSystems)
-            .before(TextViewRenderSystems),
-    );
-    if let Ok(dir) = std::env::var("TEXT_EDIT_SCRIPT") {
+                })
+                .set(assets),
+        );
+    }
+    app.add_plugins(InstancedTextPlugins)
+        .add_plugins(InstancedTextWidgetsPlugin::<String>::editable())
+        .add_systems(Startup, setup)
+        .add_systems(
+            PostUpdate,
+            (tick_blink, draw_caret)
+                .chain()
+                .after(TextLayoutSystems)
+                .before(TextViewRenderSystems),
+        );
+    if let Some(dir) = script {
         app.insert_resource(Script {
             dir: dir.into(),
             frame: 0,
@@ -73,8 +93,16 @@ fn main() {
     app.run();
 }
 
-fn setup(mut commands: Commands, asset_server: Res<AssetServer>, mut focus: ResMut<InputFocus>) {
-    commands.spawn(Camera2d);
+fn setup(
+    mut commands: Commands,
+    asset_server: Res<AssetServer>,
+    mut focus: ResMut<InputFocus>,
+    headless: Option<Res<HeadlessTarget>>,
+) {
+    let mut camera = commands.spawn(Camera2d);
+    if let Some(target) = headless {
+        camera.insert(target.camera());
+    }
     let editor = commands
         .spawn((
             Editor,
@@ -132,6 +160,7 @@ fn run_script(
     mut ime: MessageWriter<Ime>,
     mut views: Query<&mut TextEditQueue, With<Editor>>,
     window: Single<Entity, With<Window>>,
+    target: Res<HeadlessTarget>,
     mut exit: MessageWriter<AppExit>,
 ) {
     script.frame += 1;
@@ -139,10 +168,7 @@ fn run_script(
         return;
     };
     let shot = |commands: &mut Commands, name: &str| {
-        let path = script.dir.join(format!("{name}.png"));
-        commands
-            .spawn(Screenshot::primary_window())
-            .observe(save_to_disk(path));
+        target.save_png(commands, script.dir.join(format!("{name}.png")));
     };
     match script.frame {
         20 => shot(&mut commands, "01_start"),

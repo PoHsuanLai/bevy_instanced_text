@@ -29,6 +29,8 @@ bevy = { version = "0.20", default-features = false, features = [
 ] }
 
 bevy_instanced_text = { path = "../crates/bevy_instanced_text", features = ["system_clipboard"] }
+# Saves headless renders (see `support/headless.rs`); the version Bevy uses.
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [[example]]
 name = "text_view"

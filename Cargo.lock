@@ -2677,6 +2677,7 @@ version = "0.0.0"
 dependencies = [
  "bevy",
  "bevy_instanced_text",
+ "image",
 ]
 
 [[package]]

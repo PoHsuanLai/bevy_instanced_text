@@ -4,22 +4,32 @@
 //! and save a screenshot, to compare renderer changes before and after.
 //!
 //! ```text
-//! BEVY_ASSET_ROOT=examples cargo run --release -p examples --features bevy/png \
+//! BEVY_ASSET_ROOT=examples cargo run --release -p examples \
 //!     --example render_check -- target/shots/after.png
 //! ```
 //!
-//! The emoji line needs the system "Noto Color Emoji" font file; it is skipped
-//! when that file is missing.
+//! The emoji line needs a color emoji font Bevy can rasterize: COLRv0 or
+//! bitmap (CBDT/sbix), not COLRv1. Set `EMOJI_FONT` to its path; the line is
+//! skipped when no font is found. Renders without a display (see `support/headless.rs`).
 
 use bevy::app::AppExit;
 use bevy::prelude::*;
-use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::text::{FontWeight, TextCursorStyle};
 use bevy::ui::widget::TextShadow;
-use bevy::window::{PresentMode, WindowResolution};
+use bevy::window::WindowResolution;
 use bevy_instanced_text::prelude::*;
 
-const EMOJI_FONT: &str = "/usr/share/fonts/google-noto-color-emoji-fonts/Noto-COLRv1.ttf";
+#[path = "support/headless.rs"]
+mod headless;
+use headless::HeadlessTarget;
+
+/// Tried when `EMOJI_FONT` is unset. Fedora's Noto Color Emoji is COLRv1,
+/// which Bevy 0.20 doesn't rasterize, so it is not listed.
+const EMOJI_FONTS: &[&str] = &[
+    "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+    "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+    "/System/Library/Fonts/Apple Color Emoji.ttc",
+];
 
 #[derive(Resource)]
 struct Shot {
@@ -31,34 +41,38 @@ fn main() {
     let path = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "target/shots/render_check.png".into());
-    App::new()
-        .add_plugins(
-            DefaultPlugins
-                .set(WindowPlugin {
-                    primary_window: Some(Window {
-                        resolution: WindowResolution::new(1600, 900)
-                            .with_scale_factor_override(2.0),
-                        present_mode: PresentMode::AutoNoVsync,
-                        ..default()
-                    }),
-                    ..default()
-                })
-                .set(bevy::asset::AssetPlugin {
-                    file_path: "assets".into(),
-                    ..default()
-                }),
-        )
-        .add_plugins(InstancedTextPlugins)
+    let mut app = App::new();
+    app.add_plugins((
+        headless::default_plugins(Window {
+            resolution: WindowResolution::new(1600, 900).with_scale_factor_override(2.0),
+            ..default()
+        })
+        .set(bevy::asset::AssetPlugin {
+            file_path: "assets".into(),
+            ..default()
+        }),
+        headless::runner(),
+    ));
+    headless::create_target(&mut app, UVec2::new(1600, 900), 2.0);
+    app.add_plugins(InstancedTextPlugins)
         .insert_resource(Shot { path, frame: 0 })
         .add_systems(Startup, setup)
         .add_systems(Update, capture)
         .run();
 }
 
-fn setup(mut commands: Commands, asset_server: Res<AssetServer>, mut fonts: ResMut<Assets<Font>>) {
-    commands.spawn(Camera2d);
-    let emoji = std::fs::read(EMOJI_FONT)
+fn setup(
+    mut commands: Commands,
+    asset_server: Res<AssetServer>,
+    mut fonts: ResMut<Assets<Font>>,
+    target: Res<HeadlessTarget>,
+) {
+    commands.spawn((Camera2d, target.camera()));
+    let emoji = std::env::var("EMOJI_FONT")
         .ok()
+        .into_iter()
+        .chain(EMOJI_FONTS.iter().map(|p| p.to_string()))
+        .find_map(|path| std::fs::read(path).ok())
         .map(|bytes| fonts.add(Font::from_bytes(bytes)));
 
     let plain = Color::srgb(0.85, 0.85, 0.85);
@@ -181,12 +195,15 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>, mut fonts: ResM
     ));
 }
 
-fn capture(mut commands: Commands, mut shot: ResMut<Shot>, mut exit: MessageWriter<AppExit>) {
+fn capture(
+    mut commands: Commands,
+    mut shot: ResMut<Shot>,
+    target: Res<HeadlessTarget>,
+    mut exit: MessageWriter<AppExit>,
+) {
     shot.frame += 1;
     if shot.frame == 400 {
-        commands
-            .spawn(Screenshot::primary_window())
-            .observe(save_to_disk(shot.path.clone()));
+        target.save_png(&mut commands, shot.path.clone());
     }
     if shot.frame == 460 {
         exit.write(AppExit::Success);
