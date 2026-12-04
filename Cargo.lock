@@ -1116,7 +1116,7 @@ dependencies = [
 
 [[package]]
 name = "bevy_instanced_text"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bevy",
  "bevy_instanced_text_core",
@@ -1126,7 +1126,7 @@ dependencies = [
 
 [[package]]
 name = "bevy_instanced_text_core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bevy",
  "bitflags 2.11.1",
@@ -1140,7 +1140,7 @@ dependencies = [
 
 [[package]]
 name = "bevy_instanced_text_render"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bevy",
  "bevy_instanced_text_core",
@@ -1149,7 +1149,7 @@ dependencies = [
 
 [[package]]
 name = "bevy_instanced_text_widgets"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "accesskit",
  "bevy",

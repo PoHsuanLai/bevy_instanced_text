@@ -1,6 +1,6 @@
 [package]
 name = "bevy_instanced_text_widgets"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.97.1"
 authors = ["PoHsuanLai"]
@@ -25,7 +25,7 @@ system_clipboard = ["bevy_instanced_text_core/system_clipboard"]
 serialize = ["dep:serde", "bevy_instanced_text_core/serialize"]
 
 [dependencies]
-bevy_instanced_text_core = { path = "../bevy_instanced_text_core", version = "0.1.0" }
+bevy_instanced_text_core = { path = "../bevy_instanced_text_core", version = "0.1.1" }
 
 bevy = { version = "0.20", default-features = false, features = [
     "bevy_clipboard",
