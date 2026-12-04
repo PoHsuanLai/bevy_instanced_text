@@ -96,7 +96,7 @@ impl LineStyles {
 /// Soft-wrap overrides.
 ///
 /// Like Bevy's `Text`, a view wraps to its node's content width unless its
-/// [`TextLayout`](bevy::text::TextLayout) uses `LineBreak::NoWrap`. `width`
+/// [`TextLayout`] uses `LineBreak::NoWrap`. `width`
 /// overrides that width; continuation rows are inset by `indent_px`.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Reflect)]
 #[reflect(Component, Default, Debug, PartialEq)]
