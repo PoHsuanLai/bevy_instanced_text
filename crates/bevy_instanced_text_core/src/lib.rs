@@ -83,8 +83,7 @@ pub mod prelude {
         RowSpanX, RowVertical, SelectionUnderlays, SourceByte, StyledLinesError, StyledRun,
         TextColor, TextContent, TextContentPlugin, TextDecoration, TextLayoutSystems, TextOverlays,
         TextStyle, TextUnderlays, TextWrap, ViewMetricsError, resolve_line_height,
-        resolve_line_height_with, row_metrics, row_metrics_with_baseline, styled_line,
-        styled_lines,
+        resolve_line_height_with, row_metrics_with_baseline, styled_line, styled_lines,
     };
     pub use crate::{
         AnchorBias, AnchorId, AnchorSet, CharAnchor, CharOffset, Clipboard, ClipboardError,

@@ -62,27 +62,9 @@ pub struct RowMetrics {
     horizontal_scroll: f32,
 }
 
-/// Build a [`RowMetrics`] using the canonical baseline ratio.
-/// Prefer [`row_metrics_with_baseline`] passing `DisplayLayout::baseline_offset`
-/// when a layout is available.
-pub fn row_metrics(
-    computed: &ComputedNode,
-    scroll: &ScrollPosition,
-    font: &TextFont,
-    line_height: f32,
-    mono: &MonoCellWidth,
-) -> RowMetrics {
-    let baseline = super::font::font_size_px(font.font_size) * DEFAULT_BASELINE_OFFSET_RATIO;
-    let char_width = mono.pitch_for_view(
-        font,
-        None,
-        computed.size() * computed.inverse_scale_factor(),
-        RemSize::default(),
-    );
-    row_metrics_with_baseline(computed, scroll, line_height, char_width, baseline)
-}
-
-/// As [`row_metrics`] with an explicit `baseline_offset` (e.g. from [`DisplayLayout::baseline_offset`]).
+/// Build a [`RowMetrics`] from a resolved line height, cell width and
+/// `baseline_offset` (e.g. from [`DisplayLayout::baseline_offset`]). Systems
+/// can use [`RowMetricsParam`], which resolves those for a view.
 pub fn row_metrics_with_baseline(
     computed: &ComputedNode,
     scroll: &ScrollPosition,

@@ -224,8 +224,10 @@ pub fn resolve_line_height_with(
     resolve_line_height(line_height, px)
 }
 
-/// Newtype wrapper enabling [`resolve_line_height`] to accept both a raw `f32`
-/// and Bevy 0.20's [`FontSize`] enum.
+/// A font size already resolved to logical pixels, for [`resolve_line_height`].
+/// Resolve a Bevy [`FontSize`] with [`font_size_px_with`] (or call
+/// [`resolve_line_height_with`]) so viewport and rem sizes use the real render
+/// target and `RemSize`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FontSizePx(pub f32);
 
@@ -235,19 +237,8 @@ impl From<f32> for FontSizePx {
     }
 }
 
-impl From<FontSize> for FontSizePx {
-    fn from(v: FontSize) -> Self {
-        FontSizePx(font_size_px(v))
-    }
-}
-
-/// Resolve a Bevy 0.20 [`FontSize`] to logical pixels with a fallback
-/// 1280×720 viewport and `RemSize::default()`. Prefer [`font_size_px_with`]
-/// when the ECS `RemSize` and render-target size are available.
-#[inline]
-pub fn font_size_px(font_size: FontSize) -> f32 {
-    font_size_px_with(font_size, Vec2::new(1280.0, 720.0), RemSize::default())
-}
+/// Viewport assumed when a view has no render target yet.
+pub const FALLBACK_VIEWPORT: Vec2 = Vec2::new(1280.0, 720.0);
 
 /// Resolve a Bevy 0.20 [`FontSize`] using an explicit viewport size and [`RemSize`].
 #[inline]

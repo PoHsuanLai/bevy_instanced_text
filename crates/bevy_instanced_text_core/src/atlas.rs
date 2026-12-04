@@ -104,8 +104,8 @@ pub struct FontStyleFlags {
 /// variations, smoothing) plus its optional [`LetterSpacing`] and
 /// [`FontHinting`] components with [`ShapeSettings::from_view`]. Per-span
 /// bold/italic ([`FontStyleFlags`]) are layered on top at shaping time: bold
-/// raises the weight to at least [`FontWeight::BOLD`], italic forces
-/// [`FontStyle::Italic`].
+/// raises the weight to at least [`FontWeight::BOLD`], italic turns a
+/// `Normal` style into [`FontStyle::Italic`] (an `Oblique` style is kept).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShapeSettings {
     /// Base font weight.
@@ -174,6 +174,13 @@ impl ShapeSettings {
     /// Letter spacing in logical pixels.
     pub fn letter_spacing_px(&self) -> f32 {
         self.letter_spacing_px.0
+    }
+
+    /// These settings with `style` in place of the view's slant, for a run
+    /// with its own [`FontStyle`].
+    pub fn with_style(mut self, style: FontStyle) -> Self {
+        self.style = style;
+        self
     }
 }
 
@@ -992,7 +999,7 @@ mod shaping {
             if style.bold {
                 text_font.weight = settings.weight.max(bevy::text::FontWeight::BOLD);
             }
-            if style.italic {
+            if style.italic && settings.style == bevy::text::FontStyle::Normal {
                 text_font.style = bevy::text::FontStyle::Italic;
             }
 

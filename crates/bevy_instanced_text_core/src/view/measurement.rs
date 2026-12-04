@@ -62,9 +62,14 @@ struct InstancedTextMeasure {
 
 impl Measure for InstancedTextMeasure {
     fn measure(&mut self, args: MeasureArgs<'_>) -> Vec2 {
+        let no_wrap = matches!(self.wrap, MeasureWrapMode::Disabled);
         let width = args
             .known_width
             .unwrap_or_else(|| match args.available_width {
+                // Unwrapped lines keep their full width, as Bevy's `Text` does
+                // with `LineBreak::NoWrap`. Taffy reports this as the node's
+                // content size, which is what Bevy's `Scrollbar` scrolls over.
+                AvailableSpace::Definite(_) if no_wrap => self.max_content_width,
                 AvailableSpace::Definite(w) => w.min(self.max_content_width),
                 AvailableSpace::MinContent => self.min_content_width,
                 AvailableSpace::MaxContent => self.max_content_width,
@@ -86,9 +91,8 @@ impl Measure for InstancedTextMeasure {
                     ..
                 } => (*budget_override, *indent_px),
             };
-            let budget_px = args
-                .known_width
-                .or(budget_override)
+            let budget_px = budget_override
+                .or(args.known_width)
                 .or(match args.available_width {
                     AvailableSpace::Definite(w) => Some(w),
                     _ => None,
@@ -262,16 +266,19 @@ pub(crate) fn measure_text_buffer<T: TextContent>(
         let viewport_logical = row
             .target_info
             .map(|i| i.logical_size())
-            .unwrap_or(Vec2::new(1280.0, 720.0));
+            .unwrap_or(super::font::FALLBACK_VIEWPORT);
         let lh =
             resolve_line_height_with(*row.line_height, row.font.font_size, viewport_logical, rem);
         let cell_px = row
             .mono
             .pitch_for_view(row.font, row.letter_spacing, viewport_logical, rem);
         let text_wrap = row.wrap.copied().unwrap_or_default();
-        let wrap_enabled = row
-            .text_layout
-            .is_none_or(|tl| !matches!(tl.linebreak, LineBreak::NoWrap));
+        // Layout soft-wraps only at `TextWrap::width`, so the measure does too;
+        // otherwise it would report wrapped rows the view never draws.
+        let wrap_enabled = text_wrap.width.is_some()
+            && row
+                .text_layout
+                .is_none_or(|tl| !matches!(tl.linebreak, LineBreak::NoWrap));
         const EXACT_CELLS_LINE_THRESHOLD: usize = 8192;
         let collect_cells = wrap_enabled && row.buffer.line_count() <= EXACT_CELLS_LINE_THRESHOLD;
         let widths = intrinsic_widths(row.buffer, cell_px, row.hidden, collect_cells);

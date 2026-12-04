@@ -6,7 +6,7 @@
 
 use bevy::platform::sync::Arc;
 use bevy::prelude::*;
-use bevy::text::FontWeight;
+use bevy::text::{FontStyle, FontWeight};
 use core::fmt;
 use core::ops::Range;
 use std::borrow::Cow;
@@ -200,7 +200,8 @@ bitflags::bitflags! {
         const UNDERLINE      = 0b001;
         /// Strikethrough.
         const STRIKETHROUGH  = 0b010;
-        /// Wavy underline (typically for diagnostics).
+        /// Wavy underline (typically for diagnostics), drawn at the underline
+        /// position in the underline color.
         const SQUIGGLE       = 0b100;
     }
 }
@@ -227,13 +228,23 @@ pub struct TextStyle {
     /// Font weight (`100..=1000`). `None` = layout default. Weights `>= FontWeight::SEMIBOLD`
     /// select the entity's bold face when loaded, or synthesize bold if configured.
     pub font_weight: Option<FontWeight>,
-    /// Italic flag. Maps `true` to the entity's italic face when loaded, or
-    /// synthesizes skew when `MonoFontFaces.synthesis.italic` is enabled.
-    pub italic: bool,
+    /// Slant of the run, like a Bevy `TextSpan`'s `TextFont::style`. `None` =
+    /// the view's `TextFont::style`; `Some(FontStyle::Normal)` is upright even
+    /// in an italic view. `Italic` and `Oblique` select the entity's italic
+    /// face when loaded, or synthesize skew when
+    /// `MonoFontFaces.synthesis.italic` is enabled; a synthesized
+    /// `Oblique(Some(degrees))` leans by that angle.
+    pub font_style: Option<FontStyle>,
     /// Override font for this run. `None` = use the entity's `TextFont`.
     pub font: Option<Handle<Font>>,
     /// Decorations drawn alongside the text.
     pub decoration: TextDecoration,
+    /// Color of this run's own underline and squiggle, like Bevy's
+    /// `UnderlineColor` on a `TextSpan`. `None` = the run's `fg`.
+    pub underline_color: Option<Color>,
+    /// Color of this run's own strikethrough, like Bevy's `StrikethroughColor`
+    /// on a `TextSpan`. `None` = the run's `fg`.
+    pub strikethrough_color: Option<Color>,
     /// View-level decorations (Bevy's `Underline` / `Strikethrough` on the
     /// view) this run opts out of.
     pub without_decoration: TextDecoration,
@@ -259,9 +270,11 @@ impl TextStyle {
             skew: None,
             corner_radius: 0.0,
             font_weight: None,
-            italic: false,
+            font_style: None,
             font: None,
             decoration: TextDecoration::empty(),
+            underline_color: None,
+            strikethrough_color: None,
             without_decoration: TextDecoration::empty(),
             link: None,
         }
@@ -298,9 +311,28 @@ impl TextStyle {
     }
 
     /// Mark the run italic.
-    pub fn italic(mut self) -> Self {
-        self.italic = true;
+    pub fn italic(self) -> Self {
+        self.with_font_style(FontStyle::Italic)
+    }
+
+    /// Set the run's slant, like Bevy's `TextFont::style`.
+    pub fn with_font_style(mut self, font_style: FontStyle) -> Self {
+        self.font_style = Some(font_style);
         self
+    }
+
+    /// Whether the run is drawn slanted: `font_style` is `Italic` or `Oblique`.
+    pub fn is_italic(&self) -> bool {
+        self.font_style
+            .is_some_and(|style| !matches!(style, FontStyle::Normal))
+    }
+
+    /// The skew a synthesized `Oblique(Some(degrees))` run leans by, if any.
+    pub fn oblique_skew(&self) -> Option<f32> {
+        match self.font_style {
+            Some(FontStyle::Oblique(Some(degrees))) => Some(degrees.to_radians().tan()),
+            _ => None,
+        }
     }
 
     /// Use `font` for this run instead of the view's font.
@@ -312,6 +344,18 @@ impl TextStyle {
     /// Set the decorations (underline, strikethrough, squiggle) drawn on this run.
     pub fn with_decoration(mut self, decoration: TextDecoration) -> Self {
         self.decoration = decoration;
+        self
+    }
+
+    /// Set the color of this run's own underline and squiggle.
+    pub fn with_underline_color(mut self, color: Color) -> Self {
+        self.underline_color = Some(color);
+        self
+    }
+
+    /// Set the color of this run's own strikethrough.
+    pub fn with_strikethrough_color(mut self, color: Color) -> Self {
+        self.strikethrough_color = Some(color);
         self
     }
 
@@ -558,5 +602,32 @@ mod tests {
             assert!(!out.chars().any(is_line_break_char), "{ch:?}");
             assert!(out.starts_with('a') && out.ends_with('b'));
         }
+    }
+
+    #[test]
+    fn font_style_drives_italic_like_bevy_text_font() {
+        let upright = TextStyle::fg(Color::WHITE);
+        assert!(!upright.is_italic());
+        assert!(TextStyle::fg(Color::WHITE).italic().is_italic());
+        assert!(
+            TextStyle::fg(Color::WHITE)
+                .with_font_style(FontStyle::Oblique(None))
+                .is_italic()
+        );
+        assert!(
+            !TextStyle::fg(Color::WHITE)
+                .with_font_style(FontStyle::Normal)
+                .is_italic()
+        );
+    }
+
+    #[test]
+    fn oblique_angle_becomes_skew() {
+        let skew = TextStyle::fg(Color::WHITE)
+            .with_font_style(FontStyle::Oblique(Some(45.0)))
+            .oblique_skew()
+            .unwrap();
+        assert!((skew - 1.0).abs() < 1e-5);
+        assert_eq!(TextStyle::fg(Color::WHITE).italic().oblique_skew(), None);
     }
 }
