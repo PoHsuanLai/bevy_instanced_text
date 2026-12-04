@@ -1,16 +1,9 @@
-//! GPU instanced-quad renderer for `bevy_instanced_text`.
+//! Draws `bevy_instanced_text` views.
 //!
-//! Reads the
-//! [`DisplayLayout`](bevy_instanced_text_core::DisplayLayout) produced by
-//! `bevy_instanced_text_core`, builds instanced glyph / decoration batches
-//! ([`batch`]), keeps one batch entity per layer in sync with the view's UI
-//! transform, clip, camera and visibility ([`BatchOf`], [`TextViewBatches`]),
-//! and draws them in the render world through Bevy's UI camera.
-//!
-//! Add [`InstancedTextRenderPlugin`] after
-//! [`GlyphAtlasPlugin`](bevy_instanced_text_core::GlyphAtlasPlugin) and
-//! [`InstancedTextPlugin`](bevy_instanced_text_core::InstancedTextPlugin).
-//! Selection highlights are painted by [`SelectionRenderPlugin<T>`].
+//! Each view's [`DisplayLayout`](bevy_instanced_text_core::DisplayLayout) is
+//! turned into instanced quads for glyphs, backgrounds, decorations and
+//! selection, drawn in Bevy's UI pass with the view's transform, clip, stack
+//! order and camera.
 
 #![warn(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]

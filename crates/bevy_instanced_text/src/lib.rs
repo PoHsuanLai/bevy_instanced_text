@@ -1,117 +1,73 @@
-//! GPU-accelerated text rendering engine for Bevy.
+//! This crate provides GPU-instanced text for Bevy UI.
 //!
-//! Shapes lines and rasterizes glyphs by driving Bevy's built-in text pipeline
-//! (`TextPipeline` / `FontAtlasSet`, backed by [parley](https://docs.rs/parley)),
-//! then issues instanced GPU draw calls per text view.
-//!
-//! | Module | Contents | Feature |
-//! |---|---|---|
-//! | [`core`] (`bevy_instanced_text_core`) | model, layout, CPU atlas, editing model, clipboard | always |
-//! | `render` (`bevy_instanced_text_render`) | batches, GPU pipeline, selection underlays | `render` (default) |
-//! | `widgets` (`bevy_instanced_text_widgets`) | keyboard, pointer, IME, focus | `widgets` (default) |
-//!
-//! The core is re-exported at the root, so `bevy_instanced_text::InstancedText`
-//! and friends keep working. Requires Bevy's `TextPlugin` (included in
-//! `DefaultPlugins`) to be added before [`GlyphAtlasPlugin`].
-//!
-//! [`InstancedTextPlugins`] adds the core and (with `render`) the renderer.
-//! Input plugins are generic over the content type and are added explicitly:
-//! `app.add_plugins(InstancedTextWidgetsPlugin::<String>::default())`
-//! (or `::editable()` for editable content).
-//!
-//! ## Concepts
-//!
-//! A text view entity is a standard Bevy UI `Node` carrying an [`InstancedText<T>`].
-//! Size it with `Node::width`/`height`; add `Node::padding` to inset the text
-//! area from the node edges.
-//!
-//! Components paired with [`InstancedText<T>`]:
-//!
-//! - **`TextFont`** — font path, size, and line height.
-//! - **[`TextColor`]** — default foreground color.
-//! - **[`LineStyles`]** — per-line [`FormattedSpan`] lists (colors, bold, italic,
-//!   inline backgrounds).
-//! - **[`HiddenLines`]** — which buffer lines to hide (e.g. folded regions).
-//! - **[`TextWrap`]** — soft-wrap width override and continuation indent (views wrap to their node like `Text`).
-//! - **[`TextUnderlays`]** / **[`TextOverlays`]** — decoration rectangles written by the host.
-//!
-//! The engine produces a **[`DisplayLayout`]** — an immutable per-frame snapshot
-//! of laid-out rows — and renders it. Hosts needing pixel-accurate hit-testing or
-//! overlay placement read `DisplayLayout` and [`RowMetricsParam`] / [`BufferAnchorParam`].
-//!
-//! ## Multiple cameras
-//!
-//! Text views follow standard Bevy UI camera routing: a view renders through
-//! its resolved `ComputedUiTargetCamera`. For split-pane layouts, give each
-//! camera a `Camera::viewport` and tag each UI root with `UiTargetCamera`:
-//!
-//! ```rust,no_run
-//! # use bevy::prelude::*;
-//! # use bevy::camera::Viewport;
-//! # use bevy_instanced_text::prelude::*;
-//! # fn setup(mut commands: Commands) {
-//! let left = commands
-//!     .spawn((
-//!         Camera2d,
-//!         Camera {
-//!             viewport: Some(Viewport {
-//!                 physical_position: UVec2::ZERO,
-//!                 physical_size: UVec2::new(640, 720),
-//!                 ..default()
-//!             }),
-//!             ..default()
-//!         },
-//!     ))
-//!     .id();
-//!
-//! commands.spawn((
-//!     InstancedText::<String>::new("left pane"),
-//!     Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
-//!     UiTargetCamera(left),
-//! ));
-//! # }
-//! ```
-//!
-//! ## Quick start
+//! An [`InstancedText`] is used like Bevy's `Text`: put it on a UI `Node` and
+//! style it with `TextFont`, `TextColor`, `TextLayout` and `LineHeight`. Each
+//! view is drawn in one instanced draw call, and only the rows inside the node
+//! are shaped, so a view costs about the same at a thousand lines as at a
+//! million.
 //!
 //! ```rust,no_run
 //! use bevy::prelude::*;
 //! use bevy_instanced_text::prelude::*;
 //!
 //! App::new()
-//!     .add_plugins(DefaultPlugins)
-//!     .add_plugins(InstancedTextPlugins)
+//!     .add_plugins((DefaultPlugins, InstancedTextPlugins))
 //!     .add_systems(Startup, |mut commands: Commands| {
 //!         commands.spawn(Camera2d);
 //!         commands.spawn((
 //!             InstancedText::<String>::new("hello world"),
-//!             Node {
-//!                 width: Val::Vw(100.0),
-//!                 height: Val::Vh(100.0),
-//!                 ..default()
-//!             },
-//!             TextFont::default(),
+//!             TextFont::from_font_size(16.0),
+//!             Node { width: Val::Px(400.0), height: Val::Px(40.0), ..default() },
 //!         ));
 //!     })
 //!     .run();
 //! ```
+//!
+//! # Styling
+//!
+//! Bevy's text components on the view (`TextBackgroundColor`, `Underline`,
+//! `Strikethrough`, `TextShadow`, `LetterSpacing`, ...) apply to the whole view.
+//! Where Bevy styles part of a text with child `TextSpan`s, a view styles runs
+//! of each line with [`LineStyles`]; [`styled_line`] builds both the text and
+//! its styles from `(text, TextStyle)` pairs. [`HiddenLines`] hides buffer lines,
+//! such as folded regions.
+//!
+//! # Wrapping and scrolling
+//!
+//! A view wraps to its node unless its `TextLayout` uses `LineBreak::NoWrap`;
+//! [`TextWrap`] overrides the width and indents continuation rows. The view
+//! scrolls with its `ScrollPosition`, and reports its content size to UI
+//! layout, so Bevy's `Scrollbar` can target it.
+//!
+//! # Selection and editing
+//!
+//! Add [`InstancedTextWidgetsPlugin`] for pointer selection, keyboard, IME,
+//! focus and accessibility. [`SelectableText`] makes a view selectable and
+//! [`TextEditable`] makes it editable; edits are Bevy's `TextEdit` commands,
+//! queued on the view's [`TextEditQueue`].
+//!
+//! # Layout
+//!
+//! Each frame a view's rows are laid out into its [`DisplayLayout`], which is
+//! also what to read for hit-testing or for placing [`TextOverlays`] and
+//! [`TextUnderlays`].
 
 #![warn(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 pub use bevy_instanced_text_core::*;
 
-/// The model / layout / CPU-atlas / editing layer (`bevy_instanced_text_core`).
+/// Content, layout, glyph atlas and editing model.
 pub mod core {
     pub use bevy_instanced_text_core::*;
 }
 
-/// The GPU renderer (`bevy_instanced_text_render`).
+/// The renderer.
 #[cfg(feature = "render")]
 pub mod render {
     pub use bevy_instanced_text_render::*;
 }
 
-/// Keyboard, pointer, IME and focus handling (`bevy_instanced_text_widgets`).
+/// Keyboard, pointer, IME, focus and accessibility.
 #[cfg(feature = "widgets")]
 pub mod widgets {
     pub use bevy_instanced_text_widgets::*;
@@ -131,12 +87,12 @@ pub use bevy_instanced_text_widgets::{
 
 use bevy::app::{PluginGroup, PluginGroupBuilder};
 
-/// [`GlyphAtlasPlugin`] + [`InstancedTextPlugin`] and, with the `render`
-/// feature (on by default), [`InstancedTextRenderPlugin`].
+/// The plugins for laying out and drawing text views: [`GlyphAtlasPlugin`],
+/// [`InstancedTextPlugin`] and, with the `render` feature,
+/// [`InstancedTextRenderPlugin`].
 ///
-/// Requires Bevy's `TextPlugin` (part of `DefaultPlugins`) to be added first.
-/// Widgets are not included because they are generic over the content type; add
-/// `InstancedTextWidgetsPlugin::<T>` yourself.
+/// Needs Bevy's `TextPlugin`, which is part of `DefaultPlugins`. Input is added
+/// separately with [`InstancedTextWidgetsPlugin`], once per content type.
 pub struct InstancedTextPlugins;
 
 impl PluginGroup for InstancedTextPlugins {

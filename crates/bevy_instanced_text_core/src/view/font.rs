@@ -246,9 +246,7 @@ pub fn font_size_px_with(font_size: FontSize, viewport_size: Vec2, rem_size: Rem
     font_size.eval(viewport_size, rem_size)
 }
 
-/// Canonical vertical text-band metrics within a display row.
-/// Shared by `RowMetrics::row_glyph_band_with_height` and the render crate's batch
-/// builder. Low-level: exposed for `bevy_instanced_text_render`.
+/// Vertical text-band metrics within a display row.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct RowBandMetrics {
@@ -260,7 +258,7 @@ pub struct RowBandMetrics {
     pub band_top_y_offset: f32,
 }
 
-/// Compute the [`RowBandMetrics`] for a row. Low-level helper shared with the render crate.
+/// Compute the [`RowBandMetrics`] for a row.
 #[inline]
 pub fn row_band_metrics(line_height: f32, baseline_offset: f32) -> RowBandMetrics {
     let baseline_y_offset = line_height * 0.5 + baseline_offset;

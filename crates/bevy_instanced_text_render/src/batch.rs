@@ -278,9 +278,8 @@ pub struct SelectedRowSpan {
 /// Glyphs inside these spans render in `color` (Bevy's
 /// `TextCursorStyle::selected_text_color`). `rows` is sorted by `display_row`.
 /// Maintained by the selection renderer for views whose cursor style sets a
-/// selected text color; a change rebuilds only the text batches. Bevy has no
-/// equivalent component (it keeps selection rects in `TextLayoutInfo`, which
-/// this crate does not produce).
+/// selected text color; a change rebuilds only the text batches. Bevy keeps
+/// selection rects in `TextLayoutInfo` instead.
 #[derive(Component, Clone, Debug, PartialEq, Reflect)]
 #[reflect(Component, Debug, PartialEq)]
 #[non_exhaustive]

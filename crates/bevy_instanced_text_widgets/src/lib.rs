@@ -1,18 +1,9 @@
-//! Input handling for `bevy_instanced_text` views: keyboard, pointer selection,
-//! IME and focus.
+//! Pointer, keyboard, IME, focus and accessibility for `bevy_instanced_text`
+//! views.
 //!
-//! It talks to `bevy_instanced_text_core` only through its public model: it turns key presses, pointer
-//! events and IME messages into [`TextEdit`](bevy::text::TextEdit) commands on a
-//! [`TextEditQueue`](bevy_instanced_text_core::TextEditQueue) and into
-//! [`SelectionState`](bevy_instanced_text_core::SelectionState) changes.
-//!
-//! The plugin does not add Bevy's input / focus / picking plugins itself; `DefaultPlugins` supplies them (see
-//! [`InstancedTextWidgetsPlugin`] for the exact requirements). Key repeat is
-//! left to the OS, like Bevy's own text input. Hit-testing helpers take plain
-//! `Vec2` positions, so they work with any picking source.
-//!
-//! The selection highlight itself is drawn by `bevy_instanced_text_render`; this
-//! crate does not depend on it.
+//! Like Bevy's `TextInput`, input becomes Bevy's `TextEdit` commands, queued on
+//! the view's [`TextEditQueue`](bevy_instanced_text_core::TextEditQueue).
+//! Shortcuts are configured with [`TextInteractionBindings`].
 
 #![warn(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]

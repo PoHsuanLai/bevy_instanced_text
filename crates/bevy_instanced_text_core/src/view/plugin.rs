@@ -42,9 +42,8 @@ impl<T: TextContent> Plugin for TextContentPlugin<T> {
     }
 }
 
-/// Registers the layout model (reflected types) and `TextContentPlugin<String>`.
-///
-/// GPU batch synchronization lives in `bevy_instanced_text_render`.
+/// Lays out [`InstancedText<String>`](super::InstancedText) views and registers
+/// the layout types. Add a [`TextContentPlugin`] for other content types.
 #[derive(Default)]
 pub struct InstancedTextPlugin;
 
