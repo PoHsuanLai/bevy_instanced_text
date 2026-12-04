@@ -228,9 +228,10 @@ pub struct TextStyle {
     /// Font weight (`100..=1000`). `None` = layout default. Weights `>= FontWeight::SEMIBOLD`
     /// select the entity's bold face when loaded, or synthesize bold if configured.
     pub font_weight: Option<FontWeight>,
-    /// Slant of the run, like Bevy's `TextFont::style`. `None` = upright.
-    /// `Italic` and `Oblique` select the
-    /// entity's italic face when loaded, or synthesize skew when
+    /// Slant of the run, like a Bevy `TextSpan`'s `TextFont::style`. `None` =
+    /// the view's `TextFont::style`; `Some(FontStyle::Normal)` is upright even
+    /// in an italic view. `Italic` and `Oblique` select the entity's italic
+    /// face when loaded, or synthesize skew when
     /// `MonoFontFaces.synthesis.italic` is enabled; a synthesized
     /// `Oblique(Some(degrees))` leans by that angle.
     pub font_style: Option<FontStyle>,

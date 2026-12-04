@@ -91,9 +91,8 @@ impl Measure for InstancedTextMeasure {
                     ..
                 } => (*budget_override, *indent_px),
             };
-            let budget_px = args
-                .known_width
-                .or(budget_override)
+            let budget_px = budget_override
+                .or(args.known_width)
                 .or(match args.available_width {
                     AvailableSpace::Definite(w) => Some(w),
                     _ => None,
@@ -274,9 +273,12 @@ pub(crate) fn measure_text_buffer<T: TextContent>(
             .mono
             .pitch_for_view(row.font, row.letter_spacing, viewport_logical, rem);
         let text_wrap = row.wrap.copied().unwrap_or_default();
-        let wrap_enabled = row
-            .text_layout
-            .is_none_or(|tl| !matches!(tl.linebreak, LineBreak::NoWrap));
+        // Layout soft-wraps only at `TextWrap::width`, so the measure does too;
+        // otherwise it would report wrapped rows the view never draws.
+        let wrap_enabled = text_wrap.width.is_some()
+            && row
+                .text_layout
+                .is_none_or(|tl| !matches!(tl.linebreak, LineBreak::NoWrap));
         const EXACT_CELLS_LINE_THRESHOLD: usize = 8192;
         let collect_cells = wrap_enabled && row.buffer.line_count() <= EXACT_CELLS_LINE_THRESHOLD;
         let widths = intrinsic_widths(row.buffer, cell_px, row.hidden, collect_cells);

@@ -550,6 +550,9 @@ pub fn build_layout_glyph_batches(
                     r.style.font_scale.is_none_or(|scale| scale == 1.0)
                         && !run_is_bold(r)
                         && !r.style.is_italic()
+                        && r.style
+                            .font_style
+                            .is_none_or(|style| style == ctx.shape.style)
                         && r.style.font.is_none()
                 })
             });
@@ -604,7 +607,7 @@ pub fn build_layout_glyph_batches(
                     bold: bold && !synth_bold,
                     italic: italic && !synth_italic,
                 },
-                settings: ctx.shape.clone(),
+                settings: run_shape_settings(&run.style, &ctx.shape),
             };
 
             let effective_skew = run.style.skew.unwrap_or(match ctx.faces.synthesis.italic {
@@ -1087,12 +1090,17 @@ struct RunDecor {
 /// themselves nor opt out of it; the view's decoration colors apply only to the
 /// decorations it contributes. A run's own decorations use its own decoration
 /// colors, falling back to its text color, as a Bevy `TextSpan`'s
-/// `UnderlineColor` / `StrikethroughColor` fall back to its `TextColor`.
+/// `UnderlineColor` / `StrikethroughColor` fall back to its `TextColor`. A
+/// run's squiggle sits where the underline goes, so it replaces the view's
+/// underline on that run.
 fn resolve_run_decor(style: &TextStyle, view: &ViewTextStyle) -> RunDecor {
     let mut from_view = TextDecoration::empty();
     from_view.set(TextDecoration::UNDERLINE, view.underline);
     from_view.set(TextDecoration::STRIKETHROUGH, view.strikethrough);
     from_view &= !(style.decoration | style.without_decoration);
+    if style.decoration.contains(TextDecoration::SQUIGGLE) {
+        from_view.remove(TextDecoration::UNDERLINE);
+    }
     let color = |flag, view_color: Option<Color>, run_color: Option<Color>| {
         if from_view.contains(flag) {
             view_color.unwrap_or(style.fg)
@@ -1212,13 +1220,22 @@ fn emit_run_decoration(
     }
 }
 
+/// The shape settings for a run: a run's own `font_style` replaces the view's,
+/// as a Bevy `TextSpan`'s `TextFont::style` does.
+fn run_shape_settings(style: &TextStyle, view: &ShapeSettings) -> ShapeSettings {
+    match style.font_style {
+        Some(font_style) if font_style != view.style => view.clone().with_style(font_style),
+        _ => view.clone(),
+    }
+}
+
 /// Upper bound on squiggle segments per run, so a pathological run width can't
 /// flood the batch.
 const MAX_SQUIGGLE_SEGMENTS: usize = 4096;
 
 /// A wavy underline as a zigzag of sheared quads (`/\/\`), starting at the
-/// underline's top edge. Each segment rises or falls `amplitude` over
-/// `amplitude` horizontally (45°) with a stroke `thickness` thick.
+/// underline's top edge. Each segment rises or falls `amplitude` over about
+/// `amplitude` horizontally (about 45°) with a stroke `thickness` thick.
 fn emit_squiggle(
     x: f32,
     width: f32,
@@ -1230,8 +1247,9 @@ fn emit_squiggle(
 ) {
     let thickness = thickness.max(1.0);
     let amplitude = (thickness * 2.5).max(2.0);
-    let step = amplitude;
-    let segments = ((width / step).floor() as usize).clamp(1, MAX_SQUIGGLE_SEGMENTS);
+    // Stretch the segments slightly so the zigzag spans the run exactly.
+    let segments = ((width / amplitude).round() as usize).clamp(1, MAX_SQUIGGLE_SEGMENTS);
+    let step = width.max(0.0) / segments as f32;
     // Horizontal stroke width of a 45° segment with the given thickness.
     let stroke = thickness * core::f32::consts::SQRT_2;
     for i in 0..segments {
@@ -1274,6 +1292,7 @@ mod tests {
         )
         .color
     }
+    use bevy::text::{FontStyle, RemSize};
     use bevy_instanced_text_core::atlas::GlyphAtlasEntry;
 
     const RED: Color = Color::srgb(1.0, 0.0, 0.0);
@@ -1370,6 +1389,52 @@ mod tests {
         let decor = resolve_run_decor(&TextStyle::fg(BLUE).with_underline_color(RED), &view);
         assert_eq!(decor.decoration, TextDecoration::STRIKETHROUGH);
         assert_eq!(decor.colors.strikethrough, GREEN);
+    }
+
+    #[test]
+    fn run_font_style_overrides_the_view_style() {
+        let font = TextFont {
+            style: FontStyle::Italic,
+            ..default()
+        };
+        let view = ShapeSettings::from_view(&font, None, None, RemSize::default());
+
+        let inherit = run_shape_settings(&TextStyle::fg(BLUE), &view);
+        assert_eq!(inherit.style, FontStyle::Italic);
+        let upright = run_shape_settings(
+            &TextStyle::fg(BLUE).with_font_style(FontStyle::Normal),
+            &view,
+        );
+        assert_eq!(upright.style, FontStyle::Normal);
+        let oblique = run_shape_settings(
+            &TextStyle::fg(BLUE).with_font_style(FontStyle::Oblique(Some(10.0))),
+            &view,
+        );
+        assert_eq!(oblique.style, FontStyle::Oblique(Some(10.0)));
+    }
+
+    #[test]
+    fn squiggle_replaces_the_view_underline_and_keeps_its_color() {
+        let view = ViewTextStyle {
+            underline: true,
+            underline_color: Some(GREEN),
+            ..default()
+        };
+        let decor = resolve_run_decor(
+            &TextStyle::fg(BLUE)
+                .with_decoration(TextDecoration::SQUIGGLE)
+                .with_underline_color(RED),
+            &view,
+        );
+        assert_eq!(decor.decoration, TextDecoration::SQUIGGLE);
+        assert_eq!(decor.colors.underline, RED);
+
+        // Without its own color, the squiggle takes the run's text color.
+        let decor = resolve_run_decor(
+            &TextStyle::fg(BLUE).with_decoration(TextDecoration::SQUIGGLE),
+            &view,
+        );
+        assert_eq!(decor.colors.underline, BLUE);
     }
 
     #[test]

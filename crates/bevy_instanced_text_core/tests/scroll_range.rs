@@ -60,9 +60,14 @@ fn long_lines() -> String {
 }
 
 fn spawn_view(app: &mut App, layout: TextLayout) -> Entity {
+    spawn_view_wrapped(app, layout, TextWrap::default())
+}
+
+fn spawn_view_wrapped(app: &mut App, layout: TextLayout, wrap: TextWrap) -> Entity {
     let font = font(app);
     app.world_mut()
         .spawn((
+            wrap,
             InstancedText::<String>::new(long_lines()),
             Node {
                 width: Val::Px(VIEW.x),
@@ -98,20 +103,10 @@ fn content_size(app: &App, view: Entity) -> Vec2 {
     node.content_size() * node.inverse_scale_factor()
 }
 
-#[test]
-fn unwrapped_view_reports_its_widest_line_and_every_row() {
-    let mut app = app();
-    let view = spawn_view(&mut app, no_wrap());
-    settle(&mut app);
-
+/// The content size covers every row the view lays out.
+fn assert_covers_all_rows(app: &App, view: Entity) -> Vec2 {
     let layout = app.world().get::<DisplayLayout>(view).unwrap();
-    let content = content_size(&app, view);
-
-    assert!(
-        content.x > VIEW.x,
-        "content width {} should be the widest line, wider than the view",
-        content.x
-    );
+    let content = content_size(app, view);
     let rows_height = layout.total_display_rows as f32 * layout.line_height;
     assert!(
         (content.y - rows_height).abs() <= 1.0,
@@ -119,24 +114,61 @@ fn unwrapped_view_reports_its_widest_line_and_every_row() {
         content.y,
         layout.total_display_rows
     );
+    content
+}
+
+#[test]
+fn unwrapped_view_reports_its_widest_line_and_every_row() {
+    let mut app = app();
+    let view = spawn_view(&mut app, no_wrap());
+    settle(&mut app);
+
+    let content = assert_covers_all_rows(&app, view);
+    assert!(
+        content.x > VIEW.x,
+        "content width {} should be the widest line, wider than the view",
+        content.x
+    );
+}
+
+#[test]
+fn view_without_a_wrap_width_is_unwrapped() {
+    // Layout soft-wraps only at `TextWrap::width`, so the measure must not
+    // report wrapped rows for a view without one.
+    let mut app = app();
+    let view = spawn_view(&mut app, TextLayout::default());
+    settle(&mut app);
+
+    let layout = app.world().get::<DisplayLayout>(view).unwrap();
+    // One row per line, plus the empty line after the final newline.
+    assert_eq!(layout.total_display_rows as usize, LINES + 1);
+    let content = assert_covers_all_rows(&app, view);
+    assert!(content.x > VIEW.x, "content width {}", content.x);
 }
 
 #[test]
 fn wrapped_view_fits_its_width_and_scrolls_vertically() {
     let mut app = app();
-    let view = spawn_view(&mut app, TextLayout::default());
+    let view = spawn_view_wrapped(
+        &mut app,
+        TextLayout::default(),
+        TextWrap {
+            width: Some(VIEW.x),
+            ..default()
+        },
+    );
     settle(&mut app);
 
-    let content = content_size(&app, view);
+    let layout = app.world().get::<DisplayLayout>(view).unwrap();
+    assert!(
+        layout.total_display_rows as usize > LINES,
+        "the long lines should wrap"
+    );
+    let content = assert_covers_all_rows(&app, view);
     assert!(
         content.x <= VIEW.x + 1.0,
         "wrapped content width {} should fit the view",
         content.x
-    );
-    assert!(
-        content.y > VIEW.y,
-        "content height {} should exceed the view",
-        content.y
     );
 }
 

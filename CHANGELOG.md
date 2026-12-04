@@ -5,12 +5,13 @@
 ### Added
 
 - `TextStyle::underline_color` / `strikethrough_color` (`with_underline_color`, `with_strikethrough_color`): a run's own decorations take their own color, falling back to its `fg`, as a Bevy `TextSpan`'s `UnderlineColor` / `StrikethroughColor` fall back to its `TextColor`. A white run can now carry a red squiggle.
-- `TextStyle::font_style: Option<FontStyle>` (`with_font_style`, `is_italic`), mirroring `TextFont::style`. A synthesized `Oblique(Some(degrees))` leans by that angle. Replaces the `italic` flag.
+- `TextStyle::font_style: Option<FontStyle>` (`with_font_style`, `is_italic`), mirroring a `TextSpan`'s `TextFont::style`. `None` keeps the view's style; `Some(FontStyle::Normal)` is upright even in an italic view. A synthesized `Oblique(Some(degrees))` leans by that angle. Replaces the `italic` flag.
 
 ### Fixed
 
-- `TextDecoration::SQUIGGLE` is drawn: a zigzag at the underline position in the underline color. It was accepted but never rendered.
-- Unwrapped views (`LineBreak::NoWrap`) report their widest line as the UI node's content width, as Bevy's `Text` does, so Bevy's `Scrollbar` gets a horizontal range. Wrapped views already reported their full height.
+- `TextDecoration::SQUIGGLE` is drawn: a zigzag spanning the run at the underline position, in the run's underline color. It replaces the view's `Underline` on that run. It was accepted but never rendered.
+- Unwrapped views report their widest line as the UI node's content width, as Bevy's `Text` does with `LineBreak::NoWrap`, so Bevy's `Scrollbar` gets a horizontal range. A `width: auto` unwrapped view now grows to its widest line.
+- A view without a `TextWrap::width` no longer reports wrapped rows to UI layout. Layout only wraps at `TextWrap::width`, so the scroll range was taller than the rows drawn.
 
 ### Removed
 
