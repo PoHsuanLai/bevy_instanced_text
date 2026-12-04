@@ -1,17 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
+
+Still targets Bevy 0.20. The minor version tracks Bevy's (0.1 = Bevy 0.20), so this release also carries breaking changes; see Changed and Removed.
 
 ### Added
 
 - `TextStyle::underline_color` / `strikethrough_color` (`with_underline_color`, `with_strikethrough_color`): a run's own decorations take their own color, falling back to its `fg`, as a Bevy `TextSpan`'s `UnderlineColor` / `StrikethroughColor` fall back to its `TextColor`. A white run can now carry a red squiggle.
 - `TextStyle::font_style: Option<FontStyle>` (`with_font_style`, `is_italic`), mirroring a `TextSpan`'s `TextFont::style`. `None` keeps the view's style; `Some(FontStyle::Normal)` is upright even in an italic view. A synthesized `Oblique(Some(degrees))` leans by that angle. Replaces the `italic` flag.
-
-### Fixed
-
-- `TextDecoration::SQUIGGLE` is drawn: a zigzag spanning the run at the underline position, in the run's underline color. It replaces the view's `Underline` on that run. It was accepted but never rendered.
-- Unwrapped views report their widest line as the UI node's content width, as Bevy's `Text` does with `LineBreak::NoWrap`, so Bevy's `Scrollbar` gets a horizontal range. A `width: auto` unwrapped view now grows to its widest line.
-- A view without a `TextWrap::width` no longer reports wrapped rows to UI layout. Layout only wraps at `TextWrap::width`, so the scroll range was taller than the rows drawn.
 
 ### Changed
 
@@ -19,19 +15,25 @@ These match Bevy's `Text` and change how existing views look:
 
 - Views wrap to their node's content width unless `TextLayout` uses `LineBreak::NoWrap`, like `Text`. `TextWrap::width` now overrides that width instead of switching wrapping on. Code and log views should add `TextLayout::no_wrap()`.
 - `InstancedText` requires `LineHeight::default()` (`RelativeToFont(1.2)`, was 1.5) and `FontHinting::Enabled`, as `Text` does.
+- Unwrapped views report their widest line as the UI node's content width, as Bevy's `Text` does, so Bevy's `Scrollbar` gets a horizontal range. A `width: auto` unwrapped view now grows to its widest line.
+- `SelectableText` requires `TabIndex`, so selectable and editable views are in Tab order.
 
-### Fixed in Bevy UI apps
+### Fixed
 
-- Clicking a selectable or editable view keeps it focused. Bevy's `PointerFocusPlugin` (in `DefaultPlugins`) cleared focus on every press, since only entities with a `TabIndex` accept it. `SelectableText` now requires `TabIndex`, which also puts views in Tab order.
+- Clicking a selectable or editable view keeps it focused. Bevy's `PointerFocusPlugin` (in `DefaultPlugins`) cleared focus on every press, since only entities with a `TabIndex` accept it.
 - A focused editable view keeps the window's IME on next to Bevy's `TextInputPlugin`, which turned it off every frame while no `EditableText` was focused.
 - Views clip to their own content box, as Bevy clips an `EditableText`. Rows laid out past the edges and long unwrapped lines no longer draw outside the node.
+- The scroll range UI layout sees matches the rows the view draws.
+- `TextDecoration::SQUIGGLE` is drawn: a zigzag spanning the run at the underline position, in the run's underline color. It replaces the view's `Underline` on that run. It was accepted but never rendered.
 
 ### Removed
 
-These break the API inside 0.1.x on purpose: the crate's minor version tracks Bevy's (0.1 = Bevy 0.20), so it doesn't bump for its own breaking changes.
-
 - `TextStyle::italic`: use `font_style: Some(FontStyle::Italic)` (`.italic()` still works) and `is_italic()`.
 - `font_size_px`, `row_metrics` and `From<FontSize> for FontSizePx`: they resolved `Vw`/`Vh`/`Rem` font sizes against a fixed 1280×720 viewport (for `row_metrics`, the node size) and the default `RemSize`. Use `font_size_px_with` / `resolve_line_height_with` with the view's render-target size and `RemSize`, and `RowMetricsParam` or `row_metrics_with_baseline`. `FALLBACK_VIEWPORT` names the viewport assumed before a view has a render target.
+
+### Known limitations
+
+- Color emoji need a COLRv0 or bitmap (CBDT/sbix) font: Bevy 0.20 does not rasterize COLRv1 fonts such as Fedora's Noto Color Emoji.
 
 ## 0.1.0
 
