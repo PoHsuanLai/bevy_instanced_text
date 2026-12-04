@@ -93,15 +93,15 @@ impl LineStyles {
     }
 }
 
-/// Soft-wrap configuration Component.
+/// Soft-wrap overrides.
 ///
-/// `width = None` disables wrap (one display row per visible buffer line).
-/// When set, lines wider than `width` split into multiple continuation rows,
-/// each inset by `indent_px`.
+/// Like Bevy's `Text`, a view wraps to its node's content width unless its
+/// [`TextLayout`] uses `LineBreak::NoWrap`. `width`
+/// overrides that width; continuation rows are inset by `indent_px`.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Reflect)]
 #[reflect(Component, Default, Debug, PartialEq)]
 pub struct TextWrap {
-    /// Pixel width budget for a row. `None` ⇒ no wrap.
+    /// Row width in logical pixels. `None` = the node's content width.
     pub width: Option<f32>,
     /// Continuation-row left inset in pixels.
     pub indent_px: f32,

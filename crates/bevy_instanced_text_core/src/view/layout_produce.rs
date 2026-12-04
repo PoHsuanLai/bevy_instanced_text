@@ -431,6 +431,12 @@ pub fn produce_layouts<T: TextContent>(
         let mut wrap = row.wrap.copied().unwrap_or_default();
         if matches!(linebreak, LineBreak::NoWrap) {
             wrap.width = None;
+        } else if wrap.width.is_none() {
+            // Like Bevy's `Text`, wrap to the node's content box. Before UI
+            // layout has sized the node there is nothing to wrap to yet.
+            let content_width =
+                row.viewport.content_box().width() * row.viewport.inverse_scale_factor();
+            wrap.width = (content_width > 0.0).then_some(content_width);
         }
         let shape_settings =
             ShapeSettings::from_view(row.font, row.letter_spacing, row.hinting, env.rem_size);

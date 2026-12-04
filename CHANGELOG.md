@@ -13,6 +13,13 @@
 - Unwrapped views report their widest line as the UI node's content width, as Bevy's `Text` does with `LineBreak::NoWrap`, so Bevy's `Scrollbar` gets a horizontal range. A `width: auto` unwrapped view now grows to its widest line.
 - A view without a `TextWrap::width` no longer reports wrapped rows to UI layout. Layout only wraps at `TextWrap::width`, so the scroll range was taller than the rows drawn.
 
+### Changed
+
+These match Bevy's `Text` and change how existing views look:
+
+- Views wrap to their node's content width unless `TextLayout` uses `LineBreak::NoWrap`, like `Text`. `TextWrap::width` now overrides that width instead of switching wrapping on. Code and log views should add `TextLayout::no_wrap()`.
+- `InstancedText` requires `LineHeight::default()` (`RelativeToFont(1.2)`, was 1.5) and `FontHinting::Enabled`, as `Text` does.
+
 ### Removed
 
 These break the API inside 0.1.x on purpose: the crate's minor version tracks Bevy's (0.1 = Bevy 0.20), so it doesn't bump for its own breaking changes.

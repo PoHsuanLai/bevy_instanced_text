@@ -132,43 +132,47 @@ fn unwrapped_view_reports_its_widest_line_and_every_row() {
 }
 
 #[test]
-fn view_without_a_wrap_width_is_unwrapped() {
-    // Layout soft-wraps only at `TextWrap::width`, so the measure must not
-    // report wrapped rows for a view without one.
+fn view_wraps_to_its_node_like_bevy_text() {
+    // Without `TextWrap::width` the view wraps to its content box, and the
+    // measure reports exactly the rows layout draws.
     let mut app = app();
     let view = spawn_view(&mut app, TextLayout::default());
     settle(&mut app);
 
     let layout = app.world().get::<DisplayLayout>(view).unwrap();
-    // One row per line, plus the empty line after the final newline.
-    assert_eq!(layout.total_display_rows as usize, LINES + 1);
-    let content = assert_covers_all_rows(&app, view);
-    assert!(content.x > VIEW.x, "content width {}", content.x);
-}
-
-#[test]
-fn wrapped_view_fits_its_width_and_scrolls_vertically() {
-    let mut app = app();
-    let view = spawn_view_wrapped(
-        &mut app,
-        TextLayout::default(),
-        TextWrap {
-            width: Some(VIEW.x),
-            ..default()
-        },
-    );
-    settle(&mut app);
-
-    let layout = app.world().get::<DisplayLayout>(view).unwrap();
     assert!(
-        layout.total_display_rows as usize > LINES,
-        "the long lines should wrap"
+        layout.total_display_rows as usize > LINES + 1,
+        "the long lines should wrap to the node"
     );
     let content = assert_covers_all_rows(&app, view);
     assert!(
         content.x <= VIEW.x + 1.0,
         "wrapped content width {} should fit the view",
         content.x
+    );
+    assert!(content.y > VIEW.y, "content height {}", content.y);
+}
+
+#[test]
+fn wrap_width_overrides_the_node_width() {
+    let rows = |wrap: TextWrap| {
+        let mut app = app();
+        let view = spawn_view_wrapped(&mut app, TextLayout::default(), wrap);
+        settle(&mut app);
+        assert_covers_all_rows(&app, view);
+        app.world()
+            .get::<DisplayLayout>(view)
+            .unwrap()
+            .total_display_rows
+    };
+    let at_node = rows(TextWrap::default());
+    let at_half = rows(TextWrap {
+        width: Some(VIEW.x / 2.0),
+        ..default()
+    });
+    assert!(
+        at_half > at_node,
+        "half the width should wrap into more rows ({at_half} vs {at_node})"
     );
 }
 

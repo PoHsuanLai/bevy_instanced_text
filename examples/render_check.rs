@@ -156,6 +156,7 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>, mut fonts: ResM
 
     commands.spawn((
         InstancedText::<String>::new(text),
+        TextLayout::no_wrap(),
         LineStyles::new(styles),
         SelectionHighlight::default(),
         selection,

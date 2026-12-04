@@ -1290,6 +1290,7 @@ fn spawn_pane(
         .with_children(|body| {
             body.spawn((
                 InstancedText::<String>::default(),
+                TextLayout::no_wrap(),
                 LineStyles::default(),
                 StyledWindow::default(),
                 InstancedView,

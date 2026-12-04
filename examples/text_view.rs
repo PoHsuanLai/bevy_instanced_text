@@ -179,6 +179,7 @@ fn setup_text_view(mut commands: Commands, asset_server: Res<AssetServer>) {
 
     commands.spawn((
         InstancedText::<String>::new(full_text),
+        TextLayout::no_wrap(),
         line_styles,
         SelectionHighlight::default(),
         TextCursorStyle {

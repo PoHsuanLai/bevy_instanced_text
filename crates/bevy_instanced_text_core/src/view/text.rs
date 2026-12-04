@@ -205,8 +205,9 @@ impl TextContent for String {
 ///
 /// Spawning this component automatically inserts the required Bevy UI and
 /// renderer components (`Node`, `TextFont`, `TextColor`,
-/// `TextLayout`, `LineHeight`, `MonoCellWidth`, `ContentMetrics`,
-/// `TextUnderlays`, `TextOverlays`). [`DisplayLayout`](super::display_layout::DisplayLayout)
+/// `TextLayout`, `LineHeight`, `FontHinting::Enabled`, `MonoCellWidth`,
+/// `ContentMetrics`, `TextUnderlays`, `TextOverlays`), with the same defaults
+/// as Bevy's `Text`. [`DisplayLayout`](super::display_layout::DisplayLayout)
 /// is inserted on the first [`produce_layouts`](super::layout_produce::produce_layouts) pass.
 #[derive(Component)]
 #[require(
@@ -214,7 +215,8 @@ impl TextContent for String {
     TextFont,
     TextColor,
     TextLayout,
-    BevyLineHeight = BevyLineHeight::RelativeToFont(1.5),
+    BevyLineHeight,
+    bevy::text::FontHinting = bevy::text::FontHinting::Enabled,
     MonoCellWidth,
     ContentMetrics,
     TextUnderlays,
