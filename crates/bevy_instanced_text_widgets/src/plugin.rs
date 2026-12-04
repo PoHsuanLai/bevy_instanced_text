@@ -3,9 +3,11 @@
 use core::marker::PhantomData;
 
 use bevy::input::InputSystems;
+use bevy::input_focus::tab_navigation::TabIndex;
 use bevy::input_focus::{InputFocus, InputFocusSystems};
 use bevy::prelude::*;
 use bevy::ui::UiSystems;
+use bevy::ui_widgets::ImeSystems;
 use bevy_instanced_text_core::{
     EditableContent, InstancedText, ReplaceChars, SelectableText, TextContent, TextEditSystems,
     TextEditingPlugin, TextLayoutSystems,
@@ -29,7 +31,7 @@ use crate::select_all::{
     on_pointer_cancel_clear_queued,
 };
 
-/// System sets of this crate, ordered like Bevy's own text input.
+/// System sets for text view input, ordered like Bevy's `ImeSystems`.
 ///
 /// Pointer and keyboard handling are observers: they run immediately when
 /// picking / `InputFocusSystems::Dispatch` trigger their events, so they need no
@@ -40,7 +42,7 @@ use crate::select_all::{
 /// * `PostUpdate`: [`DragAutoScroll`](Self::DragAutoScroll) before the text
 ///   layout, then [`CaretScroll`](Self::CaretScroll) and
 ///   [`ImePosition`](Self::ImePosition) after `UiSystems::PostLayout` and the
-///   text layout; the core crate's
+///   text layout;
 ///   [`TextEditSystems::ApplyEdits`] is additionally ordered after
 ///   `InputFocusSystems::FocusChangeEvents`.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -64,11 +66,8 @@ pub enum TextInteractionSystems {
     DragAutoScroll,
 }
 
-/// Picking, keyboard, clipboard and IME interaction for text-view entities of
-/// content type `T`. Pair with the core plugins (`GlyphAtlasPlugin`,
-/// `InstancedTextPlugin`) and, for drawing, `bevy_instanced_text_render`'s
-/// `InstancedTextRenderPlugin` (which also paints selection highlights for
-/// `String`; add its `SelectionRenderPlugin::<T>` for other content types).
+/// Pointer selection, keyboard, clipboard, IME, focus and accessibility for
+/// views of content type `T`.
 ///
 /// # Requirements
 ///
@@ -213,6 +212,10 @@ impl Plugin for SharedInteractionPlugin {
         // Pointer state every selectable view carries.
         app.register_required_components::<SelectableText, PointerDragState>();
         app.register_required_components::<SelectableText, MultiClickSettings>();
+        // Focusable like Bevy's feathers text input: `PointerFocusPlugin` (in
+        // `DefaultPlugins`) clears focus on a press unless the pressed entity
+        // has a `TabIndex`. It also puts the view in Tab order.
+        app.register_required_components::<SelectableText, TabIndex>();
 
         app.init_resource::<TextInteractionBindings>();
         app.init_resource::<QueuedSelectAll>();
@@ -255,6 +258,12 @@ impl Plugin for SharedInteractionPlugin {
                 .chain()
                 .after(InputSystems)
                 .after(InputFocusSystems::Dispatch),
+        )
+        // Bevy's `TextInputPlugin` sets `ime_enabled` every frame from whether an
+        // `EditableText` is focused; run after it so a focused view keeps IME on.
+        .configure_sets(
+            PreUpdate,
+            TextInteractionSystems::ImeToggle.after(ImeSystems::ToggleWindowIMEInput),
         )
         .add_systems(
             PreUpdate,
