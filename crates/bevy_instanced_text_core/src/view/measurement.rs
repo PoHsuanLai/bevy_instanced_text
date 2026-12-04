@@ -273,12 +273,11 @@ pub(crate) fn measure_text_buffer<T: TextContent>(
             .mono
             .pitch_for_view(row.font, row.letter_spacing, viewport_logical, rem);
         let text_wrap = row.wrap.copied().unwrap_or_default();
-        // Layout soft-wraps only at `TextWrap::width`, so the measure does too;
-        // otherwise it would report wrapped rows the view never draws.
-        let wrap_enabled = text_wrap.width.is_some()
-            && row
-                .text_layout
-                .is_none_or(|tl| !matches!(tl.linebreak, LineBreak::NoWrap));
+        // Like Bevy's `Text`, everything but `NoWrap` wraps: at
+        // `TextWrap::width` when set, otherwise at the node's width.
+        let wrap_enabled = row
+            .text_layout
+            .is_none_or(|tl| !matches!(tl.linebreak, LineBreak::NoWrap));
         const EXACT_CELLS_LINE_THRESHOLD: usize = 8192;
         let collect_cells = wrap_enabled && row.buffer.line_count() <= EXACT_CELLS_LINE_THRESHOLD;
         let widths = intrinsic_widths(row.buffer, cell_px, row.hidden, collect_cells);

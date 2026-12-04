@@ -40,7 +40,7 @@ fn main() {
 | `LineStyles` | Per-line styled runs: colors, weight, italic, backgrounds, decorations. |
 | `MonoFontFaces` | Optional bold / italic faces and synthesis policy. |
 | `HiddenLines` | Buffer lines to skip, e.g. folded regions. |
-| `TextWrap` | Soft-wrap width and continuation indent. |
+| `TextWrap` | Soft-wrap width override and continuation indent. |
 | `TextUnderlays` / `TextOverlays` | Rectangles drawn under / over the glyphs. |
 | `DisplayLayout` | The shaped, laid-out rows; use it for hit-testing and overlay placement. |
 

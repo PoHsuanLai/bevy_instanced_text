@@ -211,6 +211,7 @@ fn setup(mut commands: Commands, mut bench: ResMut<Bench>, asset_server: Res<Ass
     let mut doc = commands.spawn((
         Doc,
         InstancedText::<String>::new(text),
+        TextLayout::no_wrap(),
         LineStyles::new(styles),
         font,
         Node {
@@ -224,10 +225,13 @@ fn setup(mut commands: Commands, mut bench: ResMut<Bench>, asset_server: Res<Ass
     ));
     match bench.scenario {
         Scenario::ScrollWrap => {
-            doc.insert(TextWrap {
-                width: Some(640.0),
-                indent_px: 0.0,
-            });
+            doc.insert((
+                TextLayout::default(),
+                TextWrap {
+                    width: Some(640.0),
+                    indent_px: 0.0,
+                },
+            ));
         }
         Scenario::Typing | Scenario::TypingDense => {
             doc.insert(TextEditable::default());

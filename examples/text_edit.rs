@@ -81,10 +81,6 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>, mut focus: ResM
             InstancedText::<String>::new(TEXT),
             TextEditable::default(),
             SelectionHighlight::default(),
-            TextWrap {
-                width: Some(600.0),
-                indent_px: 0.0,
-            },
             TextFont::from_font_size(16.0)
                 .with_font(asset_server.load("fonts/FiraMono-Regular.ttf")),
             MonoCellWidth::from_font_size(16.0),

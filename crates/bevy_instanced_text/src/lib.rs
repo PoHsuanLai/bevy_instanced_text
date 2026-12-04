@@ -32,7 +32,7 @@
 //! - **[`LineStyles`]** — per-line [`FormattedSpan`] lists (colors, bold, italic,
 //!   inline backgrounds).
 //! - **[`HiddenLines`]** — which buffer lines to hide (e.g. folded regions).
-//! - **[`TextWrap`]** — optional soft-wrap width budget and continuation indent.
+//! - **[`TextWrap`]** — soft-wrap width override and continuation indent (views wrap to their node like `Text`).
 //! - **[`TextUnderlays`]** / **[`TextOverlays`]** — decoration rectangles written by the host.
 //!
 //! The engine produces a **[`DisplayLayout`]** — an immutable per-frame snapshot
