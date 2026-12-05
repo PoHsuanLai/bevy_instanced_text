@@ -125,3 +125,90 @@ fn ime_stays_enabled_next_to_bevys_text_input_plugin() {
         );
     }
 }
+
+/// Press Escape with `view` focused, through Bevy's input dispatch. Returns
+/// how many keyboard events bubbled up to `view`'s parent.
+fn press_escape(app: &mut App, view: Entity) -> usize {
+    use bevy::input::ButtonState;
+    use bevy::input::keyboard::{Key, KeyCode, KeyboardInput};
+    use bevy::input_focus::FocusedInput;
+
+    #[derive(Resource, Default)]
+    struct Bubbled(usize);
+    app.init_resource::<Bubbled>();
+    let parent = app.world_mut().spawn(Node::default()).id();
+    app.world_mut().entity_mut(view).insert(ChildOf(parent));
+    app.world_mut().entity_mut(parent).observe(
+        |_: On<FocusedInput<KeyboardInput>>, mut bubbled: ResMut<Bubbled>| {
+            bubbled.0 += 1;
+        },
+    );
+    app.world_mut()
+        .resource_mut::<InputFocus>()
+        .set(view, FocusCause::Navigated);
+    app.update();
+
+    let window = app
+        .world_mut()
+        .query_filtered::<Entity, With<PrimaryWindow>>()
+        .single(app.world())
+        .unwrap();
+    app.world_mut().write_message(KeyboardInput {
+        key_code: KeyCode::Escape,
+        logical_key: Key::Escape,
+        state: ButtonState::Pressed,
+        text: None,
+        repeat: false,
+        window,
+    });
+    app.update();
+    app.world().resource::<Bubbled>().0
+}
+
+#[test]
+fn escape_blurs_a_view_and_keeps_bubbling() {
+    let mut app = app();
+    let view = app
+        .world_mut()
+        .spawn((
+            InstancedText::<String>::new("hello"),
+            TextEditable::default(),
+        ))
+        .id();
+    let bubbled = press_escape(&mut app, view);
+    assert_eq!(app.world().resource::<InputFocus>().get(), None);
+    assert_eq!(bubbled, 1);
+}
+
+#[test]
+fn escape_on_a_keep_focus_view_keeps_focus_and_bubbles() {
+    use bevy_instanced_text_widgets::KeepFocusOnEscape;
+
+    let mut app = app();
+    let mut selection = SelectionState::default();
+    selection.selections.set_selection(1usize, 4usize);
+    let view = app
+        .world_mut()
+        .spawn((
+            InstancedText::<String>::new("hello"),
+            TextEditable::default(),
+            selection,
+            KeepFocusOnEscape,
+        ))
+        .id();
+    let bubbled = press_escape(&mut app, view);
+    assert_eq!(app.world().resource::<InputFocus>().get(), Some(view));
+    assert_eq!(bubbled, 1, "the app's own handler still sees Escape");
+    let primary = app
+        .world()
+        .get::<SelectionState>(view)
+        .unwrap()
+        .selections
+        .primary()
+        .clone();
+    assert_eq!(
+        (primary.head_offset().0, primary.anchor_offset().0),
+        (1, 4),
+        "the selection is left alone"
+    );
+}

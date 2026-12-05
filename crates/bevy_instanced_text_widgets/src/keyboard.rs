@@ -15,6 +15,14 @@ use bevy::text::TextEdit;
 use crate::bindings::{Modifier, TextInteractionBindings};
 use bevy_instanced_text_core::{ImePreedit, TextEditQueue, TextEditable};
 
+/// Leaves Escape to the app on a [`TextEditable`] view: the keyboard handler
+/// neither collapses the selection nor blurs the view, and the event keeps
+/// bubbling. For editors that use Escape to close popups or drop extra
+/// cursors.
+#[derive(Component, Clone, Copy, Debug, Default, Reflect)]
+#[reflect(Component, Default, Debug)]
+pub struct KeepFocusOnEscape;
+
 /// Map one keyboard event to the [`TextEdit`] it should trigger, if any.
 ///
 /// Only `Pressed` events map (this includes OS auto-repeat events). Release
@@ -87,15 +95,23 @@ pub fn key_to_edit(
 ///
 /// While an IME composition is active the keyboard belongs to the IME: the event
 /// is consumed without queueing anything. Escape collapses the selection and
-/// blurs the view, and keeps bubbling like Bevy's text input.
+/// blurs the view, and keeps bubbling like Bevy's text input; with
+/// [`KeepFocusOnEscape`] it only bubbles.
 pub fn on_focused_text_edit_keyboard(
     mut trigger: On<FocusedInput<KeyboardInput>>,
-    mut views: Query<(&mut TextEditQueue, &TextEditable, &ImePreedit)>,
+    mut views: Query<(
+        &mut TextEditQueue,
+        &TextEditable,
+        &ImePreedit,
+        Has<KeepFocusOnEscape>,
+    )>,
     keys: Res<ButtonInput<Key>>,
     bindings: Res<TextInteractionBindings>,
     mut input_focus: ResMut<InputFocus>,
 ) {
-    let Ok((mut queue, editable, preedit)) = views.get_mut(trigger.event().focused_entity) else {
+    let Ok((mut queue, editable, preedit, keep_focus_on_escape)) =
+        views.get_mut(trigger.event().focused_entity)
+    else {
         return;
     };
     if preedit.is_composing() {
@@ -107,6 +123,9 @@ pub fn on_focused_text_edit_keyboard(
         return;
     };
     let is_escape = input.logical_key == Key::Escape;
+    if is_escape && keep_focus_on_escape {
+        return;
+    }
     queue.queue_edit(edit);
     if is_escape {
         input_focus.clear();

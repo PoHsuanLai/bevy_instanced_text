@@ -57,7 +57,7 @@ pub use text_edit::{
 };
 pub use text_state::{CursorState, SelectableText, SelectionHighlight, SelectionState};
 pub use view::*;
-pub use visual_motion::PreferredCaretX;
+pub use visual_motion::{PreferredCaretX, apply_visual_motion};
 
 pub mod prelude {
     //! Common types for spawning text views and driving the editing model.

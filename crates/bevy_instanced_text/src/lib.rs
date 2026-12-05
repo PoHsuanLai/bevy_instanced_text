@@ -80,9 +80,9 @@ pub use bevy_instanced_text_render::{
 };
 #[cfg(feature = "widgets")]
 pub use bevy_instanced_text_widgets::{
-    ClickKind, ClickTracker, DragPhase, HitTestMetrics, InstancedTextWidgetsPlugin, LastPress,
-    Modifier, MultiClickSettings, PointerDragState, ScrollDisabled, Shortcut,
-    TextInteractionBindings, TextInteractionSystems, local_pos_to_char_offset,
+    ClickKind, ClickTracker, DragPhase, HitTestMetrics, InstancedTextWidgetsPlugin,
+    KeepFocusOnEscape, LastPress, Modifier, MultiClickSettings, PointerDragState, ScrollDisabled,
+    Shortcut, TextInteractionBindings, TextInteractionSystems, local_pos_to_char_offset,
 };
 
 use bevy::app::{PluginGroup, PluginGroupBuilder};

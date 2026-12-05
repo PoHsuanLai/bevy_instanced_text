@@ -5,7 +5,8 @@
 //! `LineStart` / `LineEnd` go to the edges of the display row the caret is on.
 //! All of them need the view's [`DisplayLayout`]; [`apply_text_edit_queue`]
 //! falls back to the content-only motions of [`apply_text_edit`] when no
-//! usable layout exists.
+//! usable layout exists. [`apply_visual_motion`] is the same step for one
+//! [`Selection`], for editors that move several.
 //!
 //! [`apply_text_edit_queue`]: crate::apply_text_edit_queue
 //! [`apply_text_edit`]: crate::apply_text_edit
@@ -14,7 +15,7 @@ use bevy::prelude::*;
 use bevy::text::TextEdit;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::selection::SelectionMode;
+use crate::selection::{Selection, SelectionMode};
 use crate::text_edit::CharOffset;
 use crate::text_state::SelectionState;
 use crate::view::{DisplayLayout, LayoutRow, SourceByte, TextContent};
@@ -57,65 +58,116 @@ fn motion_of(edit: &TextEdit) -> Option<(Motion, bool)> {
     }
 }
 
-/// Apply `edit` as a display-row motion when it is one and `layout` can
-/// resolve it. Returns whether the edit was handled; otherwise nothing changed.
-pub(crate) fn apply_visual_motion<T: TextContent>(
+/// The selection a display-row motion moves `selection` to.
+///
+/// `edit` is `TextEdit::Up`, `Down`, `LineStart` or `LineEnd`; its flag says
+/// whether to extend the selection. `Up` / `Down` move by display row (soft wrap
+/// and hidden lines included) and keep the selection's own
+/// [`preferred_x`](Selection::preferred_x) across consecutive moves, the way
+/// parley's `Selection::next_visual_line` keeps `h_pos`. `LineStart` /
+/// `LineEnd` go to the edges of the display row.
+///
+/// Returns `None` when `edit` is another command, or when `layout` doesn't hold
+/// the selection's row (it covers only the rows around the viewport, and is
+/// stale after an edit until the next layout pass). Callers then fall back to
+/// the buffer-line motion of [`apply_text_edit`](crate::apply_text_edit).
+///
+/// An editor with several selections calls this once per selection.
+///
+/// ```
+/// # use bevy::text::TextEdit;
+/// # use bevy_instanced_text_core::{apply_visual_motion, DisplayLayout, Selection};
+/// # let layout = DisplayLayout::default();
+/// let text = String::from("one\ntwo");
+/// let selection = Selection::cursor(1);
+/// let moved = apply_visual_motion(&selection, &TextEdit::Down(false), &text, &layout)
+///     .unwrap_or(selection); // no laid-out rows here: keep it as it was
+/// # assert_eq!(moved.head_offset().0, 1);
+/// ```
+pub fn apply_visual_motion<T: TextContent>(
+    selection: &Selection,
+    edit: &TextEdit,
+    content: &T,
+    layout: &DisplayLayout,
+) -> Option<Selection> {
+    let (motion, extend) = motion_of(edit)?;
+    let len = content.char_count();
+    let head = selection.head_offset().0.min(len);
+    let anchor = selection.anchor_offset().0.min(len);
+    let (target, preferred_x) =
+        visual_target(content, layout, head, motion, selection.preferred_x())?;
+    let mut moved = selection.clone();
+    moved.head.offset = CharOffset(target);
+    moved.anchor.offset = CharOffset(if extend { anchor } else { target });
+    moved.mode = SelectionMode::Simple;
+    moved.set_preferred_x(preferred_x);
+    Some(moved)
+}
+
+/// [`apply_visual_motion`] on a view's primary selection, keeping the view's
+/// [`PreferredCaretX`] in step. Returns whether the edit was handled; otherwise
+/// nothing changed.
+pub(crate) fn apply_view_visual_motion<T: TextContent>(
     edit: &TextEdit,
     content: &T,
     sel: &mut SelectionState,
     layout: &DisplayLayout,
     preferred: Option<&mut PreferredCaretX>,
 ) -> bool {
-    let Some((motion, extend)) = motion_of(edit) else {
+    let mut primary = sel.selections.primary().clone();
+    if let Some(p) = preferred.as_deref()
+        && p.active
+        && p.at == primary.head.offset
+    {
+        primary.set_preferred_x(Some(p.x));
+    }
+    let Some(moved) = apply_visual_motion(&primary, edit, content, layout) else {
         return false;
     };
-    let len = content.char_count();
-    let primary = sel.selections.primary();
-    let head = primary.head_offset().0.min(len);
-    let anchor = primary.anchor_offset().0.min(len);
-    let mut scratch = PreferredCaretX::default();
-    let preferred = preferred.unwrap_or(&mut scratch);
-    let Some(target) = visual_target(content, layout, head, motion, preferred) else {
-        return false;
-    };
-    let anchor = if extend { anchor } else { target };
+    if let Some(p) = preferred
+        && let Some(x) = moved.preferred_x()
+    {
+        *p = PreferredCaretX {
+            x,
+            at: moved.head.offset,
+            active: true,
+        };
+    }
     sel.selections.clear_secondary();
-    let p = sel.selections.primary_mut();
-    p.head.offset = CharOffset(target);
-    p.anchor.offset = CharOffset(anchor);
-    p.mode = SelectionMode::Simple;
+    sel.selections.replace_primary(moved);
     true
 }
 
+/// The target char offset of `motion` from `head`, and the preferred x to keep
+/// (vertical moves only).
 fn visual_target<T: TextContent>(
     content: &T,
     layout: &DisplayLayout,
     head: usize,
     motion: Motion,
-    preferred: &mut PreferredCaretX,
-) -> Option<usize> {
+    preferred_x: Option<f32>,
+) -> Option<(usize, Option<f32>)> {
     let (row, byte_in_row) = locate(content, layout, head)?;
     match motion {
-        Motion::RowStart => Some(offset_at(content, row, SourceByte::ZERO)),
-        Motion::RowEnd => Some(row_end_offset(content, row)),
+        Motion::RowStart => Some((offset_at(content, row, SourceByte::ZERO), None)),
+        Motion::RowEnd => Some((row_end_offset(content, row), None)),
         Motion::Up | Motion::Down => {
-            let x = if preferred.active && preferred.at.0 == head {
-                preferred.x
-            } else {
-                row.x_offset + layout.x_at_byte(row.display_row, byte_in_row)?
+            let x = match preferred_x {
+                Some(x) => x,
+                None => row.x_offset + layout.x_at_byte(row.display_row, byte_in_row)?,
             };
             let current = row.display_row.0;
             let target_row = if motion == Motion::Up {
                 match current.checked_sub(1) {
                     Some(r) => r,
-                    None => return Some(0),
+                    None => return Some((0, None)),
                 }
             } else {
                 current + 1
             };
             let Some(target) = layout.find_line(target_row) else {
                 let past_end = layout.visible_rows.end >= layout.total_display_rows;
-                return (motion == Motion::Down && past_end).then(|| content.char_count());
+                return (motion == Motion::Down && past_end).then(|| (content.char_count(), None));
             };
             let byte = layout.byte_at_x(target.display_row, x - target.x_offset)?;
             let mut offset = offset_at(content, target, byte);
@@ -125,12 +177,7 @@ fn visual_target<T: TextContent>(
             if offset > row_end {
                 offset = row_end;
             }
-            *preferred = PreferredCaretX {
-                x,
-                at: CharOffset(offset),
-                active: true,
-            };
-            Some(offset)
+            Some((offset, Some(x)))
         }
     }
 }
@@ -275,7 +322,7 @@ mod tests {
         pref: &mut PreferredCaretX,
     ) {
         let content = content.to_string();
-        assert!(apply_visual_motion(
+        assert!(apply_view_visual_motion(
             &edit,
             &content,
             sel,
@@ -297,6 +344,58 @@ mod tests {
         assert_eq!(head(&sel), 9);
         step(TextEdit::Up(false), text, &layout, &mut sel, &mut pref);
         assert_eq!(head(&sel), 5);
+    }
+
+    #[test]
+    fn public_motion_keeps_preferred_x_per_selection_across_wrapped_rows() {
+        // Rows: "abcdefgh" | "ij" (wrapped) | "abcdefgh"
+        let text = "abcdefghij\nabcdefgh".to_string();
+        let layout = layout_for(&text, 8);
+        let down = |s: &Selection| apply_visual_motion(s, &TextEdit::Down(false), &text, &layout);
+        // Two carets, in columns 1 and 6 of the first row.
+        let a = Selection::cursor(1usize);
+        let b = Selection::cursor(6usize);
+
+        // Down onto the short wrapped row: both clamp to its end...
+        let a = down(&a).unwrap();
+        let b = down(&b).unwrap();
+        assert_eq!(a.head_offset().0, 9, "column 1 of the wrapped row");
+        assert_eq!(b.head_offset().0, 10, "clamped to the wrapped row's end");
+        assert_eq!(a.preferred_x(), Some(8.0));
+        assert_eq!(b.preferred_x(), Some(48.0));
+
+        // ...and each gets its own column back on the next long row.
+        let a = down(&a).unwrap();
+        let b = down(&b).unwrap();
+        assert_eq!(a.head_offset().0, 12);
+        assert_eq!(b.head_offset().0, 17);
+
+        // Another change to the selection drops the preferred x.
+        let mut moved = b.clone();
+        moved.head.offset = CharOffset(13);
+        assert_eq!(moved.preferred_x(), None);
+    }
+
+    #[test]
+    fn public_motion_leaves_other_commands_and_unlaid_rows_to_the_caller() {
+        let text = "abcd\nefgh".to_string();
+        let sel = Selection::cursor(2usize);
+        let layout = layout_for(&text, 80);
+        assert!(apply_visual_motion(&sel, &TextEdit::Left(false), &text, &layout).is_none());
+        assert!(
+            apply_visual_motion(
+                &sel,
+                &TextEdit::Down(false),
+                &text,
+                &DisplayLayout::default()
+            )
+            .is_none()
+        );
+        let extended = apply_visual_motion(&sel, &TextEdit::LineEnd(true), &text, &layout).unwrap();
+        assert_eq!(
+            (extended.head_offset().0, extended.anchor_offset().0),
+            (4, 2)
+        );
     }
 
     #[test]
@@ -457,14 +556,14 @@ mod tests {
         let layout = DisplayLayout::default();
         let mut sel = state(2, 2);
         let mut pref = PreferredCaretX::default();
-        assert!(!apply_visual_motion(
+        assert!(!apply_view_visual_motion(
             &TextEdit::Down(false),
             &"abcd\nefgh".to_string(),
             &mut sel,
             &layout,
             Some(&mut pref)
         ));
-        assert!(!apply_visual_motion(
+        assert!(!apply_view_visual_motion(
             &TextEdit::Left(false),
             &"abcd".to_string(),
             &mut sel,

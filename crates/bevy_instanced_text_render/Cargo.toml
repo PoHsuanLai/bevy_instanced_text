@@ -1,6 +1,6 @@
 [package]
 name = "bevy_instanced_text_render"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.97.1"
 authors = ["PoHsuanLai"]
@@ -15,7 +15,7 @@ categories = ["game-development", "rendering"]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
-bevy_instanced_text_core = { path = "../bevy_instanced_text_core", version = "0.1.1" }
+bevy_instanced_text_core = { path = "../bevy_instanced_text_core", version = "0.1.2" }
 
 bevy = { version = "0.20", default-features = false, features = [
     "bevy_asset",
