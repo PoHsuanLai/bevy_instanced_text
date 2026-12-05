@@ -68,9 +68,13 @@ fn motion_of(edit: &TextEdit) -> Option<(Motion, bool)> {
 /// `LineEnd` go to the edges of the display row.
 ///
 /// Returns `None` when `edit` is another command, or when `layout` doesn't hold
-/// the selection's row (it covers only the rows around the viewport, and is
-/// stale after an edit until the next layout pass). Callers then fall back to
-/// the buffer-line motion of [`apply_text_edit`](crate::apply_text_edit).
+/// the selection's row (it covers only the rows around the viewport). Callers
+/// then fall back to the buffer-line motion of
+/// [`apply_text_edit`](crate::apply_text_edit).
+///
+/// `layout` must describe the current content: a stale layout isn't detected
+/// and can move to the wrong row. After an edit, until the next layout pass,
+/// use `apply_text_edit` instead.
 ///
 /// An editor with several selections calls this once per selection.
 ///
