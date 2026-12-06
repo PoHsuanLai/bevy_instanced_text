@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.2
+
+Additions for editors built on `TextEditable`; nothing breaks.
+
+### Added
+
+- `apply_visual_motion(selection, edit, content, layout)`: the display-row `Up` / `Down` / `LineStart` / `LineEnd` step for one `Selection`, so an editor with several selections can move each by display row under soft wrap. It returns `None` for other commands or rows outside the layout; fall back to `apply_text_edit` then, and also after an edit until the next layout pass, since a stale layout isn't detected.
+- `Selection::preferred_x`: the horizontal position `Up` / `Down` keep, per selection, like the `h_pos` of a parley `Selection`. It is dropped once anything else moves the head.
+- `KeepFocusOnEscape`: on a `TextEditable` view, Escape neither collapses the selection nor blurs the view, and keeps bubbling to the app's own handlers.
+
 ## 0.1.1
 
 Still targets Bevy 0.20. The minor version tracks Bevy's (0.1 = Bevy 0.20), so this release also carries breaking changes; see Changed and Removed.

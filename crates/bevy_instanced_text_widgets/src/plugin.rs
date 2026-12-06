@@ -236,6 +236,7 @@ impl Plugin for SharedInteractionPlugin {
             .register_type::<Shortcut>()
             .register_type::<AccessibleTextSettings>()
             .register_type::<ScrollDisabled>()
+            .register_type::<crate::KeepFocusOnEscape>()
             .register_type::<PointerDragState>()
             .register_type::<DragPhase>()
             .register_type::<ClickTracker>()

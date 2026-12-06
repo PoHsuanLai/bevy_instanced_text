@@ -25,14 +25,14 @@ pub use interaction_states::{
     ClickKind, ClickTracker, DragPhase, LastPress, MultiClickSettings, PointerDragState,
     ScrollDisabled,
 };
-pub use keyboard::key_to_edit;
+pub use keyboard::{KeepFocusOnEscape, key_to_edit};
 pub use plugin::{InstancedTextWidgetsPlugin, TextInteractionSystems};
 
 pub mod prelude {
     //! Common types for interactive text views.
     pub use crate::{
-        ClickKind, ClickTracker, DragPhase, HitTestMetrics, InstancedTextWidgetsPlugin, LastPress,
-        Modifier, MultiClickSettings, PointerDragState, ScrollDisabled, TextInteractionBindings,
-        TextInteractionSystems, local_pos_to_char_offset,
+        ClickKind, ClickTracker, DragPhase, HitTestMetrics, InstancedTextWidgetsPlugin,
+        KeepFocusOnEscape, LastPress, Modifier, MultiClickSettings, PointerDragState,
+        ScrollDisabled, TextInteractionBindings, TextInteractionSystems, local_pos_to_char_offset,
     };
 }

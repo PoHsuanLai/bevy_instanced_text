@@ -50,7 +50,7 @@ use std::borrow::Cow;
 use crate::view::{
     DisplayLayout, InstancedText, TextContent, TextLayoutSystems, is_line_break_char,
 };
-use crate::visual_motion::{PreferredCaretX, apply_visual_motion};
+use crate::visual_motion::{PreferredCaretX, apply_view_visual_motion};
 use bevy::clipboard::{Clipboard, ClipboardPlugin, ClipboardRead};
 use bevy::prelude::*;
 use bevy::text::{TextEdit, TextReadWriteMode};
@@ -826,7 +826,7 @@ pub fn apply_text_edit_queue<T: TextContent>(
                 && !content.is_changed()
                 && mode != TextReadWriteMode::Static
                 && let Some(layout) = layout
-                && apply_visual_motion(
+                && apply_view_visual_motion(
                     &edit,
                     &**content,
                     &mut sel,

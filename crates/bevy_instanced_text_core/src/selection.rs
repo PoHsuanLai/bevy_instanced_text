@@ -42,6 +42,10 @@ pub struct Selection {
     /// Assigned by the owning [`SelectionCollection`]; `SelectionId(0)` while the
     /// selection is not in a collection.
     id: SelectionId,
+    /// Row-relative x kept across vertical moves, and the head offset the last
+    /// one left; see [`Selection::preferred_x`].
+    #[reflect(ignore)]
+    preferred_x: Option<(f32, CharOffset)>,
 }
 
 impl Selection {
@@ -53,6 +57,7 @@ impl Selection {
             anchor: CharAnchor::at(offset),
             mode: SelectionMode::Simple,
             id: SelectionId(0),
+            preferred_x: None,
         }
     }
 
@@ -72,6 +77,7 @@ impl Selection {
             anchor: CharAnchor::at_right(anchor),
             mode,
             id: SelectionId(0),
+            preferred_x: None,
         }
     }
 
@@ -82,7 +88,23 @@ impl Selection {
             anchor,
             mode: SelectionMode::Simple,
             id: SelectionId(0),
+            preferred_x: None,
         }
+    }
+
+    /// The horizontal position `Up` / `Down` keep, like the `h_pos` of a
+    /// parley `Selection`: row-relative pixel x, set by
+    /// [`apply_visual_motion`](crate::apply_visual_motion). It only applies while
+    /// the head is still where that move left it, so any other change to the
+    /// selection drops it.
+    pub fn preferred_x(&self) -> Option<f32> {
+        self.preferred_x
+            .filter(|&(_, at)| at == self.head.offset)
+            .map(|(x, _)| x)
+    }
+
+    pub(crate) fn set_preferred_x(&mut self, x: Option<f32>) {
+        self.preferred_x = x.map(|x| (x, self.head.offset));
     }
 
     /// The id assigned by the owning collection.
