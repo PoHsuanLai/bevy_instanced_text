@@ -9,7 +9,8 @@
 //!   stored in [`ImePreedit`](bevy_instanced_text_core::ImePreedit), excluded from the content and
 //!   drawn inline at the caret by the layout).
 //! * [`update_ime_position`] moves the candidate window to the caret.
-//! * [`on_focus_lost`] cancels composition and collapses the selection.
+//! * [`on_focus_lost`] cancels composition, and collapses the selection of a
+//!   [`CollapseSelectionOnBlur`] view.
 //!
 //! Both systems run in `PreUpdate` after `InputSystems` and
 //! `InputFocusSystems::Dispatch`; see [`TextInteractionSystems`](crate::TextInteractionSystems).
@@ -145,24 +146,40 @@ pub fn handle_ime_events(
     }
 }
 
-/// Cancel composition and collapse the selection when a view loses focus.
+/// Collapses a [`SelectableText`] view's selection to its caret when the view
+/// loses focus, as Bevy's `TextInput` does. Without it a view keeps its
+/// selection, for a menu or toolbar that takes focus to act on.
+///
+/// For form fields, and for many selectable views side by side (the messages
+/// of a chat), where each would otherwise keep its own highlight.
+#[derive(Component, Clone, Copy, Debug, Default, Reflect)]
+#[reflect(Component, Default, Debug)]
+pub struct CollapseSelectionOnBlur;
+
+type BlurredView = (
+    Option<&'static mut TextEditQueue>,
+    &'static mut SelectionState,
+    Has<CollapseSelectionOnBlur>,
+);
+
+/// Cancel composition when a view loses focus, and collapse the selection of
+/// a [`CollapseSelectionOnBlur`] view.
 ///
 /// Editable views queue the collapse so it is ordered with their other edits;
 /// read-only [`SelectableText`] views have no edit queue and collapse directly.
-pub fn on_focus_lost(
-    trigger: On<FocusLost>,
-    mut views: Query<(Option<&mut TextEditQueue>, &mut SelectionState), With<SelectableText>>,
-) {
-    let Ok((queue, mut selection)) = views.get_mut(trigger.entity) else {
+pub fn on_focus_lost(trigger: On<FocusLost>, mut views: Query<BlurredView, With<SelectableText>>) {
+    let Ok((queue, mut selection, collapse)) = views.get_mut(trigger.entity) else {
         return;
     };
     match queue {
         Some(mut queue) => {
             queue.queue_edit(TextEdit::clear_ime_compose());
-            queue.queue_edit(TextEdit::CollapseSelection);
+            if collapse {
+                queue.queue_edit(TextEdit::CollapseSelection);
+            }
         }
         None => {
-            if selection.selections.iter().any(|s| !s.is_empty()) {
+            if collapse && selection.selections.iter().any(|s| !s.is_empty()) {
                 selection.selections.collapse_all_to_head();
             }
         }
@@ -262,7 +279,7 @@ mod tests {
     }
 
     #[test]
-    fn focus_lost_collapses_editable_and_read_only_selections() {
+    fn focus_lost_keeps_the_selection_and_cancels_composition() {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins).add_observer(on_focus_lost);
         let mut selected = SelectionState::default();
@@ -272,6 +289,43 @@ mod tests {
             .spawn((TextEditable::default(), selected.clone()))
             .id();
         let read_only = app.world_mut().spawn((SelectableText, selected)).id();
+        for entity in [editable, read_only] {
+            app.world_mut().trigger(FocusLost { entity });
+        }
+        app.world_mut().flush();
+
+        assert_eq!(
+            app.world()
+                .get::<TextEditQueue>(editable)
+                .unwrap()
+                .pending(),
+            &[TextEdit::clear_ime_compose()]
+        );
+        for entity in [editable, read_only] {
+            let selection = app.world().get::<SelectionState>(entity).unwrap();
+            let primary = selection.selections.primary();
+            assert_eq!((primary.head_offset().0, primary.anchor_offset().0), (4, 1));
+        }
+    }
+
+    #[test]
+    fn focus_lost_collapses_marked_editable_and_read_only_selections() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins).add_observer(on_focus_lost);
+        let mut selected = SelectionState::default();
+        selected.selections.set_selection(4usize, 1usize);
+        let editable = app
+            .world_mut()
+            .spawn((
+                TextEditable::default(),
+                selected.clone(),
+                CollapseSelectionOnBlur,
+            ))
+            .id();
+        let read_only = app
+            .world_mut()
+            .spawn((SelectableText, selected, CollapseSelectionOnBlur))
+            .id();
         for entity in [editable, read_only] {
             app.world_mut().trigger(FocusLost { entity });
         }
