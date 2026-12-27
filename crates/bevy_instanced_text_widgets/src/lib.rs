@@ -21,6 +21,7 @@ mod select_all;
 pub use a11y::{AccessibleTextSettings, FULL_TEXT_LIMIT};
 pub use bindings::{Modifier, Shortcut, TextInteractionBindings};
 pub use hit_test::{HitTestMetrics, local_pos_to_char_offset};
+pub use ime::CollapseSelectionOnBlur;
 pub use interaction_states::{
     ClickKind, ClickTracker, DragPhase, LastPress, MultiClickSettings, PointerDragState,
     ScrollDisabled,
@@ -31,8 +32,9 @@ pub use plugin::{InstancedTextWidgetsPlugin, TextInteractionSystems};
 pub mod prelude {
     //! Common types for interactive text views.
     pub use crate::{
-        ClickKind, ClickTracker, DragPhase, HitTestMetrics, InstancedTextWidgetsPlugin,
-        KeepFocusOnEscape, LastPress, Modifier, MultiClickSettings, PointerDragState,
-        ScrollDisabled, TextInteractionBindings, TextInteractionSystems, local_pos_to_char_offset,
+        ClickKind, ClickTracker, CollapseSelectionOnBlur, DragPhase, HitTestMetrics,
+        InstancedTextWidgetsPlugin, KeepFocusOnEscape, LastPress, Modifier, MultiClickSettings,
+        PointerDragState, ScrollDisabled, TextInteractionBindings, TextInteractionSystems,
+        local_pos_to_char_offset,
     };
 }

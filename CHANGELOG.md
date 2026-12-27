@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `CollapseSelectionOnBlur`: a view that carries it collapses its selection to the caret when it loses focus, as every view did before.
+
+### Changed
+
+- Views keep their selection when they lose focus, so a context menu or toolbar that takes focus can act on it. An unfocused selection is drawn in `TextCursorStyle::unfocused_selection_color`. Losing focus still cancels an IME composition, and Escape still collapses an editable view's selection. Add `CollapseSelectionOnBlur` to form fields, and to selectable views shown side by side: selecting in one no longer clears the others.
+
 ## 0.1.2
 
 Additions for editors built on `TextEditable`; nothing breaks.
