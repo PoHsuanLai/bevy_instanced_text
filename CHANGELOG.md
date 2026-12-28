@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.3
+
+One behaviour change: a selection now outlasts focus. See Changed.
 
 ### Added
 
